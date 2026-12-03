@@ -4,6 +4,7 @@ on:
     paths:
       - 'app/src/main/java/com/example/travelguide/itinerary/**'
       - 'app/src/main/java/com/example/travelguide/ui/**'
+      - 'app/src/main/java/com/example/travelguide/notes/**'
       - 'app/src/main/java/com/example/travelguide/places/TravelMapPanel.java'
       - 'app/src/main/java/com/example/travelguide/MainActivity.java'
       - 'app/src/androidTest/**'
@@ -135,6 +136,20 @@ jobs:
           tap_text '历史行程'
           find_text '西湖 · 灵隐寺 · 龙井村'
           adb exec-out screencap -p > preview/05-history.png
+          tap_text '返回我的'
+          tap_text '游记'
+          find_text '旅行笔记'
+          tap_text '新建'
+          tap_text '标题'
+          adb shell input text 'Lake_walk_demo'
+          tap_text '保存'
+          find_text 'Lake_walk_demo'
+          adb shell am force-stop com.example.travelguide
+          adb shell am start -W -n com.example.travelguide/.MainActivity
+          tap_text '我的'
+          tap_text '游记'
+          find_text 'Lake_walk_demo'
+          adb exec-out screencap -p > preview/07-notes.png
           adb shell pkill -INT -x screenrecord || true
           wait "$recorder" || true
           adb pull /sdcard/travel-navigation.mp4 preview/06-navigation.mp4 || true
