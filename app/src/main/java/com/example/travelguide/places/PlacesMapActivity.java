@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.view.Gravity;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -18,10 +20,13 @@ import com.amap.api.maps.model.LatLngBounds;
 import com.amap.api.maps.model.MarkerOptions;
 import java.util.ArrayList;
 
+import com.example.travelguide.itinerary.ItineraryActivity;
+
 public final class PlacesMapActivity extends Activity {
     private MapView mapView;
     private LinearLayout page;
     private TextView status;
+    private FrameLayout mapSurface;
     private boolean resumed;
     private ArrayList<String> names, labels;
     private double[] coords;
@@ -50,6 +55,16 @@ public final class PlacesMapActivity extends Activity {
         external.setText(names.size() == 1 ? "在高德地图打开" : "在高德地图打开第一处");
         external.setOnClickListener(v -> openExternal(0));
         page.addView(external);
+        mapSurface = new FrameLayout(this);
+        mapSurface.setBackgroundColor(0xffeef2f6);
+        page.addView(mapSurface, new LinearLayout.LayoutParams(-1, 0, 1));
+        Button itinerary = new Button(this);
+        itinerary.setText("AI 行程");
+        itinerary.setAllCaps(false);
+        itinerary.setOnClickListener(v -> ItineraryActivity.chooseFrom(this, names));
+        FrameLayout.LayoutParams floating = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.BOTTOM);
+        floating.setMargins(dp(16), dp(16), dp(16), dp(32));
+        mapSurface.addView(itinerary, floating);
         setContentView(page);
         if (!getIntent().getBooleanExtra("configured", false)) {
             status.setText("未配置高德 Android 地图 Key。可在高德地图查看坐标。");
@@ -61,6 +76,10 @@ public final class PlacesMapActivity extends Activity {
         }
         if (getSharedPreferences("travel_amap", MODE_PRIVATE).getBoolean("sdk_consent", false)) initMap(state);
         else askConsent();
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
     private static boolean sdkAbiPresent() {
@@ -100,7 +119,7 @@ public final class PlacesMapActivity extends Activity {
             MapsInitializer.updatePrivacyShow(this, true, true);
             MapsInitializer.updatePrivacyAgree(this, true);
             mapView = new MapView(this);
-            page.addView(mapView, new LinearLayout.LayoutParams(-1, 0, 1));
+            mapSurface.addView(mapView, 0, new FrameLayout.LayoutParams(-1, -1));
             mapView.onCreate(state);
             if (resumed) mapView.onResume();
             var map = mapView.getMap();
@@ -125,7 +144,7 @@ public final class PlacesMapActivity extends Activity {
             });
         } catch (RuntimeException | LinkageError e) {
             if (mapView != null) {
-                page.removeView(mapView);
+                mapSurface.removeView(mapView);
                 try { mapView.onDestroy(); } catch (RuntimeException | LinkageError ignored) { }
                 mapView = null;
             }

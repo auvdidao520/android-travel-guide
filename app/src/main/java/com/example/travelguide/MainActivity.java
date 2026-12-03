@@ -17,6 +17,7 @@ import android.widget.Toast;
 import com.example.travelguide.accounts.AccountActivity;
 import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.places.PlacesActivity;
+import com.example.travelguide.itinerary.ItineraryActivity;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -53,7 +54,9 @@ public final class MainActivity extends Activity {
         LinearLayout places = addSection(content, R.string.home_map_title, R.string.home_map_description);
         places.setFocusable(true);
         places.setOnClickListener(view -> openPlaces(places));
-        addSection(content, R.string.home_trips_title, R.string.home_trips_description);
+        LinearLayout itinerary = addSection(content, R.string.home_trips_title, R.string.home_trips_description);
+        itinerary.setFocusable(true);
+        itinerary.setOnClickListener(view -> startActivity(new Intent(this, ItineraryActivity.class)));
         LinearLayout account = addSection(content, R.string.home_account_title, R.string.home_account_description);
         account.setFocusable(true);
         account.setOnClickListener(view -> startActivity(new Intent(this, AccountActivity.class)));
