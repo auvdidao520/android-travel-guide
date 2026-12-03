@@ -5,6 +5,7 @@ import android.app.Instrumentation;
 import android.os.Bundle;
 
 import com.example.travelguide.accounts.AccountStore;
+import com.example.travelguide.places.LocalTravelChecks;
 
 import java.util.Arrays;
 import java.util.List;
@@ -56,7 +57,8 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 require(guest.list().size() == 1 && guest.list().get(0).title.equals("guest route"),
                     "guest history must survive reload without signing in");
             }
-            report.putString("result", "PASS_GUEST_AND_LEGACY_HISTORY");
+            LocalTravelChecks.run(getTargetContext());
+            report.putString("result", "PASS_GUEST_AND_LEGACY_HISTORY PASS_PIN_IMPORT_AND_PHOTO_NOTE");
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
             report.putString("error", error.toString());
