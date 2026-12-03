@@ -1,14 +1,16 @@
 package com.example.travelguide.places;
 
 import android.content.Context;
+import android.content.ContentValues;
+import android.os.Build;
+import android.provider.MediaStore;
 import android.graphics.Bitmap;
 import android.net.Uri;
 
 import com.example.travelguide.notes.NotesStore;
 
 import java.io.ByteArrayInputStream;
-import java.io.File;
-import java.io.FileOutputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
@@ -30,19 +32,26 @@ public final class LocalTravelChecks {
                 "pin reopened with original id and coordinates");
         }
 
-        File photo = new File(app.getCacheDir(), "qa-note-photo.png");
-        Bitmap bitmap = Bitmap.createBitmap(16, 12, Bitmap.Config.ARGB_8888);
-        bitmap.eraseColor(0xff5470ae);
-        try (FileOutputStream out = new FileOutputStream(photo)) {
-            require(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out), "test fixture created");
-        } finally {
-            bitmap.recycle();
-        }
+        if (Build.VERSION.SDK_INT < 29) throw new IllegalStateException("Photo fixture requires API 29+");
+        ContentValues media = new ContentValues();
+        media.put(MediaStore.Images.Media.DISPLAY_NAME, "qa-note-" + System.nanoTime() + ".png");
+        media.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+        media.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/TravelGuide-QA");
+        media.put(MediaStore.Images.Media.IS_PENDING, 1);
+        Uri photo = app.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, media);
+        require(photo != null, "real Android content URI created");
         String id = NotesStore.newId();
         String photoId;
         try {
+            Bitmap bitmap = Bitmap.createBitmap(16, 12, Bitmap.Config.ARGB_8888);
+            bitmap.eraseColor(0xff5470ae);
+            try (OutputStream out = app.getContentResolver().openOutputStream(photo)) {
+                require(out != null && bitmap.compress(Bitmap.CompressFormat.PNG, 100, out), "test fixture created");
+            } finally {
+                bitmap.recycle();
+            }
             try (NotesStore notes = new NotesStore(app)) {
-                photoId = notes.importPhoto(Uri.fromFile(photo));
+                photoId = notes.importPhoto(photo);
                 notes.save(id, "西湖测试", "一次离线图文验收", new NotesStore.Pin(pinId, "西湖测试"),
                     Collections.singletonList(photoId));
             }
@@ -56,7 +65,7 @@ public final class LocalTravelChecks {
                 require(notes.find(id) == null, "note removed");
             }
         } finally {
-            photo.delete(); // Disposable fixture in the instrumented app cache.
+            app.getContentResolver().delete(photo, null, null); // CI test inserted this disposable row.
         }
     }
 
