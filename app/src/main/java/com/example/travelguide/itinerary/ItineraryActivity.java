@@ -160,9 +160,6 @@ public final class ItineraryActivity extends Activity {
         sendSpace.leftMargin = dp(8);
         controls.addView(send, sendSpace);
         bottom.addView(controls);
-        TextView foot = label("当前只预览页面，不调用 OVSA 或高德路线接口", 11, MUTED, false);
-        foot.setGravity(Gravity.CENTER);
-        add(bottom, foot, 7);
         page.addView(bottom);
         page.addView(TravelUi.tabs(this, TravelUi.Tab.CHAT));
         send.setOnClickListener(v -> submit());
@@ -216,7 +213,6 @@ public final class ItineraryActivity extends Activity {
         if (lastRequest == null) {
             LinearLayout intro = panel(WHITE);
             intro.addView(label("今天想怎么逛？", 25, INK, true));
-            add(intro, label("告诉我有多少时间、想怎么走，以及中途想做什么。", 15, MUTED, false), 8);
             Button example = button("试试半日游示例", false);
             example.setOnClickListener(v -> showRequest(SAMPLE_REQUEST));
             add(intro, example, 12);
@@ -235,13 +231,12 @@ public final class ItineraryActivity extends Activity {
 
         LinearLayout plan = panel(WHITE);
         plan.addView(label("行程卡  /  本地示例", 12, ACCENT, true));
-        add(plan, label("半日游排版示例", 21, INK, true), 6);
-        add(plan, label("这是一份固定示例，不是模型生成或实时导航结果。", 13, MUTED, false), 6);
+        add(plan, label("半日游", 21, INK, true), 6);
 
         for (int i = 0; i < places.size(); i++) {
             add(plan, label(SLOTS[i] + "   " + (i + 1) + ". " + places.get(i), 16, INK, true), 15);
             if (i < places.size() - 1)
-                add(plan, label("下一段 · 交通方式和用时待高德查询", 12, MUTED, false), 4);
+                add(plan, label("交通待查询", 12, MUTED, false), 4);
         }
         Button save = button("保存行程", false);
         save.setOnClickListener(v -> saveCurrent(save));

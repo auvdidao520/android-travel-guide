@@ -83,7 +83,6 @@ public final class AccountActivity extends Activity {
         showingGuest = true;
         page.removeAllViews();
         addText(registration ? "注册本机账号" : "登录本机账号", 24);
-        addText("登录后可保存行程，并在这里找回。仅保存在当前设备。", 15);
         EditText username = field("账号（字母或数字开头）",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 32);
         EditText password = field("密码",

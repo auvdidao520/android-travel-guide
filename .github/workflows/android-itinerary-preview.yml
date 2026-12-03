@@ -4,6 +4,8 @@ on:
     paths:
       - 'app/src/main/java/com/example/travelguide/itinerary/**'
       - 'app/src/main/java/com/example/travelguide/ui/**'
+      - 'app/src/main/java/com/example/travelguide/places/TravelMapPanel.java'
+      - 'app/src/main/java/com/example/travelguide/MainActivity.java'
       - 'app/src/androidTest/**'
       - '.github/workflows/android-itinerary-preview.yml'
   workflow_dispatch:
@@ -103,7 +105,10 @@ jobs:
             read -r x y <<< "$pos"
             adb shell input tap "$x" "$y"
           }
-          find_text '地图与地点'
+          find_text '高德地图未配置'
+          tap_text '高德地图未配置'
+          find_text '此测试包没有高德 Android SDK Key。需用绑定应用包名和签名的 Key 重新构建。'
+          tap_text '关闭'
           adb exec-out screencap -p > preview/01-travel.png
           adb shell screenrecord --time-limit 45 /sdcard/travel-navigation.mp4 >/dev/null 2>&1 &
           recorder=$!

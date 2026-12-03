@@ -64,7 +64,6 @@ public final class ItineraryHistoryActivity extends Activity {
         back.setOnClickListener(v -> finish());
         list.addView(back);
         add(TravelUi.text(this, "历史行程", 31, TravelUi.INK, true), 16);
-        add(TravelUi.text(this, "当前账号 · 最近 60 条 · 仅此设备", 14, TravelUi.SECONDARY, false), 6);
         if (entries == null || entries.isEmpty()) {
             add(TravelUi.text(this, empty, 16, TravelUi.SECONDARY, false), 23);
             return;

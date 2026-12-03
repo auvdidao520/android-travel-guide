@@ -29,3 +29,14 @@ APK：`app/build/outputs/apk/debug/app-debug.apk`。
 ## 提交约定
 
 每项工作用一个 GitHub Issue 记录目标和验收条件，再开对应 PR。合并前核对变更范围与测试结果。地图或模型密钥仅放在本地、部署环境或 GitHub Actions Secrets 中，不提交到公开仓库。
+
+## 高德地图真机验收
+
+出行页直接使用原生高德 MapView。真实地图需要把 Android 平台 SDK Key
+绑定到应用包名 `com.example.travelguide` 和实际安装包的签名 SHA-1。优先用
+`:app:signingReport` 核对**自己使用的构建签名**，不要使用临时 CI 签名申请 Key。
+把 `amapAndroidKey` 配置在本机 Gradle 用户属性中，不提交到 Git，也不要把
+Web 服务 Key 填到 APK。使用 ARM 安卓设备安装后，在「出行」同意 SDK
+隐私提示，检查地图出图及缩放拖动。无 Key 的 CI 检查明确的缺配置状态，不算真地图验收。
+
+[高德 Android 地图 SDK 文档](https://lbs.amap.com/api/maps-sdk-for-android/guide/create-map/show-map)
