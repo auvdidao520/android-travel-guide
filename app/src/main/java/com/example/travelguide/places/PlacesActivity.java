@@ -114,9 +114,9 @@ public final class PlacesActivity extends Activity {
         mapButton = action("在地图上查看当前列表", () -> showMap(new ArrayList<>(displayed)));
         page.addView(mapButton);
         page.addView(action("从当前列表选地点排行程", () -> {
-            ArrayList<String> names = new ArrayList<>();
-            for (Place place : displayed) names.add(place.name);
-            ItineraryActivity.chooseFrom(this, names);
+            ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
+            for (Place place : displayed) { names.add(place.name); ids.add(place.id); }
+            ItineraryActivity.chooseFrom(this, names, ids);
         }));
         ScrollView scroll = new ScrollView(this);
         results = column();
@@ -331,12 +331,13 @@ public final class PlacesActivity extends Activity {
     }
 
     private void showMap(List<Place> places) {
-        ArrayList<String> names = new ArrayList<>();
+        ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
         ArrayList<String> labels = new ArrayList<>();
         ArrayList<double[]> coordinates = new ArrayList<>();
         for (Place p : places) {
             if (!p.hasCoordinates()) continue;
             names.add(p.name);
+            ids.add(p.id);
             labels.add(p.demo ? "示例坐标，仅用于演示" : p.address);
             coordinates.add(new double[]{p.longitude, p.latitude});
         }
@@ -347,7 +348,7 @@ public final class PlacesActivity extends Activity {
             points[i * 2 + 1] = coordinates.get(i)[1];
         }
         Intent map = new Intent(this, PlacesMapActivity.class)
-                .putStringArrayListExtra("names", names).putStringArrayListExtra("labels", labels)
+                .putStringArrayListExtra("names", names).putStringArrayListExtra("ids", ids).putStringArrayListExtra("labels", labels)
                 .putExtra("coordinates", points).putExtra("configured", !mapKey.isEmpty());
         startActivity(map);
     }
