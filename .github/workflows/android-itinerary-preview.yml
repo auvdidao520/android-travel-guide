@@ -1,0 +1,92 @@
+name: Android itinerary preview
+on:
+  pull_request:
+    paths:
+      - 'app/src/main/java/com/example/travelguide/itinerary/**'
+      - '.github/workflows/android-itinerary-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build APK
+        run: sh ./gradlew :app:assembleDebug
+      - name: Boot Android API 35
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager "platform-tools" "emulator" "$image"
+          avdmanager create avd --force --name itinerary-review --package "$image" --device pixel_6 <<< no
+          "$ANDROID_HOME/emulator/emulator" @itinerary-review -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader > "$RUNNER_TEMP/itinerary-emulator.log" 2>&1 &
+          timeout 240 adb wait-for-device
+          for i in {1..90}; do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then
+              adb shell wm dismiss-keyguard || true
+              exit 0
+            fi
+            sleep 3
+          done
+          cat "$RUNNER_TEMP/itinerary-emulator.log"
+          exit 1
+      - name: Verify native interaction and take screenshots
+        run: |
+          set -euo pipefail
+          mkdir -p preview
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          adb shell am start -W -n com.example.travelguide/.MainActivity
+          cat > /tmp/find_ui.py <<'PY'
+          import re, sys
+          from xml.etree import ElementTree as ET
+          root = ET.parse("/tmp/ui.xml")
+          for node in root.iter("node"):
+              if node.attrib.get("text") == sys.argv[1]:
+                  x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+                  if x2 > x1 and y2 > y1:
+                      print((x1 + x2) // 2, (y1 + y2) // 2)
+                      raise SystemExit(0)
+          raise SystemExit(1)
+          PY
+          find_text() {
+            for i in {1..12}; do
+              if adb shell uiautomator dump /sdcard/travel-screen.xml >/dev/null 2>&1 &&
+                 adb pull /sdcard/travel-screen.xml /tmp/ui.xml >/dev/null 2>&1 &&
+                 python /tmp/find_ui.py "$1"; then
+                return 0
+              fi
+              sleep 1
+            done
+            return 1
+          }
+          tap_text() {
+            local pos
+            pos="$(find_text "$1")"
+            read -r x y <<< "$pos"
+            adb shell input tap "$x" "$y"
+          }
+          tap_text 'AI 行程'
+          find_text '今天想怎么逛？'
+          adb exec-out screencap -p > preview/01-itinerary-entry.png
+          tap_text '试试半日游示例'
+          find_text '半日游排版示例'
+          find_text '12:00   3. 龙井村'
+          adb exec-out screencap -p > preview/02-itinerary-result.png
+          cp app/build/outputs/apk/debug/app-debug.apk preview/android-travel-guide-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-itinerary-preview
+          path: preview/
+          if-no-files-found: error
+          retention-days: 14
