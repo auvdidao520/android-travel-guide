@@ -119,7 +119,8 @@ public final class AccountActivity extends Activity {
         showingGuest = false;
         page.removeAllViews();
         addText("我的", 31);
-        addButton("历史行程", v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)));
+        addButton("旧版账号行程", v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)
+            .putExtra(ItineraryHistoryActivity.LEGACY_ACCOUNT, true)));
         addText("个人资料", 20);
         if (avatar != null) {
             ImageView image = new ImageView(this);

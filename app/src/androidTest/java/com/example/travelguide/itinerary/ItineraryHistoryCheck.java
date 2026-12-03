@@ -43,11 +43,20 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 require(accounts.listItineraries().size() == 1, "B can read its own history");
                 accounts.logout(alternative.id);
                 require(accounts.listItineraries().isEmpty(), "signed-out history must be empty");
-                accounts.login(first, password);
+                AccountStore.Account original = accounts.login(first, password);
                 require(accounts.listItineraries().size() == 1
                     && accounts.listItineraries().get(0).title.equals("测试种子"), "A must not see B history");
+                accounts.logout(original.id);
             }
-            report.putString("result", "PASS_HISTORY_ISOLATION");
+            try (DeviceItineraryStore guest = new DeviceItineraryStore(getContext())) {
+                require(guest.list().isEmpty(), "guest must not see legacy profiles");
+                guest.save("guest route", "half day", "09:00 test", true);
+            }
+            try (DeviceItineraryStore guest = new DeviceItineraryStore(getContext())) {
+                require(guest.list().size() == 1 && guest.list().get(0).title.equals("guest route"),
+                    "guest history must survive reload without signing in");
+            }
+            report.putString("result", "PASS_GUEST_AND_LEGACY_HISTORY");
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
             report.putString("error", error.toString());
