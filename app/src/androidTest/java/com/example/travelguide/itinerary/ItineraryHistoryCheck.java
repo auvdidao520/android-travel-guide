@@ -48,11 +48,11 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     && accounts.listItineraries().get(0).title.equals("测试种子"), "A must not see B history");
                 accounts.logout(original.id);
             }
-            try (DeviceItineraryStore guest = new DeviceItineraryStore(getContext())) {
+            try (DeviceItineraryStore guest = new DeviceItineraryStore(getTargetContext())) {
                 require(guest.list().isEmpty(), "guest must not see legacy profiles");
                 guest.save("guest route", "half day", "09:00 test", true);
             }
-            try (DeviceItineraryStore guest = new DeviceItineraryStore(getContext())) {
+            try (DeviceItineraryStore guest = new DeviceItineraryStore(getTargetContext())) {
                 require(guest.list().size() == 1 && guest.list().get(0).title.equals("guest route"),
                     "guest history must survive reload without signing in");
             }
