@@ -19,7 +19,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.example.travelguide.MainActivity;
-import com.example.travelguide.accounts.AccountActivity;
+import com.example.travelguide.DeviceProfileActivity;
 import com.example.travelguide.itinerary.ItineraryActivity;
 
 public final class TravelUi {
@@ -119,7 +119,7 @@ public final class TravelUi {
 
     private static void open(Activity host, Tab active, Tab target) {
         Class<? extends Activity> destination = target == Tab.TRAVEL ? MainActivity.class
-            : target == Tab.CHAT ? ItineraryActivity.class : AccountActivity.class;
+            : target == Tab.CHAT ? ItineraryActivity.class : DeviceProfileActivity.class;
         Intent intent = new Intent(host, destination).addFlags(
             Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         host.startActivity(intent, ActivityOptions.makeCustomAnimation(

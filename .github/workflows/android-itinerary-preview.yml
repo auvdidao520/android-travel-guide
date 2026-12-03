@@ -74,7 +74,7 @@ jobs:
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           adb shell am instrument -w com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/history-test.txt
-          grep -F PASS_HISTORY_ISOLATION /tmp/history-test.txt
+          grep -F PASS_GUEST_AND_LEGACY_HISTORY /tmp/history-test.txt
           adb shell am start -W -n com.example.travelguide/.MainActivity
           cat > /tmp/find_ui.py <<'PY'
           import re, sys
@@ -109,6 +109,10 @@ jobs:
           tap_text '高德地图未配置'
           find_text '此测试包没有高德 Android SDK Key。需用绑定应用包名和签名的 Key 重新构建。'
           tap_text '关闭'
+          tap_text '搜索地点'
+          find_text '旅行地点'
+          adb shell input keyevent 4
+          find_text '高德地图未配置'
           adb exec-out screencap -p > preview/01-travel.png
           adb shell screenrecord --time-limit 45 /sdcard/travel-navigation.mp4 >/dev/null 2>&1 &
           recorder=$!
@@ -126,7 +130,7 @@ jobs:
           adb shell am force-stop com.example.travelguide
           adb shell am start -W -n com.example.travelguide/.MainActivity
           tap_text '我的'
-          find_text '个人资料'
+          find_text '旧版账号资料'
           adb exec-out screencap -p > preview/04-me.png
           tap_text '历史行程'
           find_text '西湖 · 灵隐寺 · 龙井村'

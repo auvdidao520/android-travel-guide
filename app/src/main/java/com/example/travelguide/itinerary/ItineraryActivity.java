@@ -20,8 +20,6 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import com.example.travelguide.accounts.AccountActivity;
-import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.ui.TravelUi;
 
 import java.util.concurrent.ExecutorService;
@@ -255,28 +253,17 @@ public final class ItineraryActivity extends Activity {
         }
         String plan = snapshot.toString();
         historyIo.execute(() -> {
-            boolean login = false;
             String status = "行程已保存到「我的」。";
-            try (AccountStore store = new AccountStore(this)) {
-                if (store.getActiveAccount() == null) login = true;
-                else store.saveItinerary(title, request, plan, true);
-            } catch (AccountStore.AccountException error) {
-                status = error.getMessage();
+            try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
+                store.save(title, request, plan, true);
             } catch (RuntimeException error) {
                 status = "暂时无法保存行程，请重试。";
             }
-            boolean needsLogin = login;
             String message = status;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 entry.setEnabled(true);
-                if (needsLogin) {
-                    new AlertDialog.Builder(this).setTitle("先登录再保存")
-                        .setMessage("历史行程会保存在你的本机账号里。")
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("去登录", (d, w) -> startActivity(new Intent(this, AccountActivity.class)))
-                        .show();
-                } else Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
             });
         });
     }
