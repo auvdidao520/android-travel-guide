@@ -1,0 +1,330 @@
+package com.example.travelguide.accounts;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import android.util.AtomicFile;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.Locale;
+
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+
+/** Device-local accounts. Call database and image operations off the UI thread. */
+public final class AccountStore extends SQLiteOpenHelper {
+    private static final String DATABASE = "travel_accounts.db";
+    private static final int KDF_ITERATIONS = 600_000;
+    private static final int KEY_BITS = 256;
+    private static final int MAX_AVATAR_PX = 512;
+    private static final String[] PROFILE_COLUMNS = {"id", "username", "nickname"};
+    private final Context context;
+    private final SecureRandom random = new SecureRandom();
+
+    public AccountStore(Context context) {
+        super(context.getApplicationContext(), DATABASE, null, 1);
+        this.context = context.getApplicationContext();
+    }
+
+    @Override public void onConfigure(SQLiteDatabase db) {
+        db.setForeignKeyConstraintsEnabled(true);
+    }
+
+    @Override public void onCreate(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + " username TEXT NOT NULL UNIQUE, nickname TEXT NOT NULL,"
+                + " salt BLOB NOT NULL, password_hash BLOB NOT NULL,"
+                + " iterations INTEGER NOT NULL)");
+        db.execSQL("CREATE TABLE active_session (slot INTEGER PRIMARY KEY CHECK(slot=1),"
+                + " account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE)");
+    }
+
+    @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        throw new IllegalStateException("No migration for " + oldVersion + " -> " + newVersion);
+    }
+
+    public Account getActiveAccount() {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT accounts.id, accounts.username, accounts.nickname FROM accounts"
+                + " JOIN active_session ON active_session.account_id=accounts.id WHERE slot=1",
+                null)) {
+            return c.moveToFirst() ? readAccount(c) : null;
+        }
+    }
+
+    public Account register(String rawUsername, char[] password, String rawNickname) throws AccountException {
+        String username = normalizeUsername(rawUsername);
+        validatePassword(password);
+        String nickname = rawNickname == null || rawNickname.trim().isEmpty()
+                ? username : normalizeNickname(rawNickname);
+        byte[] salt = new byte[16];
+        random.nextBytes(salt);
+        byte[] hash = derive(password, salt, KDF_ITERATIONS);
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                ContentValues values = new ContentValues();
+                values.put("username", username);
+                values.put("nickname", nickname);
+                values.put("salt", salt);
+                values.put("password_hash", hash);
+                values.put("iterations", KDF_ITERATIONS);
+                long id = db.insertWithOnConflict("accounts", null, values, SQLiteDatabase.CONFLICT_IGNORE);
+                if (id == -1) {
+                    throw new AccountException("该账号已存在。");
+                }
+                setSession(db, id);
+                db.setTransactionSuccessful();
+                return new Account(id, username, nickname);
+            } finally {
+                db.endTransaction();
+            }
+        } finally {
+            Arrays.fill(hash, (byte) 0);
+        }
+    }
+
+    public Account login(String rawUsername, char[] password) throws AccountException {
+        String username = normalizeUsername(rawUsername);
+        if (password == null || password.length == 0 || password.length > 128) {
+            throw new AccountException("账号或密码不正确。");
+        }
+        Account account;
+        byte[] salt;
+        byte[] expected;
+        int iterations;
+        try (Cursor c = getReadableDatabase().query("accounts",
+                new String[]{"id", "username", "nickname", "salt", "password_hash", "iterations"},
+                "username=?", new String[]{username}, null, null, null)) {
+            if (!c.moveToFirst()) {
+                throw new AccountException("账号或密码不正确。");
+            }
+            account = readAccount(c);
+            salt = c.getBlob(3);
+            expected = c.getBlob(4);
+            iterations = c.getInt(5);
+        }
+        byte[] actual = derive(password, salt, iterations);
+        try {
+            if (!MessageDigest.isEqual(expected, actual)) {
+                throw new AccountException("账号或密码不正确。");
+            }
+        } finally {
+            Arrays.fill(actual, (byte) 0);
+            Arrays.fill(expected, (byte) 0);
+        }
+        setSession(getWritableDatabase(), account.id);
+        return account;
+    }
+
+    public void logout(long expectedAccountId) {
+        getWritableDatabase().delete("active_session", "slot=1 AND account_id=?",
+                new String[]{Long.toString(expectedAccountId)});
+    }
+
+    public Account updateNickname(long expectedAccountId, String rawNickname) throws AccountException {
+        String nickname = normalizeNickname(rawNickname);
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            ContentValues values = new ContentValues();
+            values.put("nickname", nickname);
+            int count = db.update("accounts", values,
+                    "id=? AND id=(SELECT account_id FROM active_session WHERE slot=1)",
+                    new String[]{Long.toString(expectedAccountId)});
+            if (count != 1) {
+                throw new AccountException("当前账号已切换，请重新打开个人资料。");
+            }
+            try (Cursor c = db.query("accounts", PROFILE_COLUMNS, "id=?",
+                    new String[]{Long.toString(expectedAccountId)}, null, null, null)) {
+                if (!c.moveToFirst()) {
+                    throw new AccountException("找不到当前账号。");
+                }
+                Account updated = readAccount(c);
+                db.setTransactionSuccessful();
+                return updated;
+            }
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public Bitmap loadAvatar(long expectedAccountId) throws IOException, AccountException {
+        SQLiteDatabase db = getReadableDatabase();
+        db.beginTransaction();
+        try {
+            requireActive(db, expectedAccountId);
+            AtomicFile avatar = avatarFile(expectedAccountId);
+            Bitmap result = null;
+            try (InputStream stream = avatar.openRead()) {
+                result = BitmapFactory.decodeStream(stream);
+            } catch (java.io.FileNotFoundException noAvatar) {
+                // New accounts do not have an avatar until the user picks one.
+            }
+            db.setTransactionSuccessful();
+            return result;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public void updateAvatar(long expectedAccountId, Uri image) throws AccountException, IOException {
+        Bitmap bitmap = decodeAvatar(image);
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                requireActive(db, expectedAccountId);
+                File dir = avatarDirectory();
+                if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+                    throw new IOException("Unable to create avatar directory");
+                }
+                AtomicFile file = avatarFile(expectedAccountId);
+                FileOutputStream out = file.startWrite();
+                try {
+                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
+                        throw new IOException("Unable to encode avatar");
+                    }
+                    file.finishWrite(out);
+                } catch (IOException | RuntimeException e) {
+                    file.failWrite(out);
+                    throw e;
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
+    private Bitmap decodeAvatar(Uri uri) throws IOException, AccountException {
+        if (uri == null || !"content".equals(uri.getScheme())) {
+            throw new AccountException("请通过系统图片选择器选择头像。");
+        }
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        try (InputStream stream = openImage(uri)) {
+            BitmapFactory.decodeStream(stream, null, bounds);
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw new AccountException("这不是可以读取的图片。");
+        }
+        int edge = Math.max(bounds.outWidth, bounds.outHeight);
+        int sample = 1;
+        while (edge / sample > 2 * MAX_AVATAR_PX) {
+            sample *= 2;
+        }
+        BitmapFactory.Options decode = new BitmapFactory.Options();
+        decode.inSampleSize = sample;
+        Bitmap bmp;
+        try (InputStream stream = openImage(uri)) {
+            bmp = BitmapFactory.decodeStream(stream, null, decode);
+        }
+        if (bmp == null) {
+            throw new AccountException("无法读取选中的图片。");
+        }
+        edge = Math.max(bmp.getWidth(), bmp.getHeight());
+        if (edge <= MAX_AVATAR_PX) return bmp;
+        Bitmap resized = Bitmap.createScaledBitmap(bmp,
+                Math.max(1, (int) Math.round((double) bmp.getWidth() * MAX_AVATAR_PX / edge)),
+                Math.max(1, (int) Math.round((double) bmp.getHeight() * MAX_AVATAR_PX / edge)), true);
+        if (resized != bmp) bmp.recycle();
+        return resized;
+    }
+
+    private InputStream openImage(Uri uri) throws IOException {
+        InputStream stream = context.getContentResolver().openInputStream(uri);
+        if (stream == null) throw new IOException("Image provider returned no data");
+        return stream;
+    }
+
+    private File avatarDirectory() { return new File(context.getFilesDir(), "account-avatars"); }
+
+    private AtomicFile avatarFile(long accountId) {
+        return new AtomicFile(new File(avatarDirectory(), accountId + ".jpg"));
+    }
+
+    private static void requireActive(SQLiteDatabase db, long accountId) throws AccountException {
+        try (Cursor c = db.query("active_session", new String[]{"account_id"},
+                "slot=1 AND account_id=?", new String[]{Long.toString(accountId)}, null, null, null)) {
+            if (!c.moveToFirst()) {
+                throw new AccountException("当前账号已切换，请重新打开个人资料。");
+            }
+        }
+    }
+
+    private static Account readAccount(Cursor c) {
+        return new Account(c.getLong(0), c.getString(1), c.getString(2));
+    }
+
+    private static void setSession(SQLiteDatabase db, long id) {
+        ContentValues values = new ContentValues();
+        values.put("slot", 1);
+        values.put("account_id", id);
+        db.replaceOrThrow("active_session", null, values);
+    }
+
+    private static String normalizeUsername(String raw) throws AccountException {
+        String username = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        if (!username.matches("[a-z0-9][a-z0-9_.-]{2,31}")) {
+            throw new AccountException("账号需要 3–32 位；以英文字母或数字开头，可用 . _ - 。");
+        }
+        return username;
+    }
+
+    private static String normalizeNickname(String raw) throws AccountException {
+        String nickname = raw == null ? "" : raw.trim();
+        if (nickname.isEmpty() || nickname.codePointCount(0, nickname.length()) > 24) {
+            throw new AccountException("昵称需要 1–24 个字符。");
+        }
+        return nickname;
+    }
+
+    private static void validatePassword(char[] password) throws AccountException {
+        if (password == null || password.length < 8 || password.length > 128) {
+            throw new AccountException("密码需要 8–128 位。");
+        }
+    }
+
+    private static byte[] derive(char[] password, byte[] salt, int count) {
+        PBEKeySpec spec = new PBEKeySpec(password, salt, count, KEY_BITS);
+        try {
+            return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Password hashing unavailable", e);
+        } finally {
+            spec.clearPassword();
+        }
+    }
+
+    public static final class Account {
+        public final long id;
+        public final String username;
+        public final String nickname;
+
+        private Account(long id, String username, String nickname) {
+            this.id = id;
+            this.username = username;
+            this.nickname = nickname;
+        }
+    }
+
+    public static final class AccountException extends Exception {
+        AccountException(String message) { super(message); }
+    }
+}

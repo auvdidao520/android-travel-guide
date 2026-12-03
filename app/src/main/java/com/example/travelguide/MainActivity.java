@@ -1,6 +1,7 @@
 package com.example.travelguide;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -11,6 +12,8 @@ import android.view.WindowInsets;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import com.example.travelguide.accounts.AccountActivity;
 
 public final class MainActivity extends Activity {
     @Override
@@ -41,11 +44,13 @@ public final class MainActivity extends Activity {
         content.addView(text(R.string.home_subtitle, 16, 0xff425450, false));
         addSection(content, R.string.home_map_title, R.string.home_map_description);
         addSection(content, R.string.home_trips_title, R.string.home_trips_description);
-        addSection(content, R.string.home_account_title, R.string.home_account_description);
+        LinearLayout account = addSection(content, R.string.home_account_title, R.string.home_account_description);
+        account.setFocusable(true);
+        account.setOnClickListener(view -> startActivity(new Intent(this, AccountActivity.class)));
         setContentView(page);
     }
 
-    private void addSection(LinearLayout content, int title, int description) {
+    private LinearLayout addSection(LinearLayout content, int title, int description) {
         LinearLayout section = new LinearLayout(this);
         section.setOrientation(LinearLayout.VERTICAL);
         section.setPadding(dp(16), dp(14), dp(16), dp(14));
@@ -61,6 +66,7 @@ public final class MainActivity extends Activity {
         content.addView(section, params);
         section.addView(text(title, 18, 0xff172b25, true));
         section.addView(text(description, 15, 0xff425450, false));
+        return section;
     }
 
     private TextView text(int string, int size, int color, boolean bold) {
