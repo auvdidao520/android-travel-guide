@@ -1,7 +1,7 @@
 # 免登录游记交换
 
 1. 启动 App，进入「旅行笔记」并保存一篇笔记。
-2. 打开该笔记，点「导出游记」，在系统文件选择器里选文件名和保存位置。
+2. 打开该笔记，点「导出游记」。App 先准备完整文件，再打开系统文件选择器，让你选文件名和保存位置。写入失败会提示；系统选择器可能返回现有文档，App 不会自动删除外部文件。
 3. 用你选择的渠道把 JSON 发给另一位同学。App 自己不会发送、上传或发布游记。
 4. 对方在 App 里主动点「导入游记」并选择文件。收到的内容会标记为「收到的游记」，可阅读文字、浏览照片、按需删除或重新导出，不会混成自己的原创笔记。
 
@@ -21,6 +21,7 @@
 python3 tests/test_notes_schema.py -v
 mkdir -p /tmp/travel-notes-codec
 javac -d /tmp/travel-notes-codec \
+  app/src/main/java/com/example/travelguide/notes/NoteRules.java \
   app/src/main/java/com/example/travelguide/notes/NoteExchange.java \
   tests/NoteExchangeHostTest.java
 java -cp /tmp/travel-notes-codec com.example.travelguide.notes.NoteExchangeHostTest

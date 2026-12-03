@@ -30,8 +30,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
@@ -124,14 +122,16 @@ public final class TravelNotesActivity extends Activity {
         frame.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         setContentView(frame);
 
+        pendingExport = savedState == null ? null : savedState.getString("pendingExport");
+        final String retainedExport = pendingExport;
         IO.execute(() -> {
+            new NoteTransfer(getApplicationContext()).prune(retainedExport);
             try (NotesStore store = new NotesStore(getApplicationContext())) {
                 store.pruneAbandonedPhotos();
             } catch (RuntimeException ignored) {
                 // Old unreferenced copies are maintenance only; saved notes stay accessible.
             }
         });
-        pendingExport = savedState == null ? null : savedState.getString("pendingExport");
         Bundle savedDraft = savedState == null ? null : savedState.getBundle("editor");
         if (savedDraft != null) {
             draft = Draft.restore(savedDraft);
@@ -474,16 +474,43 @@ public final class TravelNotesActivity extends Activity {
             toast("请先保存修改，再导出游记。");
             return;
         }
+        String noteId = draft.id;
+        int request = generation;
+        setBusy(true);
+        IO.execute(() -> {
+            NoteTransfer transfer = new NoteTransfer(getApplicationContext());
+            try {
+                String token = transfer.prepareExport(noteId);
+                runOnUiThread(() -> {
+                    if (!alive() || generation != request) {
+                        IO.execute(() -> transfer.discard(token));
+                        return;
+                    }
+                    setBusy(false);
+                    openExportPicker(token);
+                });
+            } catch (IOException | RuntimeException e) {
+                runOnUiThread(() -> fail(request, "无法准备游记，未创建导出文件。"));
+            }
+        });
+    }
+
+    private void openExportPicker(String token) {
         Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
                 .putExtra(Intent.EXTRA_TITLE, "旅行游记.json");
-        pendingExport = draft.id;
+        pendingExport = token;
         try {
             startActivityForResult(picker, EXPORT_NOTE);
         } catch (ActivityNotFoundException e) {
             pendingExport = null;
+            discardExport(token);
             toast("找不到系统文件选择器。");
         }
+    }
+
+    private void discardExport(String token) {
+        IO.execute(() -> new NoteTransfer(getApplicationContext()).discard(token));
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
@@ -494,9 +521,12 @@ public final class TravelNotesActivity extends Activity {
             return;
         }
         if (requestCode == EXPORT_NOTE) {
-            String noteId = pendingExport;
+            String token = pendingExport;
             pendingExport = null;
-            if (selection != null && noteId != null) exportNote(noteId, selection);
+            if (token != null) {
+                if (selection != null && "content".equals(selection.getScheme())) exportNote(token, selection);
+                else discardExport(token);
+            }
             return;
         }
         if (requestCode != CHOOSE_PHOTOS || resultCode != RESULT_OK || result == null
@@ -550,13 +580,8 @@ public final class TravelNotesActivity extends Activity {
         final int request = generation;
         setBusy(true);
         IO.execute(() -> {
-            try (NotesStore store = new NotesStore(getApplicationContext())) {
-                NoteExchange.Payload payload;
-                try (InputStream input = getContentResolver().openInputStream(selection)) {
-                    if (input == null) throw new IOException();
-                    payload = NoteExchange.read(input);
-                }
-                store.importNote(payload);
+            try {
+                new NoteTransfer(getApplicationContext()).importFrom(selection);
             } catch (IOException | RuntimeException e) {
                 runOnUiThread(() -> fail(request, "未能导入。请选择有效的旅行游记 JSON（不超过 4 MB）。"));
                 return;
@@ -569,17 +594,12 @@ public final class TravelNotesActivity extends Activity {
         });
     }
 
-    private void exportNote(String noteId, Uri document) {
-        if (busy || !"content".equals(document.getScheme())) return;
+    private void exportNote(String token, Uri document) {
         final int request = generation;
         setBusy(true);
         IO.execute(() -> {
-            try (NotesStore store = new NotesStore(getApplicationContext())) {
-                byte[] bundle = store.exportNote(noteId);
-                try (OutputStream output = getContentResolver().openOutputStream(document, "wt")) {
-                    if (output == null) throw new IOException();
-                    output.write(bundle);
-                }
+            try {
+                new NoteTransfer(getApplicationContext()).writePrepared(token, document);
                 runOnUiThread(() -> {
                     if (!alive() || generation != request) return;
                     setBusy(false);
@@ -676,7 +696,7 @@ public final class TravelNotesActivity extends Activity {
                 .setPositiveButton("删除", (d, which) -> {
                     final int request = generation;
                     final String noteId = draft.id;
-                    final List<String> photos = new ArrayList<>(draft.photos);
+                    final List<String> photos = draft.pendingPhotos();
                     setBusy(true);
                     IO.execute(() -> {
                         try (NotesStore store = new NotesStore(getApplicationContext())) {
@@ -705,9 +725,7 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void abandon() {
-        ArrayList<String> pending = new ArrayList<>(draft.photos);
-        pending.removeAll(draft.originalPhotos);
-        discardUnattached(pending);
+        discardUnattached(draft.pendingPhotos());
         showList();
     }
 
@@ -715,7 +733,7 @@ public final class TravelNotesActivity extends Activity {
         if (photos.isEmpty()) return;
         IO.execute(() -> {
             try (NotesStore store = new NotesStore(getApplicationContext())) {
-                for (String photo : photos) store.deleteUnattachedPhoto(photo);
+                store.cleanupPhotos(photos);
             } catch (RuntimeException ignored) {
                 // Maintenance retries after the grace period.
             }
@@ -839,6 +857,12 @@ public final class TravelNotesActivity extends Activity {
         boolean dirty() {
             return !originalTitle.equals(title) || !originalBody.equals(body)
                     || !Objects.equals(originalPin, pin) || !originalPhotos.equals(photos);
+        }
+
+        List<String> pendingPhotos() {
+            List<String> pending = new ArrayList<>(photos);
+            pending.removeAll(originalPhotos);
+            return pending;
         }
 
         Bundle snapshot() {

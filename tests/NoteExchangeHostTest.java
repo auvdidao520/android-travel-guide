@@ -6,7 +6,6 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
@@ -26,17 +25,27 @@ public final class NoteExchangeHostTest {
         String body = "第一行\n第二行\t反斜杠 \\";
         NoteExchange.Payload written = new NoteExchange.Payload(title, body, "杭州", Collections.singletonList(jpeg));
         NoteExchange.Payload restored = read(NoteExchange.write(written));
-        same(title, restored.title);
-        same(body, restored.body);
+        same(title, restored.content.title);
+        same(body, restored.content.body);
         same("杭州", restored.place);
-        same(1, restored.photos.size());
-        same(true, Arrays.equals(jpeg, restored.photos.get(0)));
-        same(true, ImageIO.read(new ByteArrayInputStream(restored.photos.get(0))) != null);
-        same("Test", read(VALID).title);
+        same(1, restored.photoCount());
+        same(true, Arrays.equals(jpeg, restored.photo(0)));
+        same(true, ImageIO.read(new ByteArrayInputStream(restored.photo(0))) != null);
+        byte[] original = jpeg.clone();
+        NoteExchange.Payload immutable = new NoteExchange.Payload("title", "body", null,
+                Collections.singletonList(original));
+        original[0] = 0;
+        byte[] exposed = immutable.photo(0);
+        exposed[0] = 0;
+        same(true, Arrays.equals(jpeg, read(NoteExchange.write(immutable)).photo(0)));
+        same(false, NoteRules.accepts(" ", "", 0));
+        same(true, NoteRules.accepts(" ", "", 1));
+        same(false, NoteRules.accepts("\uD800", "body", 0));
+        same("Test", read(VALID).content.title);
         same(null, read(VALID).place);
-        same("Body", read(" \r\n" + VALID + "\t").body);
-        same("🗺", read(VALID.replace("Test", "\\uD83D\\uDDFA")).title);
-        same("http://example.org/guide", read(VALID.replace("Body", "http://example.org/guide")).body);
+        same("Body", read(" \r\n" + VALID + "\t").content.body);
+        same("🗺", read(VALID.replace("Test", "\\uD83D\\uDDFA")).content.title);
+        same("http://example.org/guide", read(VALID.replace("Body", "http://example.org/guide")).content.body);
 
         rejected(VALID.replace("travel-guide-note", "calendar"));
         rejected(VALID.replace("\"version\":1", "\"version\":2"));
@@ -51,9 +60,9 @@ public final class NoteExchangeHostTest {
         rejected(VALID.replace(EMPTY_PHOTOS, "\"photos\":[\"" + b64(new byte[]{-1,-40,-1,-39}) + "\"]"));
         rejected(VALID.replace(EMPTY_PHOTOS, "\"photos\":[\"" + b64(Arrays.copyOf(jpeg, jpeg.length - 2)) + "\"]"));
         rejected(VALID.replace(EMPTY_PHOTOS, "\"photos\":[\"" + b64(oversizeJpeg()) + "\"]"));
-        rejected(VALID.replace(EMPTY_PHOTOS, photoArray(jpeg, NoteExchange.MAX_PHOTOS + 1)));
-        same(NoteExchange.MAX_PHOTOS,
-                read(VALID.replace(EMPTY_PHOTOS, photoArray(jpeg, NoteExchange.MAX_PHOTOS))).photos.size());
+        rejected(VALID.replace(EMPTY_PHOTOS, photoArray(jpeg, NoteRules.MAX_PHOTOS + 1)));
+        same(NoteRules.MAX_PHOTOS,
+                read(VALID.replace(EMPTY_PHOTOS, photoArray(jpeg, NoteRules.MAX_PHOTOS))).photoCount());
         rejected(VALID.replace("\"title\":\"Test\"", "\"title\":\"Test\",\"title\":\"Other\""));
         rejected(VALID.replace("\"title\":\"Test\"", "\"title\":\"Test\",\"titl\\u0065\":\"Other\""));
         rejected(VALID.replace("\"body\":\"Body\",", ""));
@@ -63,9 +72,9 @@ public final class NoteExchangeHostTest {
         rejected(VALID.replace("Body", "\\uD800"));
         rejected(VALID.replace("Body", "\\uDC00"));
         rejected(VALID.replace("Body", "\\q"));
-        rejected(VALID.replace("Test", repeat('a', NoteExchange.MAX_TITLE + 1)));
-        rejected(VALID.replace("Body", repeat('a', NoteExchange.MAX_BODY + 1)));
-        rejected(VALID.replace(EMPTY_PHOTOS, "\"place\":\"" + repeat('a', NoteExchange.MAX_PLACE + 1)
+        rejected(VALID.replace("Test", repeat('a', NoteRules.MAX_TITLE + 1)));
+        rejected(VALID.replace("Body", repeat('a', NoteRules.MAX_BODY + 1)));
+        rejected(VALID.replace(EMPTY_PHOTOS, "\"place\":\"" + repeat('a', NoteRules.MAX_PLACE + 1)
                 + "\"," + EMPTY_PHOTOS));
         rejected(VALID.replace("Test", "").replace("Body", ""));
         rejected(VALID.replace(EMPTY_PHOTOS, "\"pinId\":\"1\"," + EMPTY_PHOTOS));

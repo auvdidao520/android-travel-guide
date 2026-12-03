@@ -15,10 +15,6 @@ import java.util.Set;
 
 /** Versioned, offline note exchange. This fixed JSON grammar has no recursive values or file references. */
 final class NoteExchange {
-    static final int MAX_TITLE = 100;
-    static final int MAX_BODY = 12_000;
-    static final int MAX_PLACE = 120;
-    static final int MAX_PHOTOS = 6;
     static final int MAX_PHOTO_BYTES = 450 * 1024;
     static final int MAX_PHOTO_EDGE = 960;
     static final int MAX_FILE_BYTES = 4 * 1024 * 1024;
@@ -28,30 +24,45 @@ final class NoteExchange {
     private NoteExchange() {}
 
     static final class Payload {
-        final String title;
-        final String body;
+        final NoteRules.Content content;
         final String place;
-        final List<byte[]> photos;
+        private final List<byte[]> photos;
 
         Payload(String title, String body, String place, List<byte[]> photos) throws IOException {
-            this.title = text(title, MAX_TITLE);
-            this.body = text(body, MAX_BODY);
-            this.place = place == null ? null : text(place, MAX_PLACE);
-            if (photos == null || photos.size() > MAX_PHOTOS
-                    || (title.trim().isEmpty() && body.trim().isEmpty() && photos.isEmpty())) {
+            if (photos == null || (place != null && !NoteRules.validText(place, NoteRules.MAX_PLACE))) {
                 throw malformed();
             }
-            for (byte[] photo : photos) validateJpeg(photo);
-            this.photos = Collections.unmodifiableList(new ArrayList<>(photos));
+            try {
+                this.content = new NoteRules.Content(title, body, photos.size());
+            } catch (IllegalArgumentException invalid) {
+                throw malformed();
+            }
+            this.place = place;
+            List<byte[]> owned = new ArrayList<>(photos.size());
+            for (byte[] photo : photos) {
+                if (photo == null || photo.length < 5 || photo.length > MAX_PHOTO_BYTES) {
+                    throw invalidPhoto();
+                }
+                byte[] copy = photo.clone();
+                if (copy[0] != (byte) 0xff || copy[1] != (byte) 0xd8 || copy[2] != (byte) 0xff
+                        || copy[copy.length - 2] != (byte) 0xff || copy[copy.length - 1] != (byte) 0xd9) {
+                    throw invalidPhoto();
+                }
+                owned.add(copy);
+            }
+            this.photos = Collections.unmodifiableList(owned);
         }
+
+        int photoCount() { return photos.size(); }
+        byte[] photo(int index) { return photos.get(index).clone(); }
     }
 
     static byte[] write(Payload data) throws IOException {
         StringBuilder json = new StringBuilder();
         json.append("{\"format\":\"").append(FORMAT).append("\",\"version\":1,\"title\":");
-        quote(json, data.title);
+        quote(json, data.content.title);
         json.append(",\"body\":");
-        quote(json, data.body);
+        quote(json, data.content.body);
         if (data.place != null) {
             json.append(",\"place\":");
             quote(json, data.place);
@@ -60,7 +71,6 @@ final class NoteExchange {
         for (int i = 0; i < data.photos.size(); i++) {
             if (i != 0) json.append(',');
             byte[] photo = data.photos.get(i);
-            validateJpeg(photo);
             json.append('"').append(Base64.getEncoder().encodeToString(photo)).append('"');
         }
         byte[] utf8 = json.append("]}\n").toString().getBytes(StandardCharsets.UTF_8);
@@ -97,13 +107,13 @@ final class NoteExchange {
                     if (!parser.take('1')) throw malformed();
                     break;
                 case "title":
-                    title = parser.string(MAX_TITLE);
+                    title = parser.string(NoteRules.MAX_TITLE);
                     break;
                 case "body":
-                    body = parser.string(MAX_BODY);
+                    body = parser.string(NoteRules.MAX_BODY);
                     break;
                 case "place":
-                    place = parser.string(MAX_PLACE);
+                    place = parser.string(NoteRules.MAX_PLACE);
                     break;
                 case "photos":
                     photos = parser.photos();
@@ -119,25 +129,8 @@ final class NoteExchange {
         return new Payload(title, body, place, photos);
     }
 
-    static void validateJpeg(byte[] photo) throws IOException {
-        if (photo == null || photo.length < 5 || photo.length > MAX_PHOTO_BYTES
-                || photo[0] != (byte) 0xff || photo[1] != (byte) 0xd8 || photo[2] != (byte) 0xff
-                || photo[photo.length - 2] != (byte) 0xff || photo[photo.length - 1] != (byte) 0xd9) {
-            throw new IOException("游记包含无效或过大的 JPEG 照片。");
-        }
-    }
-
-    private static String text(String value, int limit) throws IOException {
-        if (value == null || value.length() > limit) throw malformed();
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (Character.isHighSurrogate(c)) {
-                if (++i == value.length() || !Character.isLowSurrogate(value.charAt(i))) throw malformed();
-            } else if (Character.isLowSurrogate(c)) {
-                throw malformed();
-            }
-        }
-        return value;
+    private static IOException invalidPhoto() {
+        return new IOException("游记包含无效或过大的 JPEG 照片。");
     }
 
     private static void quote(StringBuilder out, String value) {
@@ -170,7 +163,7 @@ final class NoteExchange {
             expect('[');
             if (take(']')) return photos;
             do {
-                if (photos.size() >= MAX_PHOTOS) throw malformed();
+                if (photos.size() >= NoteRules.MAX_PHOTOS) throw malformed();
                 String encoded = string(MAX_BASE64_CHARS);
                 byte[] photo;
                 try {
@@ -178,7 +171,6 @@ final class NoteExchange {
                 } catch (IllegalArgumentException invalid) {
                     throw malformed();
                 }
-                validateJpeg(photo);
                 photos.add(photo);
             } while (take(','));
             expect(']');
@@ -190,7 +182,7 @@ final class NoteExchange {
             StringBuilder out = new StringBuilder(Math.min(limit, 512));
             while (index < input.length()) {
                 char c = input.charAt(index++);
-                if (c == '"') return text(out.toString(), limit);
+                if (c == '"') return out.toString();
                 if (c < 0x20) throw malformed();
                 if (c == '\\') c = escaped();
                 if (out.length() == limit) throw malformed();
