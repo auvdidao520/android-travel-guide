@@ -33,6 +33,7 @@ import com.example.travelguide.itinerary.ItineraryActivity;
 
 public final class PlacesActivity extends Activity {
     public static final String EXTRA_ACCOUNT_ID = "account_id";
+    public static final String EXTRA_START_CATEGORY = "start_category";
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final ExecutorService database = Executors.newSingleThreadExecutor();
     private PoiSearch.Category category = PoiSearch.Category.SIGHT;
@@ -56,6 +57,11 @@ public final class PlacesActivity extends Activity {
                     .setPositiveButton("返回", (d, w) -> finish())
                     .setOnCancelListener(d -> finish()).show();
             return;
+        }
+        String startCategory = getIntent().getStringExtra(EXTRA_START_CATEGORY);
+        if (startCategory != null) {
+            try { category = PoiSearch.Category.valueOf(startCategory); }
+            catch (IllegalArgumentException ignored) { category = PoiSearch.Category.SIGHT; }
         }
         store = new PlaceStore(getApplicationContext(), account);
         mapKey = metadata("com.amap.api.v2.apikey");

@@ -3,8 +3,8 @@ package com.example.travelguide.itinerary;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.widget.Toast;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,6 +20,12 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.example.travelguide.accounts.AccountActivity;
+import com.example.travelguide.accounts.AccountStore;
+import com.example.travelguide.ui.TravelUi;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
@@ -34,10 +40,12 @@ public final class ItineraryActivity extends Activity {
     private static final int SURFACE = 0xfff6f7fb;
     private static final int INK = 0xff191f30;
     private static final int MUTED = 0xff505a70;
-    private static final int ACCENT = 0xff4d3db4;
-    private static final int TINT = 0xffeeebff;
+    private static final int ACCENT = TravelUi.BLUE;
+    private static final int TINT = TravelUi.PALE_BLUE;
     private static final int WHITE = 0xffffffff;
 
+    private static final String[] SLOTS = {"09:00", "10:30", "12:00"};
+    private final ExecutorService historyIo = Executors.newSingleThreadExecutor();
     private LinearLayout replies;
     private ScrollView conversation;
     private EditText composer;
@@ -156,6 +164,7 @@ public final class ItineraryActivity extends Activity {
         foot.setGravity(Gravity.CENTER);
         add(bottom, foot, 7);
         page.addView(bottom);
+        page.addView(TravelUi.tabs(this, TravelUi.Tab.CHAT));
         send.setOnClickListener(v -> submit());
         composer.setOnEditorActionListener((v, action, event) -> {
             if (action != EditorInfo.IME_ACTION_SEND) return false;
@@ -228,14 +237,56 @@ public final class ItineraryActivity extends Activity {
         plan.addView(label("行程卡  /  本地示例", 12, ACCENT, true));
         add(plan, label("半日游排版示例", 21, INK, true), 6);
         add(plan, label("这是一份固定示例，不是模型生成或实时导航结果。", 13, MUTED, false), 6);
-        String[] slots = {"09:00", "10:30", "12:00"};
+
         for (int i = 0; i < places.size(); i++) {
-            add(plan, label(slots[i] + "   " + (i + 1) + ". " + places.get(i), 16, INK, true), 15);
+            add(plan, label(SLOTS[i] + "   " + (i + 1) + ". " + places.get(i), 16, INK, true), 15);
             if (i < places.size() - 1)
                 add(plan, label("下一段 · 交通方式和用时待高德查询", 12, MUTED, false), 4);
         }
+        Button save = button("保存行程", false);
+        save.setOnClickListener(v -> saveCurrent(save));
+        add(plan, save, 12);
         add(replies, plan, 13);
     }
+
+    private void saveCurrent(Button entry) {
+        entry.setEnabled(false);
+        String request = lastRequest;
+        String title = String.join(" · ", places);
+        StringBuilder snapshot = new StringBuilder();
+        for (int i = 0; i < places.size(); i++) {
+            if (i > 0) snapshot.append('\n');
+            snapshot.append(SLOTS[i]).append("   ").append(places.get(i));
+        }
+        String plan = snapshot.toString();
+        historyIo.execute(() -> {
+            boolean login = false;
+            String status = "行程已保存到「我的」。";
+            try (AccountStore store = new AccountStore(this)) {
+                if (store.getActiveAccount() == null) login = true;
+                else store.saveItinerary(title, request, plan, true);
+            } catch (AccountStore.AccountException error) {
+                status = error.getMessage();
+            } catch (RuntimeException error) {
+                status = "暂时无法保存行程，请重试。";
+            }
+            boolean needsLogin = login;
+            String message = status;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                entry.setEnabled(true);
+                if (needsLogin) {
+                    new AlertDialog.Builder(this).setTitle("先登录再保存")
+                        .setMessage("历史行程会保存在你的本机账号里。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("去登录", (d, w) -> startActivity(new Intent(this, AccountActivity.class)))
+                        .show();
+                } else Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+            });
+        });
+    }
+
+    @Override protected void onDestroy() { historyIo.shutdownNow(); super.onDestroy(); }
 
     private LinearLayout column() {
         LinearLayout view = new LinearLayout(this);
@@ -268,9 +319,7 @@ public final class ItineraryActivity extends Activity {
     private Button button(String text, boolean filled) {
         Button button = new Button(this);
         button.setText(text);
-        button.setAllCaps(false);
-        button.setTextColor(filled ? WHITE : ACCENT);
-        button.setBackgroundTintList(ColorStateList.valueOf(filled ? ACCENT : TINT));
+        TravelUi.soften(this, button, filled ? ACCENT : TINT, filled ? WHITE : ACCENT, 16);
         return button;
     }
 

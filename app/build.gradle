@@ -10,6 +10,7 @@ android {
         applicationId 'com.example.travelguide'
         minSdk 26
         targetSdk 35
+        testInstrumentationRunner 'com.example.travelguide.itinerary.ItineraryHistoryCheck'
         versionCode 1
         versionName '0.1.0'
         manifestPlaceholders = [amapAndroidKey: providers.gradleProperty('amapAndroidKey').orElse('').get()]
