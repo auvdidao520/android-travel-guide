@@ -1,0 +1,17 @@
+{
+  "format": "travel-pins-v1",
+  "coordinateSystem": "GCJ-02",
+  "pins": [
+    {
+      "name": "西湖 · 样例标记",
+      "note": "仅演示可导入的名称、备注和坐标。",
+      "latitude": 30.2407,
+      "longitude": 120.1488
+    },
+    {
+      "name": "西溪 · 样例标记",
+      "latitude": 30.2773,
+      "longitude": 120.0631
+    }
+  ]
+}
