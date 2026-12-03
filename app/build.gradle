@@ -12,10 +12,15 @@ android {
         targetSdk 35
         versionCode 1
         versionName '0.1.0'
+        manifestPlaceholders = [amapAndroidKey: providers.gradleProperty('amapAndroidKey').orElse('').get()]
     }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    implementation 'com.amap.api:3dmap-location-search:10.1.200_loc6.4.9_sea9.7.4'
 }
