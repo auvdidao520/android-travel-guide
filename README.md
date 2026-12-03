@@ -1,2 +1,31 @@
-# android-travel-guide
-Native Android travel guide coursework
+# Android 旅行指南
+
+Android 课程作业，使用 Java 原生界面。当前仅包含可启动的应用和首页，地图、账号、行程与 OVSA 尚未接入。
+
+## 本地构建
+
+使用 JDK 17（或兼容的更新版本），安装 Android SDK Platform 35、Android SDK Build-Tools 34.0.0 和 Platform-Tools。可由 Android Studio 识别 SDK，或设置 `ANDROID_HOME`；不提交本机生成的 `local.properties`。
+
+Windows PowerShell：
+
+```powershell
+.\gradlew.bat :app:assembleDebug :app:lintDebug
+```
+
+Linux / macOS：
+
+```sh
+sh ./gradlew :app:assembleDebug :app:lintDebug
+```
+
+APK：`app/build/outputs/apk/debug/app-debug.apk`。
+
+## 模拟器验收
+
+1. 启动 API 26 或以上的 Android 模拟器。
+2. 用 `adb devices -l` 查看序列号。对准备好的模拟器执行 `adb -s <serial> install -r app/build/outputs/apk/debug/app-debug.apk`。
+3. 执行 `adb -s <serial> shell am start -W -n com.example.travelguide/.MainActivity`，检查旅行指南首页能启动并显示三个功能区；这些区域当前仅展示，不是已实现的功能。
+
+## 提交约定
+
+每项工作用一个 GitHub Issue 记录目标和验收条件，再开对应 PR。合并前核对变更范围与测试结果。地图或模型密钥仅放在本地、部署环境或 GitHub Actions Secrets 中，不提交到公开仓库。
