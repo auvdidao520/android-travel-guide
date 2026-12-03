@@ -27,8 +27,11 @@ public final class NoteExchangePreviewChecks {
             require(imported != null && receiver.list().size() == previous + 1, "one separate imported copy");
             require(!sourceId.equals(imported.id) && imported.pin == null
                 && "西湖测试".equals(imported.receivedPlace), "only the place label crossed between copies");
-            require("一次离线图文验收".equals(imported.body) && imported.photoIds.size() == 1, "text and photo persisted");
-            Bitmap image = receiver.loadPreview(imported.photoIds.get(0), 120);
+            // The summary list intentionally does not fetch photo associations.
+            NotesStore.Note detail = receiver.find(imported.id);
+            require(detail != null && "一次离线图文验收".equals(detail.body)
+                && detail.photoIds.size() == 1, "text and photo persisted");
+            Bitmap image = receiver.loadPreview(detail.photoIds.get(0), 120);
             require(image != null && image.getWidth() == 16, "imported private image decodes on Android");
             image.recycle();
             try {
