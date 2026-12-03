@@ -18,6 +18,8 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 import javax.crypto.SecretKeyFactory;
@@ -34,7 +36,7 @@ public final class AccountStore extends SQLiteOpenHelper {
     private final SecureRandom random = new SecureRandom();
 
     public AccountStore(Context context) {
-        super(context.getApplicationContext(), DATABASE, null, 1);
+        super(context.getApplicationContext(), DATABASE, null, 2);
         this.context = context.getApplicationContext();
     }
 
@@ -49,10 +51,69 @@ public final class AccountStore extends SQLiteOpenHelper {
                 + " iterations INTEGER NOT NULL)");
         db.execSQL("CREATE TABLE active_session (slot INTEGER PRIMARY KEY CHECK(slot=1),"
                 + " account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE)");
+        createItineraryHistory(db);
+    }
+
+    private static void createItineraryHistory(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE itinerary_history (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            + " account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,"
+            + " title TEXT NOT NULL, preferences TEXT NOT NULL, snapshot TEXT NOT NULL,"
+            + " is_demo INTEGER NOT NULL CHECK(is_demo IN (0,1)), created_at INTEGER NOT NULL)");
+        db.execSQL("CREATE INDEX itinerary_history_account ON itinerary_history(account_id, id DESC)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        throw new IllegalStateException("No migration for " + oldVersion + " -> " + newVersion);
+        if (oldVersion == 1 && newVersion == 2) createItineraryHistory(db);
+        else throw new IllegalStateException("No migration for " + oldVersion + " -> " + newVersion);
+    }
+
+    public long saveItinerary(String title, String preferences, String snapshot, boolean demo)
+            throws AccountException {
+        if (title == null || title.trim().isEmpty() || title.length() > 260
+                || preferences == null || preferences.length() > 500 || snapshot == null
+                || snapshot.trim().isEmpty() || snapshot.length() > 5000) {
+            throw new AccountException("行程内容不完整，暂时无法保存。");
+        }
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try (Cursor c = db.rawQuery("SELECT account_id FROM active_session WHERE slot=1", null)) {
+            if (!c.moveToFirst()) throw new AccountException("请先在「我的」登录，再保存行程。");
+            ContentValues values = new ContentValues();
+            values.put("account_id", c.getLong(0));
+            values.put("title", title);
+            values.put("preferences", preferences);
+            values.put("snapshot", snapshot);
+            values.put("is_demo", demo ? 1 : 0);
+            values.put("created_at", System.currentTimeMillis());
+            long id = db.insertOrThrow("itinerary_history", null, values);
+            db.setTransactionSuccessful();
+            return id;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public List<SavedItinerary> listItineraries() {
+        List<SavedItinerary> items = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT title, preferences, snapshot, is_demo, created_at FROM itinerary_history"
+                + " WHERE account_id=(SELECT account_id FROM active_session WHERE slot=1)"
+                + " ORDER BY id DESC LIMIT 60", null)) {
+            while (c.moveToNext())
+                items.add(new SavedItinerary(c.getString(0), c.getString(1), c.getString(2),
+                    c.getInt(3) == 1, c.getLong(4)));
+        }
+        return items;
+    }
+
+    public static final class SavedItinerary {
+        public final String title, preferences, snapshot;
+        public final boolean demo;
+        public final long createdAt;
+        private SavedItinerary(String title, String preferences, String snapshot, boolean demo, long createdAt) {
+            this.title = title; this.preferences = preferences; this.snapshot = snapshot;
+            this.demo = demo; this.createdAt = createdAt;
+        }
     }
 
     public Account getActiveAccount() {

@@ -22,6 +22,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.IOException;
+import com.example.travelguide.ui.TravelUi;
+import com.example.travelguide.itinerary.ItineraryHistoryActivity;
+
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -48,13 +51,17 @@ public final class AccountActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setFitsSystemWindows(true);
+
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(24), dp(24), dp(24), dp(32));
         scroll.addView(page, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        setContentView(scroll);
+        LinearLayout root = TravelUi.column(this);
+        TravelUi.inset(this, root);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(TravelUi.tabs(this, TravelUi.Tab.ME));
+        setContentView(root);
         setTitle("我的账户");
         addText("我的账户", 24);
         page.addView(new ProgressBar(this), new LinearLayout.LayoutParams(dp(36), dp(36)));
@@ -76,7 +83,7 @@ public final class AccountActivity extends Activity {
         showingGuest = true;
         page.removeAllViews();
         addText(registration ? "注册本机账号" : "登录本机账号", 24);
-        addText("账号和个人资料仅保存在当前设备。", 15);
+        addText("登录后可保存行程，并在这里找回。仅保存在当前设备。", 15);
         EditText username = field("账号（字母或数字开头）",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 32);
         EditText password = field("密码",
@@ -112,7 +119,9 @@ public final class AccountActivity extends Activity {
     private void showProfile(AccountStore.Account account, Bitmap avatar) {
         showingGuest = false;
         page.removeAllViews();
-        addText("个人资料", 24);
+        addText("我的", 31);
+        addButton("历史行程", v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)));
+        addText("个人资料", 20);
         if (avatar != null) {
             ImageView image = new ImageView(this);
             image.setContentDescription("账号头像");
@@ -240,6 +249,7 @@ public final class AccountActivity extends Activity {
     private void addButton(String label, View.OnClickListener handler) {
         Button button = new Button(this);
         button.setText(label);
+        TravelUi.soften(this, button, TravelUi.WHITE, TravelUi.BLUE, 14);
         button.setOnClickListener(handler);
         page.addView(button, row());
     }
