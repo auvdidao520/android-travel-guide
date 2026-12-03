@@ -58,7 +58,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     "guest history must survive reload without signing in");
             }
             LocalTravelChecks.run(getTargetContext());
-            report.putString("result", "PASS_GUEST_AND_LEGACY_HISTORY PASS_PIN_IMPORT_AND_PHOTO_NOTE");
+            report.putString("result", "PASS_GUEST_AND_LEGACY_HISTORY PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE");
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
             report.putString("error", error.toString());

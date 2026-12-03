@@ -12,6 +12,7 @@ import android.media.ExifInterface;
 import android.net.Uri;
 import android.util.AtomicFile;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -25,17 +26,18 @@ import java.util.UUID;
 
 /** A device-local journal shared by the app's guest screens. Never call from the UI thread. */
 public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable {
-    public static final int MAX_PHOTOS = 6;
-    public static final int MAX_TITLE = 100;
-    public static final int MAX_BODY = 12_000;
+    public static final int MAX_PHOTOS = NoteExchange.MAX_PHOTOS;
+    public static final int MAX_TITLE = NoteExchange.MAX_TITLE;
+    public static final int MAX_BODY = NoteExchange.MAX_BODY;
     private static final int MAX_IMAGE = 1440;
     private static final long ORPHAN_AGE = 24L * 60 * 60 * 1000;
     private static final String[] NOTE_COLUMNS =
-            {"id", "title", "body", "pin_id", "pin_label", "created_at", "updated_at"};
+            {"id", "title", "body", "pin_id", "pin_label", "created_at", "updated_at",
+                    "imported", "received_place"};
     private final Context context;
 
     public NotesStore(Context context) {
-        super(context.getApplicationContext(), "travel_notes.db", null, 1);
+        super(context.getApplicationContext(), "travel_notes.db", null, 2);
         this.context = context.getApplicationContext();
     }
 
@@ -50,9 +52,21 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
                 + " position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 5),"
                 + " UNIQUE(note_id, position))");
         db.execSQL("CREATE INDEX notes_updated ON notes(updated_at DESC, id DESC)");
+        addExchangeColumns(db);
+    }
+
+    private static void addExchangeColumns(SQLiteDatabase db) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN imported INTEGER NOT NULL DEFAULT 0"
+                + " CHECK(imported IN (0, 1) AND (imported = 0 OR pin_id IS NULL))");
+        db.execSQL("ALTER TABLE notes ADD COLUMN received_place TEXT"
+                + " CHECK(received_place IS NULL OR imported = 1)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion == 1 && newVersion == 2) {
+            addExchangeColumns(db);
+            return;
+        }
         throw new IllegalStateException("No journal migration from " + oldVersion + " to " + newVersion);
     }
 
@@ -82,6 +96,11 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
 
     /** Commits note and ordered photo references together. Caller retains a stable UUID for retries. */
     public void save(String id, String title, String body, Pin pin, List<String> photos) throws IOException {
+        save(id, title, body, pin, photos, false, null);
+    }
+
+    private void save(String id, String title, String body, Pin pin, List<String> photos,
+                      boolean imported, String receivedPlace) throws IOException {
         requireId(id);
         if (title == null || body == null || title.length() > MAX_TITLE || body.length() > MAX_BODY) {
             throw new IllegalArgumentException("笔记内容超出长度限制。");
@@ -108,9 +127,11 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
             values.put("body", body);
             values.put("pin_id", pin == null ? null : pin.id);
             values.put("pin_label", pin == null ? null : pin.label);
+            values.put("imported", imported ? 1 : 0);
+            values.put("received_place", receivedPlace);
             long now = System.currentTimeMillis();
             values.put("updated_at", now);
-            if (db.update("notes", values, "id=?", new String[]{id}) == 0) {
+            if (imported || db.update("notes", values, "id=? AND imported=0", new String[]{id}) == 0) {
                 values.put("id", id);
                 values.put("created_at", now);
                 db.insertOrThrow("notes", null, values);
@@ -129,7 +150,7 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
         }
         Set<String> retained = new HashSet<>(photos);
         for (String old : previouslyAttached) {
-            if (!retained.contains(old)) deleteUnattachedPhoto(old);
+            if (!retained.contains(old)) cleanupPhoto(old);
         }
     }
 
@@ -145,7 +166,15 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
         } finally {
             db.endTransaction();
         }
-        for (String photo : removed) deleteUnattachedPhoto(photo);
+        for (String photo : removed) cleanupPhoto(photo);
+    }
+
+    private void cleanupPhoto(String id) {
+        try {
+            deleteUnattachedPhoto(id);
+        } catch (RuntimeException ignored) {
+            // Journal changes already committed; the orphan scan retries cleanup.
+        }
     }
 
     private static List<String> photoIds(SQLiteDatabase db, String noteId) {
@@ -161,7 +190,73 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
         if (uri == null || !"content".equals(uri.getScheme())) {
             throw new IOException("请从系统照片选择器中选择图片。");
         }
-        Bitmap bitmap = decode(uri);
+        return savePrivatePhoto(decode(uri));
+    }
+
+    /** Validates the complete exchange before saving a new, independently identified local copy. */
+    void importNote(NoteExchange.Payload data) throws IOException {
+        List<String> staged = new ArrayList<>();
+        boolean saved = false;
+        try {
+            for (byte[] photo : data.photos) {
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(photo, 0, photo.length, bounds);
+                if (!"image/jpeg".equals(bounds.outMimeType) || bounds.outWidth <= 0 || bounds.outHeight <= 0
+                        || Math.max(bounds.outWidth, bounds.outHeight) > NoteExchange.MAX_PHOTO_EDGE) {
+                    throw new IOException("游记照片应为不大于 960 像素的 JPEG。");
+                }
+                Bitmap decoded = BitmapFactory.decodeByteArray(photo, 0, photo.length);
+                if (decoded == null) throw new IOException("无法读取游记照片。");
+                staged.add(savePrivatePhoto(decoded));
+            }
+            save(newId(), data.title, data.body, null, staged, true,
+                    data.place == null || data.place.trim().isEmpty() ? null : data.place.trim());
+            saved = true;
+        } finally {
+            if (!saved) for (String photo : staged) cleanupPhoto(photo);
+        }
+    }
+
+    byte[] exportNote(String id) throws IOException {
+        Note note = find(id);
+        if (note == null) throw new IOException("这条笔记已不存在。");
+        List<byte[]> photos = new ArrayList<>();
+        for (String photoId : note.photoIds) {
+            // The decoder's power-of-two sampling stays at or below twice this requested value.
+            Bitmap photo = loadPreview(photoId, NoteExchange.MAX_PHOTO_EDGE / 2);
+            if (photo == null) throw new IOException("未找到游记中的一张照片。");
+            try {
+                int edge = Math.max(photo.getWidth(), photo.getHeight());
+                if (edge > NoteExchange.MAX_PHOTO_EDGE) {
+                    Bitmap fitted = Bitmap.createScaledBitmap(photo,
+                            Math.max(1, (int) ((long) photo.getWidth() * NoteExchange.MAX_PHOTO_EDGE / edge)),
+                            Math.max(1, (int) ((long) photo.getHeight() * NoteExchange.MAX_PHOTO_EDGE / edge)),
+                            true);
+                    if (fitted != photo) photo.recycle();
+                    photo = fitted;
+                }
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                for (int quality : new int[]{86, 65, 45, 30}) {
+                    bytes.reset();
+                    if (!photo.compress(Bitmap.CompressFormat.JPEG, quality, bytes)) {
+                        throw new IOException("无法导出游记照片。");
+                    }
+                    if (bytes.size() <= NoteExchange.MAX_PHOTO_BYTES) break;
+                }
+                byte[] encoded = bytes.toByteArray();
+                NoteExchange.validateJpeg(encoded);
+                photos.add(encoded);
+            } finally {
+                photo.recycle();
+            }
+        }
+        return NoteExchange.write(new NoteExchange.Payload(note.title, note.body,
+                note.pin == null ? note.receivedPlace : note.pin.label, photos));
+    }
+
+    /** Takes ownership of bitmap, always recycling after writing a metadata-free private JPEG. */
+    private String savePrivatePhoto(Bitmap bitmap) throws IOException {
         try {
             File directory = directory();
             if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
@@ -311,7 +406,7 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
     private static Note read(Cursor row, List<String> photos) {
         return new Note(row.getString(0), row.getString(1), row.getString(2),
                 row.isNull(3) ? null : new Pin(row.getString(3), row.getString(4)),
-                row.getLong(5), row.getLong(6), photos);
+                row.getLong(5), row.getLong(6), photos, row.getInt(7) != 0, row.getString(8));
     }
 
     public static final class Pin {
@@ -343,9 +438,11 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
         public final long createdAt;
         public final long updatedAt;
         public final List<String> photoIds;
+        public final boolean imported;
+        public final String receivedPlace;
 
         Note(String id, String title, String body, Pin pin, long createdAt, long updatedAt,
-                List<String> photoIds) {
+                List<String> photoIds, boolean imported, String receivedPlace) {
             this.id = id;
             this.title = title;
             this.body = body;
@@ -353,6 +450,8 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
             this.createdAt = createdAt;
             this.updatedAt = updatedAt;
             this.photoIds = Collections.unmodifiableList(new ArrayList<>(photoIds));
+            this.imported = imported;
+            this.receivedPlace = receivedPlace;
         }
     }
 }
