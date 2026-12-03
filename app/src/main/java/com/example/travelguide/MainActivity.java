@@ -1,0 +1,80 @@
+package com.example.travelguide;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.view.WindowInsets;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+public final class MainActivity extends Activity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        ScrollView page = new ScrollView(this);
+        page.setBackgroundColor(0xfff4f6f7);
+        page.setFillViewport(true);
+        page.setClipToPadding(false);
+        if (Build.VERSION.SDK_INT >= 30) {
+            page.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.graphics.Insets bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return insets;
+            });
+        }
+        getWindow().getDecorView().setSystemUiVisibility(
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(24), dp(32), dp(24), dp(24));
+        page.addView(content);
+
+        content.addView(text(R.string.app_name, 32, 0xff172b25, true));
+        content.addView(text(R.string.home_subtitle, 16, 0xff425450, false));
+        addSection(content, R.string.home_map_title, R.string.home_map_description);
+        addSection(content, R.string.home_trips_title, R.string.home_trips_description);
+        addSection(content, R.string.home_account_title, R.string.home_account_description);
+        setContentView(page);
+    }
+
+    private void addSection(LinearLayout content, int title, int description) {
+        LinearLayout section = new LinearLayout(this);
+        section.setOrientation(LinearLayout.VERTICAL);
+        section.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        GradientDrawable surface = new GradientDrawable();
+        surface.setColor(Color.WHITE);
+        surface.setCornerRadius(dp(16));
+        section.setBackground(surface);
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(16);
+        content.addView(section, params);
+        section.addView(text(title, 18, 0xff172b25, true));
+        section.addView(text(description, 15, 0xff425450, false));
+    }
+
+    private TextView text(int string, int size, int color, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(string);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        if (bold) {
+            view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        }
+        return view;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}
