@@ -2,7 +2,9 @@ package com.example.travelguide.itinerary;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -114,13 +116,52 @@ public final class ItineraryRouteActivity extends Activity {
             Button replace = button("替换", v -> pickReplacement(index));
             replace.setContentDescription("替换 " + stop.name);
             replace.setEnabled(!saving);
-            for (Button control : new Button[]{up, down, replace}) {
+            Button directions = button("路线", v -> chooseDirections(stop));
+            directions.setContentDescription("用高德规划到 " + stop.name + " 的路线");
+            directions.setEnabled(!saving);
+            for (Button control : new Button[]{up, down, replace, directions}) {
                 controls.addView(control, new LinearLayout.LayoutParams(0, -2, 1));
             }
             item.addView(controls);
             rows.addView(item);
         }
         map.show(route);
+    }
+
+    private void chooseDirections(ItineraryRoute.Stop stop) {
+        AmapRouteHandoff.Mode[] modes = AmapRouteHandoff.Mode.values();
+        String[] labels = new String[modes.length];
+        for (int i = 0; i < modes.length; i++) labels[i] = modes[i].label;
+        new AlertDialog.Builder(this).setTitle("用高德规划路线")
+            .setItems(labels, (dialog, picked) -> openDirections(stop, modes[picked]))
+            .setNegativeButton("取消", null).show();
+    }
+
+    private void openDirections(ItineraryRoute.Stop stop, AmapRouteHandoff.Mode mode) {
+        AmapRouteHandoff.Links links = AmapRouteHandoff.links(stop.longitude, stop.latitude, stop.name, mode);
+        if (links == null || openAmapLink(links.nativeUri, AmapRouteHandoff.AMAP_PACKAGE)) return;
+        new AlertDialog.Builder(this).setTitle("无法打开高德地图 App")
+            .setMessage("可以用网页版高德规划到这站的路线。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("打开网页版", (dialog, which) -> {
+                if (!openAmapLink(links.webUri, null)) {
+                    new AlertDialog.Builder(this).setTitle("无法打开网页路线")
+                        .setMessage("请安装能打开网页的浏览器，或直接安装高德地图。")
+                        .setPositiveButton("知道了", null).show();
+                }
+            }).show();
+    }
+
+    private boolean openAmapLink(String link, String targetPackage) {
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(link));
+        if (targetPackage != null) intent.setPackage(targetPackage).addCategory(Intent.CATEGORY_DEFAULT);
+        try {
+            // Direct launch avoids the package visibility restrictions of Android 11 query APIs.
+            startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            return false;
+        }
     }
 
     private boolean dirty() {
