@@ -63,10 +63,12 @@ final class MapDraftFlowCheck {
             waitFor(editor, "1. 乙测试点", false);
             click(waitFor(editor, "应用修改", false));
             require(entries(app).isEmpty(), "applying a map edit only returns to chat");
-            View edited = waitFor(chat, "乙测试点", false);
-            View ordinal = find(chat, v -> v instanceof TextView && "1".contentEquals(((TextView) v).getText())
-                && v.getParent() == edited.getParent());
-            require(ordinal != null, "map editor and chat share the same edited order");
+            // Returning from an Activity is asynchronous. Wait for the edited row,
+            // not just its title, which was also present in the previous order.
+            waitFor(chat, v -> v instanceof TextView && "乙测试点".contentEquals(((TextView) v).getText())
+                && v.getParent() instanceof ViewGroup && find((ViewGroup) v.getParent(),
+                    sibling -> sibling instanceof TextView && "1".contentEquals(((TextView) sibling).getText())) != null,
+                "map editor and chat share the same edited order");
             var wrong = ItineraryRouteActivity.editDraft(chat, ItineraryRoute.ordered(List.of(a), List.of("A")), "old");
             require(ItineraryRouteActivity.readDraftResult(wrong, "new") == null,
                 "an older editor result must not apply to a newer draft");
@@ -120,11 +122,15 @@ final class MapDraftFlowCheck {
     }
 
     private View waitFor(Activity activity, String label, boolean contentDescription) {
+        return waitFor(activity, v -> contentDescription ? label.contentEquals(
+            v.getContentDescription() == null ? "" : v.getContentDescription())
+            : v instanceof TextView && label.contentEquals(((TextView) v).getText()), label);
+    }
+
+    private View waitFor(Activity activity, Predicate<View> match, String label) {
         long expires = SystemClock.elapsedRealtime() + 10_000;
         do {
-            View view = find(activity, v -> contentDescription ? label.contentEquals(
-                v.getContentDescription() == null ? "" : v.getContentDescription())
-                : v instanceof TextView && label.contentEquals(((TextView) v).getText()));
+            View view = find(activity, match);
             if (view != null) return view;
             SystemClock.sleep(50);
         } while (SystemClock.elapsedRealtime() < expires);
