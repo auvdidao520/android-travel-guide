@@ -1,6 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">旅行指南</string>
-    <string name="places_require_account">请先登录，再管理自己的地点。</string>
-    <string name="places_account_error">暂时无法读取登录状态。</string>
 </resources>

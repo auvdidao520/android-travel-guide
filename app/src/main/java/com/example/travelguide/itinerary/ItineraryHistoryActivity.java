@@ -17,6 +17,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class ItineraryHistoryActivity extends Activity {
+    public static final String LEGACY_ACCOUNT = "legacy_account";
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private LinearLayout list;
 
@@ -37,18 +38,24 @@ public final class ItineraryHistoryActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         io.execute(() -> {
-            List<AccountStore.SavedItinerary> values = null;
+            List<ItineraryEntry> values = null;
             String message = "暂时无法读取本机行程。";
-            try (AccountStore account = new AccountStore(this)) {
-                if (account.getActiveAccount() == null) message = "请先登录本机账号。";
-                else {
-                    values = account.listItineraries();
-                    message = "还没有保存过行程。去对话里保存第一份吧。";
+            try {
+                if (getIntent().getBooleanExtra(LEGACY_ACCOUNT, false)) {
+                    try (AccountStore account = new AccountStore(this)) {
+                        values = account.listItineraries();
+                        message = "这个旧账号还没有历史行程。";
+                    }
+                } else {
+                    try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
+                        values = store.list();
+                        message = "还没有保存过行程。";
+                    }
                 }
             } catch (RuntimeException ignored) {
                 values = null;
             }
-            List<AccountStore.SavedItinerary> display = values;
+            List<ItineraryEntry> display = values;
             String empty = message;
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) render(display, empty);
@@ -56,7 +63,7 @@ public final class ItineraryHistoryActivity extends Activity {
         });
     }
 
-    private void render(List<AccountStore.SavedItinerary> entries, String empty) {
+    private void render(List<ItineraryEntry> entries, String empty) {
         list.removeAllViews();
         Button back = new Button(this);
         back.setText("返回我的");
@@ -68,7 +75,7 @@ public final class ItineraryHistoryActivity extends Activity {
             add(TravelUi.text(this, empty, 16, TravelUi.SECONDARY, false), 23);
             return;
         }
-        for (AccountStore.SavedItinerary item : entries) {
+        for (ItineraryEntry item : entries) {
             String time = DateFormat.format("M月d日 HH:mm", item.createdAt).toString();
             LinearLayout card = TravelUi.column(this);
             card.setPadding(dp(16), dp(13), dp(16), dp(13));

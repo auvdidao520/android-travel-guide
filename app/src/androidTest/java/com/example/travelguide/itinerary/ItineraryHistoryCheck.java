@@ -22,6 +22,7 @@ import java.util.List;
  */
 public final class ItineraryHistoryCheck extends Instrumentation {
     private static final String TEST_DATABASE = "travel_accounts_history_check.db";
+    private static final String GUEST_TEST_DATABASE = "device_itineraries_history_check.db";
     private Bundle arguments;
 
     @Override public void onCreate(Bundle args) {
@@ -84,7 +85,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     "saving the same itinerary twice must not duplicate history");
             }
             try (AccountStore accounts = new AccountStore(context, TEST_DATABASE)) {
-                List<AccountStore.SavedItinerary> one = accounts.listItineraries();
+                List<ItineraryEntry> one = accounts.listItineraries();
                 require(one.size() == 1 && one.get(0).demo && one.get(0).snapshot.equals("09:00 测试地点"),
                     "snapshot must survive reopen");
                 AccountStore.Account alternative = accounts.register(second, password, "第二个测试账号");
@@ -93,9 +94,21 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 require(accounts.listItineraries().size() == 1, "B can read its own history");
                 accounts.logout(alternative.id);
                 require(accounts.listItineraries().isEmpty(), "signed-out history must be empty");
-                accounts.login(first, password);
+                AccountStore.Account original = accounts.login(first, password);
                 require(accounts.listItineraries().size() == 1
                     && accounts.listItineraries().get(0).title.equals("测试种子"), "A must not see B history");
+                accounts.logout(original.id);
+            }
+            context.deleteDatabase(GUEST_TEST_DATABASE);
+            try (DeviceItineraryStore guest = new DeviceItineraryStore(context, GUEST_TEST_DATABASE)) {
+                require(guest.list().isEmpty(), "guest must not see legacy profiles");
+                guest.save("guest route", "half day", "09:00 test", true);
+            }
+            try (DeviceItineraryStore guest = new DeviceItineraryStore(context, GUEST_TEST_DATABASE)) {
+                require(guest.list().size() == 1 && guest.list().get(0).title.equals("guest route"),
+                    "guest history must survive reload without signing in");
+            } finally {
+                context.deleteDatabase(GUEST_TEST_DATABASE);
             }
         } finally {
             Arrays.fill(password, '\0');

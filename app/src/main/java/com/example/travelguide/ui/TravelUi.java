@@ -19,7 +19,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.example.travelguide.MainActivity;
-import com.example.travelguide.accounts.AccountActivity;
+import com.example.travelguide.DeviceProfileActivity;
 import com.example.travelguide.itinerary.ItineraryActivity;
 
 public final class TravelUi {
@@ -126,7 +126,7 @@ public final class TravelUi {
 
     private static void open(Activity host, Tab target) {
         Class<? extends Activity> destination = target == Tab.TRAVEL ? MainActivity.class
-            : target == Tab.CHAT ? ItineraryActivity.class : AccountActivity.class;
+            : target == Tab.CHAT ? ItineraryActivity.class : DeviceProfileActivity.class;
         // Reorder an existing tab page to the front instead of finishing the
         // current one, so switching tabs keeps each page's state (chosen
         // places, draft preferences, unsubmitted account form) intact.
