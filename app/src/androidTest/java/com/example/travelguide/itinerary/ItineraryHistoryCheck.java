@@ -61,7 +61,8 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             }
             LocalTravelChecks.run(getTargetContext());
             checkRouteMigration(getTargetContext());
-            report.putString("result", "PASS_GUEST_AND_LEGACY_HISTORY PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_ROUTE_MIGRATION");
+            ItineraryVisitStoreCheck.run(getTargetContext());
+            report.putString("result", "PASS_GUEST_AND_LEGACY_HISTORY PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS");
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
             report.putString("error", error.toString());

@@ -77,6 +77,7 @@ jobs:
           adb shell am instrument -w com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/history-test.txt
           grep -F PASS_GUEST_AND_LEGACY_HISTORY /tmp/history-test.txt
           grep -F PASS_PIN_IMPORT_AND_PHOTO_NOTE /tmp/history-test.txt
+          grep -F PASS_ITINERARY_VISITS /tmp/history-test.txt
           adb shell am start -W -n com.example.travelguide/.MainActivity
           cat > /tmp/find_ui.py <<'PY'
           import re, sys
