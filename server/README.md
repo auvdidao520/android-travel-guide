@@ -1,0 +1,76 @@
+# Android 课设：OVSA 行程 Connector
+
+这个目录是独立的 Node.js 服务，和安卓页面、地图 POI 数据源解耦。无需第三方 npm 包，Node.js 22+。这是**协议与本地 HTTP 合同已验证，独立 OVSA 实例联调尚未完成**的版本。测试中的上游回复是夹具，不代表已调用真实模型。
+
+## 请求流
+
+```
+Android → POST /api/itinerary → 校验三个地点
+        → OVSA External Connector 0.2 的 message.created
+        → OVSA 模型回复 message.reply，关联原 message_id
+        → 校验三个停留点、两段交通和提示 → HTTP JSON
+```
+
+依据 [OVSA External Connector](https://github.com/volcengine/OpenViking/blob/a5f620344d597c852776e7b8a970de35e759bb5a/superagent/docs/external-connector.md)、[0.2 协议](https://github.com/volcengine/OpenViking/blob/a5f620344d597c852776e7b8a970de35e759bb5a/superagent/docs/connector-protocol.md) 和 [上游的外部 Connector 夹具](https://github.com/volcengine/OpenViking/blob/a5f620344d597c852776e7b8a970de35e759bb5a/superagent/packages/daemon/test/external-connector-fixture.mjs)。OVSA 的 [Daemon HTTP](https://github.com/volcengine/OpenViking/blob/a5f620344d597c852776e7b8a970de35e759bb5a/superagent/packages/daemon/src/http-api.mjs) 仅提供本地观察与健康查询，不能调用模型。本目录的 HTTP 是本项目自己提供的，并非 OVSA 原生接口。
+
+## 合约与样例
+
+`POST http://127.0.0.1:8789/api/itinerary`，`Content-Type: application/json`，请求最多 8 KiB。
+
+```json
+{"places":[{"id":"west-lake","name":"西湖"},{"id":"lingyin","name":"灵隐寺"},{"id":"longjing","name":"龙井村"}]}
+```
+
+正好三个不同 ID。以下只是成功**形状示例**，不是实测模型输出，也不是交通或开门时间承诺。实际顺序以响应为准。
+
+```json
+{
+  "stops": [
+    {"placeId":"lingyin","arrival":"09:00","departure":"10:30"},
+    {"placeId":"longjing","arrival":"11:00","departure":"13:30"},
+    {"placeId":"west-lake","arrival":"14:30","departure":"16:00"}
+  ],
+  "legs": [
+    {"fromPlaceId":"lingyin","toPlaceId":"longjing","mode":"publicTransit","minutes":25},
+    {"fromPlaceId":"longjing","toPlaceId":"west-lake","mode":"taxi","minutes":30}
+  ],
+  "tips": ["出发前查景点开放时间"]
+}
+```
+
+目标 ID 不得新增、重复或漏掉；同行程采用本地时间，同一天。两段交通连接相邻站点、耗时必须是正整数且在行程间隔内。合法交通方式为 `walk`、`publicTransit`、`taxi`。车辆通行、开放时间以及交通数据的真实性需要后续地图源核验；本 adapter 校验结构和时序，不验证地图事实。
+
+错误响应统一为 `{"error":"code"}`。常见状态：400 输入不合格、413 请求体太大、415 媒体类型错误、429 有行程正在计算、502 上游拒绝或回复不符合合约、503 Connector 暂停/停止、504 超过 45 秒。没有假成功或固定示例作为后备。协议断开或重启时，不重放挂起的 HTTP 请求；Android 可由用户选择再试。端口只在 OVSA 发出 `start` 后监听；`GET /health` 只表明此 Connector 已经开始服务，不能证明上游模型正常。
+
+## 测试和独立部署
+
+```powershell
+cd server
+node --test
+```
+
+另外可通过本地 OpenViking 源码副本复核协议互操作。以本页注明的提交为基准，不读取配置或凭证。下列命令仅加载官方 `ConnectorProcess`，启动真实的课程子进程，在本机随机端口跑一条请求后用固定响应检查往返。这不是模型联调。
+
+```powershell
+node check-ovsa-interop.mjs C:/absolute/path/openviking
+```
+
+若要真实联调，使用一个有授权的**独立课程 OVSA 实例**，带独立数据目录、工作目录和模型配置；不要附加到日常聊天或生产实例。OVSA 对话状态归实例管理，本 HTTP adapter 不存用户会话，但不声称 OVSA 不记录请求。仅发送公开示例 POI，勿使用真实用户信息。HTTP 仅绑 `127.0.0.1`，没有面向多用户的认证，不要公网暴露。
+
+将以下配置对象中的对应字段合并到专用实例的配置中。 `connectors` 如有其它课程渠道，保留现有值并追加 `travel-planner`。保留专用实例原 `channel`；本实现只接收行程请求的回复，不支持主动通知。Ark / Volc runtime 按上游文档不支持外部 Connector。
+
+```json
+{
+  "externalConnectors": [
+    {
+      "id": "travel-planner",
+      "command": "C:/absolute/path/node.exe",
+      "args": ["D:/absolute/path/server/main.mjs", "8789"]
+    }
+  ]
+}
+```
+
+无需在 APK、源码、参数或公开仓库写入令牌。按独立实例部署方式启动后检查端口。真机 USB 调试可用 `adb reverse tcp:8789 tcp:8789` 后以 `127.0.0.1:8789` 访问主机；标准 Android Emulator 可使用 `10.0.2.2:8789`，仅在开发构建对该目标按需启用明文 HTTP。单独运行 `node main.mjs` 只会等待 OVSA 的协议握手，不会代替 OVSA。
+
+专用实例真正完成验收的标准：由 Android 或 PowerShell 发送上述 3 个 POI、在独立实例观察其处理、确认收到合法 HTTP 200；停止实例后应该不再成功。当前未进行这项验证。
