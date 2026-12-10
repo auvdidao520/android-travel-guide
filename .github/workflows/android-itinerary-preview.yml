@@ -6,6 +6,8 @@ on:
       - 'app/src/main/java/com/example/travelguide/ui/**'
       - 'app/src/main/java/com/example/travelguide/notes/**'
       - 'app/src/main/java/com/example/travelguide/places/TravelMapPanel.java'
+      - 'app/src/main/java/com/example/travelguide/places/SavedPlaceLinks.java'
+      - 'app/src/main/java/com/example/travelguide/DeviceProfileActivity.java'
       - 'app/src/main/java/com/example/travelguide/MainActivity.java'
       - 'app/src/androidTest/**'
       - '.github/workflows/android-itinerary-preview.yml'
