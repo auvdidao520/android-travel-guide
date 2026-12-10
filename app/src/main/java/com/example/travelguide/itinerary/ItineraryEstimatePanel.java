@@ -30,8 +30,14 @@ import static com.example.travelguide.itinerary.RouteEstimate.Mode.DRIVE;
 import static com.example.travelguide.itinerary.RouteEstimate.Mode.WALK;
 
 final class ItineraryEstimatePanel {
+    interface RoadListener {
+        void onRouteQuery(RouteEstimate.Segment segment);
+        void onRoadResult(RouteEstimate.Segment segment, RouteEstimate.Mode mode, RouteEstimate.Result result);
+    }
+
     private static final long TIMEOUT_MS = 12_000;
     private final Activity host;
+    private final RoadListener roads;
     private final Button button;
     private final TextView status;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -40,10 +46,11 @@ final class ItineraryEstimatePanel {
     private Runnable timeout;
     private AlertDialog picker;
 
-    ItineraryEstimatePanel(Activity host, LinearLayout parent) {
+    ItineraryEstimatePanel(Activity host, LinearLayout parent, RoadListener roads) {
         this.host = host;
+        this.roads = roads;
         button = new Button(host);
-        button.setText("查高德步行和驾车用时");
+        button.setText("查询高德路线和用时");
         TravelUi.soften(host, button, TravelUi.PALE_BLUE, TravelUi.BLUE, 12);
         button.setVisibility(View.GONE);
         button.setOnClickListener(v -> chooseSegment());
@@ -101,6 +108,7 @@ final class ItineraryEstimatePanel {
         RouteEstimate.Query token = estimate.begin(segment);
         if (token == null) return;
         stopTimer();
+        roads.onRouteQuery(segment);
         setStatus(estimate.display());
         timeout = () -> {
             receive(token, WALK, RouteEstimate.UNAVAILABLE);
@@ -177,6 +185,7 @@ final class ItineraryEstimatePanel {
         if (host.isFinishing() || host.isDestroyed() || !estimate.finish(token, mode, result)) return;
         if (!estimate.pending()) stopTimer();
         setStatus(estimate.display());
+        roads.onRoadResult(token.segment, mode, result);
     }
 
     private void stopTimer() {

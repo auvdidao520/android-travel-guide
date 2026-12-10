@@ -1,0 +1,92 @@
+package com.example.travelguide.itinerary;
+
+import java.util.List;
+
+import static com.example.travelguide.itinerary.RouteEstimate.Mode.DRIVE;
+import static com.example.travelguide.itinerary.RouteEstimate.Mode.WALK;
+
+final class ItineraryRoadsHostTest {
+    private static int assertions;
+
+    public static void main(String[] args) {
+        var a = new ItineraryRoute.Stop("A", "甲", 120.1, 30.1);
+        var b = new ItineraryRoute.Stop("B", "乙", 120.2, 30.2);
+        var c = new ItineraryRoute.Stop("C", "丙", 120.3, 30.3);
+        var route = ItineraryRoute.ordered(List.of(a, b, c), List.of("A", "B", "C"));
+        var ab = RouteEstimate.segment(route, 0);
+        var bc = RouteEstimate.segment(route, 1);
+        var ac = new RouteEstimate.Segment(a, c);
+        var walkedAB = road(0.01);
+        var walkedBC = road(0.02);
+        var droveAB = road(0.03);
+        var unknown = RouteEstimate.UNAVAILABLE;
+        var roads = new ItineraryRoads();
+
+        roads.show(route);
+        check(roads.legCount() == 2 && roads.visible(WALK).isEmpty(), "no fake lines before query");
+        check(roads.receive(bc, WALK, walkedBC) && roads.receive(ab, WALK, walkedAB),
+            "separate legs are cached despite result order");
+        check(roads.visible(WALK).equals(List.of(walkedAB, walkedBC)), "leg geometry is ordered as itinerary");
+        check(roads.visible(WALK).get(0).lines().size() == 2, "separate provider fragments are not joined");
+        check(roads.visible(DRIVE).isEmpty(), "walking geometry is never used as driving geometry");
+        check(roads.receive(ab, DRIVE, droveAB) && roads.visible(DRIVE).equals(List.of(droveAB)),
+            "driving mode uses exclusively its own result");
+        check(!roads.receive(ac, WALK, walkedAB), "non-adjacent result cannot reach canvas");
+
+        roads.show(route.move(0, 2)); // B → C still adjacent and directed, A → B is gone.
+        check(roads.visible(WALK).equals(List.of(walkedBC)) && roads.visible(DRIVE).isEmpty(),
+            "reordering retains only surviving directed legs");
+        check(!roads.receive(ab, DRIVE, droveAB), "late result for removed leg ignored");
+        roads.show(route);
+        check(roads.visible(WALK).equals(List.of(walkedBC)), "undo does not resurrect pruned geometry");
+        roads.receive(ab, WALK, walkedAB);
+
+        var renamed = new ItineraryRoute.Stop(b.id, "乙的新名字", b.longitude, b.latitude);
+        roads.show(route.replace(1, renamed));
+        check(roads.visible(WALK).equals(List.of(walkedAB, walkedBC)),
+            "coordinate snapshot identity survives replacement object / label changes");
+        var moved = new ItineraryRoute.Stop(c.id, c.name, c.longitude + 0.01, c.latitude);
+        roads.show(route.replace(2, moved));
+        check(roads.visible(WALK).equals(List.of(walkedAB)) && !roads.receive(bc, WALK, walkedBC),
+            "an edited coordinate invalidates only touching legs, even with the same id");
+        var otherPoi = new ItineraryRoute.Stop("another", a.name, a.longitude, a.latitude);
+        roads.show(route.replace(2, moved).replace(0, otherPoi));
+        check(roads.visible(WALK).isEmpty(), "same coordinates with replacement POI do not inherit results");
+
+        roads.show(route);
+        roads.receive(ab, WALK, walkedAB);
+        roads.receive(ab, DRIVE, droveAB);
+        roads.receive(bc, WALK, walkedBC);
+        check(roads.receive(ab, WALK, new RouteEstimate.Result(120, List.of())) && roads.visible(WALK).size() == 1,
+            "a duration with no provider points does not draw a route");
+        check(roads.visible(DRIVE).equals(List.of(droveAB)) && roads.visible(WALK).equals(List.of(walkedBC)),
+            "empty result affects only its leg and mode");
+        check(!roads.receive(ac, DRIVE, unknown), "missing geometry never draws an inferred route");
+        check(roads.reset(ab, DRIVE) && roads.visible(DRIVE).isEmpty()
+            && roads.visible(WALK).equals(List.of(walkedBC)), "refresh clears queried leg only");
+
+        var estimates = new RouteEstimate();
+        var stale = estimates.begin(bc);
+        var active = estimates.begin(ab);
+        if (estimates.finish(stale, DRIVE, droveAB)) roads.receive(bc, DRIVE, droveAB);
+        if (estimates.finish(active, DRIVE, droveAB)) roads.receive(ab, DRIVE, droveAB);
+        check(roads.visible(DRIVE).equals(List.of(droveAB)),
+            "late callback after request switch never adds geometry to other leg");
+        roads.show(ItineraryRoute.ordered(List.of(a), List.of("A")));
+        check(roads.legCount() == 0 && roads.visible(WALK).isEmpty() && roads.visible(DRIVE).isEmpty(),
+            "single stop has no road overlays");
+        check(new ItineraryRoads().visible(WALK).isEmpty(), "cache does not persist to a new screen");
+        System.out.println("PASS_ITINERARY_ROADS " + assertions + " assertions");
+    }
+
+    private static RouteEstimate.Result road(double offset) {
+        return new RouteEstimate.Result(500, List.of(
+            List.of(new RouteEstimate.Point(30.1, 120.1), new RouteEstimate.Point(30.2, 120.2 + offset)),
+            List.of(new RouteEstimate.Point(30.3, 120.3), new RouteEstimate.Point(30.4, 120.4 + offset))));
+    }
+
+    private static void check(boolean condition, String label) {
+        if (!condition) throw new AssertionError(label);
+        assertions++;
+    }
+}
