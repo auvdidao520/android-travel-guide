@@ -62,8 +62,9 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             LocalTravelChecks.run(getTargetContext());
             checkRouteMigration(getTargetContext());
             checkDayLayout(getTargetContext());
+            checkFileCopy(getTargetContext());
             report.putString("result", "PASS_GUEST_AND_LEGACY_HISTORY PASS_PIN_IMPORT_AND_PHOTO_NOTE "
-                + "PASS_ROUTE_MIGRATION PASS_MULTI_DAY_LAYOUT");
+                + "PASS_ROUTE_MIGRATION PASS_MULTI_DAY_LAYOUT PASS_ITINERARY_FILE_COPY");
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
             report.putString("error", error.toString());
@@ -128,9 +129,12 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 id = store.list().get(0).id;
                 var before = ItineraryDayStore.load(store, id);
                 require(before.days.days.size() == 1 && before.stored == null, "old route defaults to one day");
+                require(!ItineraryDayStore.hasSchedule(store, id), "export gate open before day layout");
                 var multi = before.days.add("第二天", java.time.LocalDate.of(2030, 1, 2), route)
                     .move("B", 1, route);
                 require(ItineraryDayStore.save(store, before, multi) == ItineraryDayStore.Result.SAVED, "save");
+                require(ItineraryDayStore.hasSchedule(store, id),
+                    "export gate refuses day-scheduled trip instead of dropping its layout");
                 require(ItineraryDayStore.save(store, before, before.days) == ItineraryDayStore.Result.CHANGED,
                     "stale editor cannot overwrite");
                 try {
@@ -155,6 +159,39 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 require(ItineraryDayStore.load(store, id).visited.contains("B"), "visit remains intact");
             }
         } finally { context.deleteDatabase(database); }
+    }
+
+    private static void checkFileCopy(Context target) throws Exception {
+        String database = "route-file-copy-" + System.nanoTime() + ".db";
+        long copy;
+        try {
+            try (DeviceItineraryStore store = new DeviceItineraryStore(target, database)) {
+                var a = new ItineraryRoute.Stop("A", "地点甲", 120.1, 30.1);
+                var b = new ItineraryRoute.Stop("B", "地点乙", 120.2, 30.2);
+                var route = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+                store.save("existing", "慢慢走", "09:00 地点甲\n11:00 地点乙", false, route);
+                var first = store.list().get(0);
+                require(store.updateRoute(first.id, first.routeJson, route.move(1, 0)), "prepare edited entry");
+                var trip = ItineraryExchange.decode(ItineraryExchange.encode(store.get(first.id).forExchange()));
+                copy = store.importCopy(trip);
+                require(copy > first.id && store.list().size() == 2, "import creates a new local row");
+                require(store.get(first.id).route.stops().get(0).id.equals("B"), "source row unchanged");
+                byte[] corrupted = {1, 2, 3};
+                try {
+                    store.importCopy(ItineraryExchange.decode(corrupted));
+                    throw new AssertionError("corrupted import should fail");
+                } catch (ItineraryExchange.BadFile expected) {
+                    require(store.list().size() == 2, "validation failure makes no DB write");
+                }
+            }
+            try (DeviceItineraryStore store = new DeviceItineraryStore(target, database)) {
+                var imported = store.get(copy);
+                require(imported.routeEdited && imported.route.stops().get(0).latitude == 30.2
+                    && imported.preferences.equals("慢慢走")
+                    && imported.snapshot.equals("09:00 地点甲\n11:00 地点乙"),
+                    "rebuilt database keeps the exact structured and text content");
+            }
+        } finally { target.deleteDatabase(database); }
     }
 
     private static void require(boolean condition, String context) {

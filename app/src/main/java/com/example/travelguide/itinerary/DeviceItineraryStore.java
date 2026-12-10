@@ -72,6 +72,18 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         }
     }
 
+    long importCopy(ItineraryExchange.Trip trip) {
+        ContentValues row = new ContentValues();
+        row.put("title", trip.title);
+        row.put("preferences", trip.preferences);
+        row.put("snapshot", trip.snapshot);
+        row.put("is_demo", trip.demo ? 1 : 0);
+        row.put("created_at", trip.createdAt);
+        row.put("route_edited", trip.routeEdited ? 1 : 0);
+        if (trip.route != null) row.put("route_json", trip.route.toJson());
+        return getWritableDatabase().insertOrThrow("trips", null, row);
+    }
+
     boolean updateRoute(long id, String expectedJson, ItineraryRoute edited) {
         if (id <= 0 || expectedJson == null || edited == null) return false;
         ContentValues row = new ContentValues();
@@ -95,6 +107,11 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         final String routeJson;
         final ItineraryRoute route;
         final boolean routeEdited;
+
+        ItineraryExchange.Trip forExchange() throws ItineraryExchange.BadFile {
+            if (routeJson != null && route == null) throw new ItineraryExchange.BadFile(ItineraryExchange.Problem.INVALID);
+            return new ItineraryExchange.Trip(title, preferences, snapshot, demo, createdAt, routeEdited, route);
+        }
 
         public Entry(String title, String preferences, String snapshot, boolean demo, long createdAt) {
             this(0, title, preferences, snapshot, demo, createdAt, null, false);
