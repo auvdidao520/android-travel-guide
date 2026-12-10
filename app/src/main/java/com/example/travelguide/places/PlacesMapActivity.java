@@ -20,8 +20,10 @@ import com.amap.api.maps.model.MarkerOptions;
 import java.util.ArrayList;
 
 import com.example.travelguide.itinerary.ItineraryActivity;
+import com.example.travelguide.itinerary.ItineraryRoute;
 
 public final class PlacesMapActivity extends Activity {
+    static final String REAL_COORDINATES = "real_itinerary_coordinates";
     private MapView mapView;
     private LinearLayout page;
     private TextView status;
@@ -61,7 +63,7 @@ public final class PlacesMapActivity extends Activity {
         Button itinerary = new Button(this);
         itinerary.setText("AI 行程");
         itinerary.setAllCaps(false);
-        itinerary.setOnClickListener(v -> ItineraryActivity.chooseFrom(this, names, ids));
+        itinerary.setOnClickListener(v -> ItineraryActivity.chooseFrom(this, names, ids, routeCandidates()));
         FrameLayout.LayoutParams floating = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.BOTTOM);
         floating.setMargins(dp(16), dp(16), dp(16), dp(32));
         mapSurface.addView(itinerary, floating);
@@ -76,6 +78,19 @@ public final class PlacesMapActivity extends Activity {
         }
         if (AmapGate.hasConsent(this)) initMap(state);
         else askConsent();
+    }
+
+    private ArrayList<ItineraryRoute.Stop> routeCandidates() {
+        ArrayList<ItineraryRoute.Stop> stops = new ArrayList<>();
+        boolean[] real = getIntent().getBooleanArrayExtra(REAL_COORDINATES);
+        if (ids == null || ids.size() != names.size() || real == null || real.length != names.size()) return stops;
+        for (int i = 0; i < names.size(); i++) {
+            if (!real[i]) continue;
+            try {
+                stops.add(new ItineraryRoute.Stop(ids.get(i), names.get(i), coords[i * 2], coords[i * 2 + 1]));
+            } catch (IllegalArgumentException invalid) { /* Do not attach untrusted coordinates. */ }
+        }
+        return stops;
     }
 
     private int dp(int value) {

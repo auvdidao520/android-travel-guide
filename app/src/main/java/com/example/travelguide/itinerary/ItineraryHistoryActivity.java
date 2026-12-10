@@ -38,12 +38,14 @@ public final class ItineraryHistoryActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         io.execute(() -> {
-            List<ItineraryEntry> values = null;
+            List<DeviceItineraryStore.Entry> values = null;
             String message = "暂时无法读取本机行程。";
             try {
                 if (getIntent().getBooleanExtra(LEGACY_ACCOUNT, false)) {
                     try (AccountStore account = new AccountStore(this)) {
-                        values = account.listItineraries();
+                        values = new java.util.ArrayList<>();
+                        for (ItineraryEntry e : account.listItineraries())
+                            values.add(new DeviceItineraryStore.Entry(e.title, e.preferences, e.snapshot, e.demo, e.createdAt));
                         message = "这个旧账号还没有历史行程。";
                     }
                 } else {
@@ -55,7 +57,7 @@ public final class ItineraryHistoryActivity extends Activity {
             } catch (RuntimeException ignored) {
                 values = null;
             }
-            List<ItineraryEntry> display = values;
+            List<DeviceItineraryStore.Entry> display = values;
             String empty = message;
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) render(display, empty);
@@ -63,7 +65,7 @@ public final class ItineraryHistoryActivity extends Activity {
         });
     }
 
-    private void render(List<ItineraryEntry> entries, String empty) {
+    private void render(List<DeviceItineraryStore.Entry> entries, String empty) {
         list.removeAllViews();
         Button back = new Button(this);
         back.setText("返回我的");
@@ -75,7 +77,7 @@ public final class ItineraryHistoryActivity extends Activity {
             add(TravelUi.text(this, empty, 16, TravelUi.SECONDARY, false), 23);
             return;
         }
-        for (ItineraryEntry item : entries) {
+        for (DeviceItineraryStore.Entry item : entries) {
             String time = DateFormat.format("M月d日 HH:mm", item.createdAt).toString();
             LinearLayout card = TravelUi.column(this);
             card.setPadding(dp(16), dp(13), dp(16), dp(13));
@@ -84,11 +86,20 @@ public final class ItineraryHistoryActivity extends Activity {
             card.addView(TravelUi.text(this, time + (item.demo ? "  ·  本地示例" : ""),
                 13, TravelUi.SECONDARY, false));
             card.setFocusable(true);
-            card.setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setTitle(item.title)
-                .setMessage((item.demo ? "本地示例\n\n" : "") + item.snapshot
-                    + (item.preferences.isEmpty() ? "" : "\n\n偏好：" + item.preferences))
-                .setPositiveButton("关闭", null).show());
+            if (item.route != null) {
+                Button edit = new Button(this);
+                edit.setText("地图行程");
+                TravelUi.soften(this, edit, TravelUi.PALE_BLUE, TravelUi.BLUE, 12);
+                edit.setOnClickListener(v -> startActivity(ItineraryRouteActivity.open(this, item.id)));
+                card.addView(edit);
+                card.setOnClickListener(v -> edit.performClick());
+            } else {
+                card.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setTitle(item.title)
+                    .setMessage((item.demo ? "本地示例\n\n" : "") + item.snapshot
+                        + (item.preferences.isEmpty() ? "" : "\n\n偏好：" + item.preferences))
+                    .setPositiveButton("关闭", null).show());
+            }
             add(card, 12);
         }
     }

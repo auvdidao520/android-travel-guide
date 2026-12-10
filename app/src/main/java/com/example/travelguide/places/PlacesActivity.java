@@ -28,6 +28,7 @@ import java.util.concurrent.Future;
 import javax.net.ssl.HttpsURLConnection;
 
 import com.example.travelguide.itinerary.ItineraryActivity;
+import com.example.travelguide.itinerary.ItineraryRoute;
 
 public final class PlacesActivity extends Activity {
     public static final String EXTRA_ACCOUNT_ID = "account_id";
@@ -113,8 +114,14 @@ public final class PlacesActivity extends Activity {
         page.addView(mapButton);
         page.addView(action("从当前列表选地点排行程", () -> {
             ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
-            for (Place place : displayed) { names.add(place.name); ids.add(place.id); }
-            ItineraryActivity.chooseFrom(this, names, ids);
+            List<ItineraryRoute.Stop> stops = new ArrayList<>();
+            for (Place place : displayed) {
+                names.add(place.name);
+                ids.add(place.id);
+                ItineraryRoute.Stop stop = place.routeStop();
+                if (stop != null) stops.add(stop);
+            }
+            ItineraryActivity.chooseFrom(this, names, ids, stops);
         }));
         ScrollView scroll = new ScrollView(this);
         results = column();
@@ -332,22 +339,27 @@ public final class PlacesActivity extends Activity {
         ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
         ArrayList<String> labels = new ArrayList<>();
         ArrayList<double[]> coordinates = new ArrayList<>();
+        ArrayList<Boolean> real = new ArrayList<>();
         for (Place p : places) {
             if (!p.hasCoordinates()) continue;
             names.add(p.name);
             ids.add(p.id);
             labels.add(p.demo ? "示例坐标，仅用于演示" : p.address);
             coordinates.add(new double[]{p.longitude, p.latitude});
+            real.add(p.routeStop() != null);
         }
         if (names.isEmpty()) return;
         double[] points = new double[names.size() * 2];
+        boolean[] routeCoordinates = new boolean[names.size()];
         for (int i = 0; i < names.size(); i++) {
             points[i * 2] = coordinates.get(i)[0];
             points[i * 2 + 1] = coordinates.get(i)[1];
+            routeCoordinates[i] = real.get(i);
         }
         Intent map = new Intent(this, PlacesMapActivity.class)
                 .putStringArrayListExtra("names", names).putStringArrayListExtra("ids", ids).putStringArrayListExtra("labels", labels)
-                .putExtra("coordinates", points).putExtra("configured", !mapKey.isEmpty());
+                .putExtra("coordinates", points)
+                .putExtra(PlacesMapActivity.REAL_COORDINATES, routeCoordinates).putExtra("configured", !mapKey.isEmpty());
         startActivity(map);
     }
 

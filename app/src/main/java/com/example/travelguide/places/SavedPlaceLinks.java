@@ -2,9 +2,9 @@ package com.example.travelguide.places;
 
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 
 import com.example.travelguide.itinerary.DeviceItineraryStore;
+import com.example.travelguide.itinerary.ItineraryRoute;
 import com.example.travelguide.notes.NotesStore;
 
 import org.json.JSONException;
@@ -34,6 +34,17 @@ public final class SavedPlaceLinks {
         return pins;
     }
 
+    public static List<ItineraryRoute.Stop> forItinerary(Context app) throws JSONException {
+        List<ItineraryRoute.Stop> stops = new ArrayList<>();
+        try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
+            for (Place place : db.list()) {
+                ItineraryRoute.Stop stop = place.routeStop();
+                if (stop != null) stops.add(stop);
+            }
+        }
+        return stops;
+    }
+
     /** Pin labels are capped at 120 chars; a longer POI name is truncated, not dropped. */
     static String pinLabel(String name) {
         if (name == null) return null;
@@ -55,19 +66,10 @@ public final class SavedPlaceLinks {
                     .putStringArrayListExtra("names", names)
                     .putStringArrayListExtra("labels", labels)
                     .putExtra("coordinates", new double[]{place.longitude, place.latitude})
-                    .putExtra("configured", hasKey(app));
+                    .putExtra("configured", AmapGate.hasConfiguredKey(app));
             }
         }
         return null;
     }
 
-    private static boolean hasKey(Context app) {
-        try {
-            var info = app.getPackageManager().getApplicationInfo(app.getPackageName(), PackageManager.GET_META_DATA);
-            String key = info.metaData == null ? null : info.metaData.getString("com.amap.api.v2.apikey");
-            return key != null && !key.trim().isEmpty();
-        } catch (PackageManager.NameNotFoundException e) {
-            return false;
-        }
-    }
 }
