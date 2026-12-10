@@ -23,7 +23,7 @@ import android.widget.Toast;
 
 import com.amap.api.maps.AMap;
 import com.amap.api.maps.CameraUpdateFactory;
-import com.amap.api.maps.MapView;
+import com.amap.api.maps.TextureMapView;
 import com.amap.api.maps.MapsInitializer;
 import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.Marker;
@@ -63,24 +63,38 @@ public final class TravelMapPanel extends FrameLayout {
     private final Map<String, Marker> markers = new HashMap<>();
     private List<Place> pins = new ArrayList<>();
     private final Runnable loadTimeout = this::slowLoad;
-    private MapView mapView;
+    private TextureMapView mapView;
+    private final LinearLayout dock;
+    private View header;
     private boolean resumed, destroyed, ready;
 
     public TravelMapPanel(Activity host, Bundle savedState) {
         super(host);
         this.host = host;
-        setBackgroundColor(0xffeaf0f4);
+        setBackground(TravelUi.mapBackdrop());
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
-        LinearLayout body = TravelUi.column(host);
-        addView(body, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         mapSurface = new FrameLayout(host);
-        body.addView(mapSurface, new LinearLayout.LayoutParams(-1, 0, 1));
+        addView(mapSurface, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        dock = TravelUi.column(host);
+        LayoutParams lower = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        lower.setMargins(dp(15), 0, dp(15), dp(9));
+        addView(dock, lower);
+        dock.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> positionChrome());
+
         pinToggle = button("", v -> togglePins(pinPanelIsClosed()));
-        body.addView(pinToggle, new LinearLayout.LayoutParams(-1, -2));
+        pinToggle.setBackground(TravelUi.glass(host, 18));
+        pinToggle.setElevation(dp(4));
+        LinearLayout.LayoutParams pinAction = new LinearLayout.LayoutParams(-2, -2);
+        pinAction.gravity = Gravity.END;
+        pinAction.bottomMargin = dp(7);
+        dock.addView(pinToggle, pinAction);
         pinPanel = TravelUi.column(host);
-        pinPanel.setBackgroundColor(TravelUi.WHITE);
-        pinPanel.setPadding(dp(8), 0, dp(8), dp(4));
-        body.addView(pinPanel, new LinearLayout.LayoutParams(-1, -2));
+        pinPanel.setBackground(TravelUi.glass(host, 17));
+        pinPanel.setPadding(dp(8), dp(3), dp(8), dp(4));
+        LinearLayout.LayoutParams pinContainer = new LinearLayout.LayoutParams(-1, -2);
+        pinContainer.bottomMargin = dp(7);
+        dock.addView(pinPanel, pinContainer);
         pinStatus = TravelUi.text(host, "正在读取本机标记点…", 13, TravelUi.INK, false);
         pinPanel.addView(pinStatus);
         importButton = button("导入标记 JSON", v -> choosePinFile());
@@ -108,6 +122,22 @@ public final class TravelMapPanel extends FrameLayout {
         }
     }
 
+    public void setChrome(View controls, View navigation) {
+        header = controls;
+        LayoutParams top = new LayoutParams(-1, -2, Gravity.TOP);
+        top.setMargins(dp(15), dp(9), dp(15), 0);
+        addView(controls, top);
+        dock.addView(navigation, new LinearLayout.LayoutParams(-1, -2));
+        controls.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> positionChrome());
+    }
+
+    private void positionChrome() {
+        int topSpace = header == null ? 0 : header.getBottom();
+        int bottomSpace = dock.getHeight() + dp(9);
+        state.setTranslationY((topSpace - bottomSpace) / 2f);
+        if (mapView != null) mapView.getMap().getUiSettings().setLogoBottomMargin(bottomSpace + dp(7));
+    }
+
     private void askConsent() {
         new AlertDialog.Builder(host)
             .setTitle("高德地图")
@@ -130,18 +160,19 @@ public final class TravelMapPanel extends FrameLayout {
         if (destroyed || mapView != null || !hasConfiguredKey() || !supportsMapAbi() || !hasConsent()) return;
         ready = false;
         state("地图加载中", v -> details("正在加载", "地图绘制需要网络。"));
-        MapView candidate = null;
+        TextureMapView candidate = null;
         try {
             Context app = host.getApplicationContext();
             MapsInitializer.updatePrivacyShow(app, true, true);
             MapsInitializer.updatePrivacyAgree(app, true);
-            candidate = new MapView(host);
+            candidate = new TextureMapView(host);
             candidate.onCreate(restoredState);
-            MapView current = candidate;
+            TextureMapView current = candidate;
             mapView = candidate;
             var map = candidate.getMap();
             map.getUiSettings().setZoomControlsEnabled(false);
             map.getUiSettings().setMyLocationButtonEnabled(false);
+            positionChrome();
             if (restoredState == null) {
                 map.moveCamera(CameraUpdateFactory.newLatLngZoom(new LatLng(30.2505, 120.1505), 12f));
             }
@@ -175,7 +206,7 @@ public final class TravelMapPanel extends FrameLayout {
 
     private void retry() {
         state("重试地图", v -> {
-            MapView old = mapView;
+            TextureMapView old = mapView;
             mapView = null;
             release(old);
             startMap(null);
@@ -212,12 +243,12 @@ public final class TravelMapPanel extends FrameLayout {
         pinIo.execute(pinStore::close);
         pinIo.shutdown();
         removeCallbacks(loadTimeout);
-        MapView old = mapView;
+        TextureMapView old = mapView;
         mapView = null;
         release(old);
     }
 
-    private void release(MapView view) {
+    private void release(TextureMapView view) {
         if (view == null) return;
         markers.clear();
         mapSurface.removeView(view);

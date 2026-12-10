@@ -12,6 +12,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.view.Gravity;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
@@ -23,12 +24,14 @@ import com.example.travelguide.DeviceProfileActivity;
 import com.example.travelguide.itinerary.ItineraryActivity;
 
 public final class TravelUi {
-    public static final int BACKGROUND = 0xfff5f6f8;
+    public static final int BACKGROUND = 0xfff4f7f9;
     public static final int WHITE = 0xffffffff;
-    public static final int INK = 0xff151b29;
-    public static final int SECONDARY = 0xff596375;
-    public static final int BLUE = 0xff1956b6;
-    public static final int PALE_BLUE = 0xffeaf1ff;
+    public static final int INK = 0xff142938;
+    public static final int SECONDARY = 0xff496272;
+    public static final int BLUE = 0xff075b79;
+    public static final int PALE_BLUE = 0xffe1f1f6;
+    public static final int LINE = 0xffdde7ec;
+    public static final int WARNING = 0xff8c4023;
     public enum Tab { TRAVEL, CHAT, ME }
     private TravelUi() {}
 
@@ -57,6 +60,10 @@ public final class TravelUi {
     }
 
     public static void inset(Activity host, View root) {
+        inset(host, root, null);
+    }
+
+    public static void inset(Activity host, View root, View hideWithKeyboard) {
         root.setBackgroundColor(BACKGROUND);
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -64,6 +71,10 @@ public final class TravelUi {
                     WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
                 view.setPadding(system.left, system.top, system.right, Math.max(system.bottom, ime.bottom));
+                if (hideWithKeyboard != null) {
+                    int visibility = insets.isVisible(WindowInsets.Type.ime()) ? View.GONE : View.VISIBLE;
+                    if (hideWithKeyboard.getVisibility() != visibility) hideWithKeyboard.setVisibility(visibility);
+                }
                 return insets;
             });
         } else root.setFitsSystemWindows(true);
@@ -84,13 +95,44 @@ public final class TravelUi {
         button.setPadding(dp(host, 12), dp(host, 4), dp(host, 12), dp(host, 4));
     }
 
+    public static void separator(Activity host, LinearLayout parent) {
+        View line = new View(host);
+        line.setBackgroundColor(LINE);
+        line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        parent.addView(line, new LinearLayout.LayoutParams(-1, dp(host, 1)));
+    }
+
+    public static TextView heading(Activity host, String name, int sp) {
+        TextView heading = text(host, name, sp, INK, true);
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        return heading;
+    }
+
+    public static GradientDrawable outline(Activity host, int bg, int radius) {
+        GradientDrawable shape = fill(bg, dp(host, radius));
+        shape.setStroke(dp(host, 1), LINE);
+        return shape;
+    }
+
+    public static GradientDrawable glass(Activity host, int radius) {
+        GradientDrawable material = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[] {0xeaffffff, 0xa5effaff, 0xbbffffff});
+        material.setCornerRadius(dp(host, radius));
+        material.setStroke(dp(host, 1), 0xd9ffffff);
+        return material;
+    }
+
+    public static GradientDrawable mapBackdrop() {
+        return new GradientDrawable(GradientDrawable.Orientation.TR_BL,
+            new int[] {0xffcee9de, 0xffe5f1ed, 0xffc8e2ef});
+    }
+
     public static View tabs(Activity host, Tab active) {
-        LinearLayout outer = column(host);
-        outer.setBackgroundColor(WHITE);
-        View line = new View(host); line.setBackgroundColor(0xffe5e8ee);
-        outer.addView(line, new LinearLayout.LayoutParams(-1, dp(host, 1)));
         LinearLayout row = new LinearLayout(host);
-        row.setPadding(dp(host, 10), dp(host, 4), dp(host, 10), dp(host, 4));
+        row.setBackground(glass(host, 29));
+        row.setElevation(dp(host, 5));
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(host, 7), dp(host, 3), dp(host, 7), dp(host, 3));
         for (Tab target : Tab.values()) {
             boolean selected = target == active;
             int color = selected ? BLUE : SECONDARY;
@@ -98,23 +140,40 @@ public final class TravelUi {
             item.setGravity(Gravity.CENTER);
             item.setSelected(selected);
             item.setFocusable(true);
-            int radius = dp(host, 16);
-            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x224375be),
-                fill(selected ? PALE_BLUE : WHITE, radius), fill(WHITE, radius)));
+            int radius = dp(host, 15);
+            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x19075b79),
+                fill(selected ? 0x7937a5b3 : 0x00ffffff, radius), fill(WHITE, radius)));
+            item.setMinimumHeight(dp(host, 54));
+            item.setPadding(0, dp(host, 4), 0, dp(host, 4));
             String name = target == Tab.TRAVEL ? "出行" : target == Tab.CHAT ? "对话" : "我的";
+            item.setContentDescription(name);
+            item.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View v, AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(v, info);
+                    info.setClassName(Button.class.getName());
+                    info.setSelected(selected);
+                }
+            });
             Icon icon = new Icon(host, target, color);
             icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            item.addView(icon, new LinearLayout.LayoutParams(dp(host, 23), dp(host, 23)));
+            icon.setPadding(dp(host, 3), dp(host, 3), dp(host, 3), dp(host, 3));
+            item.addView(icon, new LinearLayout.LayoutParams(dp(host, 27), dp(host, 27)));
             TextView label = text(host, name, 12, color, selected);
             label.setGravity(Gravity.CENTER);
+            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             item.addView(label);
             item.setOnClickListener(v -> { if (target != active) open(host, active, target); });
-            LinearLayout.LayoutParams each = new LinearLayout.LayoutParams(0, dp(host, 53), 1);
+            LinearLayout.LayoutParams each = new LinearLayout.LayoutParams(0, -2, 1);
             each.setMargins(dp(host, 4), 0, dp(host, 4), 0);
             row.addView(item, each);
         }
-        outer.addView(row);
-        return outer;
+        return row;
+    }
+
+    public static void dock(Activity host, LinearLayout root, View tabs) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(dp(host, 17), dp(host, 3), dp(host, 17), dp(host, 8));
+        root.addView(tabs, params);
     }
 
     private static void open(Activity host, Tab active, Tab target) {
@@ -138,7 +197,10 @@ public final class TravelUi {
         }
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
-            c.save(); c.scale(getWidth()/24f, getHeight()/24f);
+            c.save();
+            c.translate(getPaddingLeft(), getPaddingTop());
+            c.scale((getWidth() - getPaddingLeft() - getPaddingRight()) / 24f,
+                (getHeight() - getPaddingTop() - getPaddingBottom()) / 24f);
             path.reset();
             if (tab == Tab.TRAVEL) {
                 c.drawCircle(12, 12, 9, pen);

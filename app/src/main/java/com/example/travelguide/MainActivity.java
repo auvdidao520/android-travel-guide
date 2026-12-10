@@ -1,6 +1,5 @@
 package com.example.travelguide;
 
-import android.animation.LayoutTransition;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
@@ -24,39 +23,31 @@ public final class MainActivity extends Activity {
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         LinearLayout controls = TravelUi.column(this);
-        controls.setPadding(dp(18), dp(6), dp(18), dp(9));
-        controls.addView(TravelUi.text(this, "出行", 32, TravelUi.INK, true));
-        put(controls, button("搜索地点", TravelUi.WHITE, TravelUi.BLUE, v -> openPlaces(null)), 7);
-        root.addView(controls);
-
-        mapPanel = new TravelMapPanel(this, savedInstanceState);
-        root.addView(mapPanel, new LinearLayout.LayoutParams(-1, 0, 1));
-
-        LinearLayout tools = TravelUi.column(this);
-        tools.setBackgroundColor(TravelUi.WHITE);
-        tools.setPadding(dp(12), dp(5), dp(12), dp(5));
-        tools.setLayoutTransition(new LayoutTransition());
+        controls.setBackground(TravelUi.glass(this, 23));
+        controls.setElevation(dp(5));
+        controls.setPadding(dp(12), dp(8), dp(12), dp(4));
+        TextView title = TravelUi.heading(this, "出行", 22);
+        title.setPadding(dp(4), 0, 0, 0);
+        controls.addView(title);
+        Button search = button("搜索地点", 0x80ffffff, TravelUi.BLUE, v -> openPlaces(null));
+        search.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        put(controls, search, 3);
         LinearLayout categories = new LinearLayout(this);
-        categories.setVisibility(View.GONE);
-        Button toggle = button("展开地点分类", TravelUi.WHITE, TravelUi.BLUE, v -> {
-            boolean show = categories.getVisibility() != View.VISIBLE;
-            categories.setVisibility(show ? View.VISIBLE : View.GONE);
-            ((Button) v).setText(show ? "收起地点分类" : "展开地点分类");
-        });
-        put(tools, toggle, 0);
         addCategory(categories, "景点", "SIGHT");
         addCategory(categories, "美食", "FOOD");
         addCategory(categories, "住宿", "HOTEL");
-        put(tools, categories, 3);
-        root.addView(tools);
-        root.addView(TravelUi.tabs(this, TravelUi.Tab.TRAVEL));
+        put(controls, categories, 1);
+
+        mapPanel = new TravelMapPanel(this, savedInstanceState);
+        mapPanel.setChrome(controls, TravelUi.tabs(this, TravelUi.Tab.TRAVEL));
+        root.addView(mapPanel, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
     }
 
     private void addCategory(LinearLayout row, String label, String category) {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
         p.setMargins(dp(3), 0, dp(3), 0);
-        row.addView(button(label, TravelUi.PALE_BLUE, TravelUi.BLUE, v -> openPlaces(category)), p);
+        row.addView(button(label, 0x00ffffff, TravelUi.INK, v -> openPlaces(category)), p);
     }
 
     private void openPlaces(String category) {
