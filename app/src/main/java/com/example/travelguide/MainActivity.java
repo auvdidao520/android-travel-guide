@@ -81,6 +81,12 @@ public final class MainActivity extends Activity {
         parent.addView(child, margin);
     }
 
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        if (mapPanel == null || !mapPanel.handleActivityResult(code, result, data)) {
+            super.onActivityResult(code, result, data);
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
         if (mapPanel != null) mapPanel.resumeMap();

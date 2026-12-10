@@ -31,13 +31,30 @@ final class PlaceStore extends SQLiteOpenHelper {
     }
 
     boolean save(Place place) throws JSONException {
+        return insert(getWritableDatabase(), place);
+    }
+
+    int saveAll(List<Place> places) throws JSONException {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            int inserted = 0;
+            for (Place place : places) if (insert(db, place)) inserted++;
+            db.setTransactionSuccessful();
+            return inserted;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private boolean insert(SQLiteDatabase db, Place place) throws JSONException {
         if (place.id.trim().isEmpty()) throw new IllegalArgumentException("poi_id required");
         ContentValues values = new ContentValues();
         values.put("account_id", account);
         values.put("poi_id", place.id);
         values.put("place_json", place.json().toString());
         values.put("saved_at", System.currentTimeMillis());
-        return getWritableDatabase().insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1;
+        return db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1;
     }
 
     List<Place> list() throws JSONException {
