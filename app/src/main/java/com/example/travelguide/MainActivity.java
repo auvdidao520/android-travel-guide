@@ -12,10 +12,18 @@ import android.view.WindowInsets;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.example.travelguide.accounts.AccountActivity;
+import com.example.travelguide.accounts.AccountStore;
+import com.example.travelguide.places.PlacesActivity;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
+    private final ExecutorService accountLookup = Executors.newSingleThreadExecutor();
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -42,12 +50,46 @@ public final class MainActivity extends Activity {
 
         content.addView(text(R.string.app_name, 32, 0xff172b25, true));
         content.addView(text(R.string.home_subtitle, 16, 0xff425450, false));
-        addSection(content, R.string.home_map_title, R.string.home_map_description);
+        LinearLayout places = addSection(content, R.string.home_map_title, R.string.home_map_description);
+        places.setFocusable(true);
+        places.setOnClickListener(view -> openPlaces(places));
         addSection(content, R.string.home_trips_title, R.string.home_trips_description);
         LinearLayout account = addSection(content, R.string.home_account_title, R.string.home_account_description);
         account.setFocusable(true);
         account.setOnClickListener(view -> startActivity(new Intent(this, AccountActivity.class)));
         setContentView(page);
+    }
+
+    private void openPlaces(View entry) {
+        entry.setEnabled(false);
+        accountLookup.execute(() -> {
+            try (AccountStore accounts = new AccountStore(this)) {
+                AccountStore.Account active = accounts.getActiveAccount();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    entry.setEnabled(true);
+                    if (active == null) {
+                        Toast.makeText(this, R.string.places_require_account, Toast.LENGTH_SHORT).show();
+                        startActivity(new Intent(this, AccountActivity.class));
+                        return;
+                    }
+                    startActivity(new Intent(this, PlacesActivity.class)
+                        .putExtra(PlacesActivity.EXTRA_ACCOUNT_ID, Long.toString(active.id)));
+                });
+            } catch (RuntimeException error) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    entry.setEnabled(true);
+                    Toast.makeText(this, R.string.places_account_error, Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        accountLookup.shutdownNow();
+        super.onDestroy();
     }
 
     private LinearLayout addSection(LinearLayout content, int title, int description) {
