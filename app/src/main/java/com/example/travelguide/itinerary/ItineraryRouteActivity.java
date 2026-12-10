@@ -30,6 +30,7 @@ public final class ItineraryRouteActivity extends Activity {
     private TextView status, progressStatus;
     private Button save, showOriginal, nextStop;
     private ItineraryRouteMap map;
+    private ItineraryEstimatePanel estimate;
     private DeviceItineraryStore.Entry entry;
     private ItineraryRoute route;
     private Set<String> visited;
@@ -69,6 +70,7 @@ public final class ItineraryRouteActivity extends Activity {
         body.addView(nextStop);
         rows = TravelUi.column(this);
         body.addView(rows);
+        estimate = new ItineraryEstimatePanel(this, body);
         showOriginal = button("查看原始安排", v -> showOriginal());
         showOriginal.setEnabled(false);
         body.addView(showOriginal);
@@ -115,7 +117,7 @@ public final class ItineraryRouteActivity extends Activity {
 
     private void render() {
         boolean dirty = dirty();
-        status.setText(dirty || entry.routeEdited ? "手动编辑后未重新计算时间。" : "可调整顺序或从本机收藏替换一站。");
+        status.setText(dirty || entry.routeEdited ? "原始安排时间不会随手动编辑更新。" : "可调整顺序或从本机收藏替换一站。");
         save.setEnabled(dirty && !saving);
         ItineraryVisitProgress progress = visited == null ? null : new ItineraryVisitProgress(entry.route, visited);
         renderProgress(progress, dirty);
@@ -157,6 +159,7 @@ public final class ItineraryRouteActivity extends Activity {
             rows.addView(item);
         }
         map.show(route);
+        estimate.show(route, !saving);
     }
 
     private void renderProgress(ItineraryVisitProgress progress, boolean dirty) {
@@ -316,7 +319,7 @@ public final class ItineraryRouteActivity extends Activity {
                     route = entry.route;
                     visited = progress;
                     render();
-                    status.setText("已保存。手动编辑后未重新计算时间。");
+                    status.setText("已保存。原始安排时间不会随手动编辑更新。");
                 } else {
                     render();
                     status.setText("未能保存。请重试，或从历史行程重新打开。");
@@ -341,6 +344,10 @@ public final class ItineraryRouteActivity extends Activity {
 
     @Override protected void onResume() { super.onResume(); if (map != null) map.resume(); }
     @Override protected void onPause() { if (map != null) map.pause(); super.onPause(); }
+    @Override protected void onStop() {
+        if (estimate != null) estimate.invalidate();
+        super.onStop();
+    }
     @Override protected void onSaveInstanceState(Bundle state) {
         if (dirty()) { state.putString(ORIGINAL, entry.routeJson); state.putString(DRAFT, route.toJson()); }
         super.onSaveInstanceState(state);
