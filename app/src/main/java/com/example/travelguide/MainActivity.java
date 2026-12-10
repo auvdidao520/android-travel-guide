@@ -122,6 +122,11 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(state);
     }
 
+    @Override public void onLowMemory() {
+        super.onLowMemory();
+        if (mapPanel != null) mapPanel.lowMemoryMap();
+    }
+
     @Override protected void onDestroy() {
         if (mapPanel != null) mapPanel.destroyMap();
         accountLookup.shutdownNow();
