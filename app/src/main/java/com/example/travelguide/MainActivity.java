@@ -75,7 +75,9 @@ public final class MainActivity extends Activity {
                     entry.setEnabled(true);
                     if (active == null) {
                         Toast.makeText(this, R.string.places_require_account, Toast.LENGTH_SHORT).show();
-                        startActivity(new Intent(this, AccountActivity.class));
+                        startActivity(new Intent(this, AccountActivity.class).addFlags(
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                                | Intent.FLAG_ACTIVITY_SINGLE_TOP));
                         return;
                     }
                     Intent places = new Intent(this, PlacesActivity.class)
