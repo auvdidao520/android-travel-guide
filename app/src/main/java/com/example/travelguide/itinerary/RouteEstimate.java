@@ -55,11 +55,6 @@ final class RouteEstimate {
         return current.segment.label() + "\n步行：" + duration(current.walk) + " · 驾车：" + duration(current.drive);
     }
 
-    List<List<Point>> geometry(Mode mode) {
-        Result result = current == null ? null : mode == Mode.WALK ? current.walk : current.drive;
-        return result == null ? Collections.emptyList() : result.lines;
-    }
-
     static <T> Result providerResult(boolean success, List<T> paths, ToLongFunction<T> duration,
             Function<T, List<List<Point>>> geometry) {
         if (success && paths != null) {

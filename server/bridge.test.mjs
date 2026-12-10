@@ -3,6 +3,7 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
+import { request as httpRequest } from 'node:http';
 import { createBridge, runConnector } from './bridge.mjs';
 import { validateReply } from './contract.mjs';
 
@@ -30,8 +31,8 @@ const start = async (t, opts = {}) => {
   t.after(() => bridge.close());
   assert.equal((await bridge.handle(req('start'))).ok, true);
   const url = 'http://127.0.0.1:' + bridge.server.address().port;
-  const itinerary = (body = { places }) => fetch(url + '/api/itinerary', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+  const itinerary = (body = { places }, signal) => fetch(url + '/api/itinerary', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal
   });
   const event = async () => {
     for (let i = 0; i < 200 && !events.length; i++) await sleep(5);
@@ -46,6 +47,19 @@ const checkError = async (response, status, error) => {
   assert.equal(response.status, status);
   assert.deepEqual(await response.json(), { error });
 };
+
+async function disconnectAfterDispatch({ bridge, itinerary, event }) {
+  const closed = new Promise((resolve) => {
+    bridge.server.once('request', (_, response) => response.once('close', resolve));
+  });
+  const controller = new AbortController();
+  const aborted = assert.rejects(itinerary({ places }, controller.signal), { name: 'AbortError' });
+  const sent = await event();
+  assert.ok(sent?.message.id, 'request reached the connector before the client disconnected');
+  controller.abort();
+  await Promise.all([aborted, closed]);
+  return sent.message.id;
+}
 
 test('OVSA-facing stdin/stdout negotiates v0.2 without forwarding secrets', async () => {
   const input = new PassThrough(), output = new PassThrough();
@@ -157,6 +171,38 @@ test('timeout; late reply is refused and pause does not accept new trips', async
   await checkError(await itinerary(), 503, 'connector_not_accepting');
 });
 
+test('HTTP disconnect keeps the OVSA slot occupied until the matching reply', async (t) => {
+  const harness = await start(t);
+  const { itinerary, event, bridge } = harness;
+  const abandoned = await disconnectAfterDispatch(harness);
+  await checkError(await itinerary(), 429, 'itinerary_busy');
+  assert.equal((await bridge.handle(answer('other-id', JSON.stringify(fixture)))).error, 'unknown_itinerary_request');
+  await checkError(await itinerary(), 429, 'itinerary_busy');
+  assert.equal((await bridge.handle(answer(abandoned, JSON.stringify(fixture)))).ok, true);
+  const next = itinerary();
+  const sent = await event();
+  assert.notEqual(sent.message.id, abandoned);
+  // A repeated delivery for the abandoned request cannot settle the new one.
+  assert.equal((await bridge.handle(answer(abandoned, JSON.stringify(fixture)))).ok, true);
+  assert.equal((await bridge.handle(answer(sent.message.id, JSON.stringify(fixture)))).ok, true);
+  assert.deepEqual(await (await next).json(), fixture);
+});
+
+test('abandoned request releases its slot when the original timeout expires', async (t) => {
+  const timeoutMs = 500;
+  const harness = await start(t, { timeoutMs });
+  const { itinerary, event, bridge } = harness;
+  const abandoned = await disconnectAfterDispatch(harness);
+  await checkError(await itinerary(), 429, 'itinerary_busy');
+  await sleep(timeoutMs);
+  const next = itinerary();
+  const sent = await event();
+  assert.notEqual(sent.message.id, abandoned);
+  assert.equal((await bridge.handle(answer(abandoned, JSON.stringify(fixture)))).error, 'unknown_itinerary_request');
+  await bridge.handle(answer(sent.message.id, JSON.stringify(fixture)));
+  assert.deepEqual(await (await next).json(), fixture);
+});
+
 test('pipe write failure is explicit', async (t) => {
   const { itinerary } = await start(t, { emit: () => { throw new Error('test: broken pipe'); } });
   await checkError(await itinerary(), 502, 'connector_pipe_failed');
@@ -173,4 +219,54 @@ test('optional preferences are validated and forwarded alongside the original PO
   assert.ok(sent.content.text.includes(JSON.stringify({ places, preferences })));
   await bridge.handle(answer(sent.message.id, JSON.stringify(fixture)));
   assert.deepEqual(await (await result).json(), fixture);
+});
+
+test('accept a case-insensitive localhost Host header', async (t) => {
+  const { bridge } = await start(t);
+  const port = bridge.server.address().port;
+  const status = await new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: '127.0.0.1', port, path: '/health', headers: { host: `LOCALHOST:${port}` } },
+      (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }
+    );
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(status, 200);
+});
+
+test('oversized protocol line settles the pending request with 502 instead of hanging', async (t) => {
+  const { itinerary, event, bridge } = await start(t);
+  const result = itinerary();
+  const sent = await event();
+  const huge = JSON.stringify(answer(sent.message.id, 'x'.repeat(64_001)));
+  assert.ok(huge.length > 64_000);
+  const res = bridge.handleOversizedLine(huge);
+  assert.equal(res.type, 'RESULT');
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'request_too_large');
+  await checkError(await result, 502, 'ovsa_reply_too_large');
+  // The slot is free again: a fresh trip is accepted and can be answered.
+  const retry = itinerary();
+  const resent = await event();
+  await bridge.handle(answer(resent.message.id, JSON.stringify(fixture)));
+  assert.equal((await retry).status, 200);
+});
+
+test('oversized stdin line gets an error RESULT, not silence', async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  const flow = runConnector({ input, output, port: 0 });
+  const lines = createInterface({ input: output })[Symbol.asyncIterator]();
+  const huge = JSON.stringify({ ...req('action'), payload: { blob: 'x'.repeat(64_001) } });
+  input.write(huge + '\n');
+  const res = JSON.parse((await lines.next()).value);
+  assert.equal(res.type, 'RESULT');
+  assert.equal(res.request_id, 'action');
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'request_too_large');
+  input.write(JSON.stringify(req('stop')) + '\n');
+  assert.equal(JSON.parse((await lines.next()).value).ok, true);
+  await flow;
+  output.end();
+  await lines.return();
 });

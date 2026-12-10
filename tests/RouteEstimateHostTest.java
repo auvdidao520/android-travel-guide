@@ -79,12 +79,6 @@ final class RouteEstimateHostTest {
             "one point is not a route; never add itinerary endpoints");
         check(RouteEstimate.providerGeometry(List.of(Collections.nCopies(20_001, one)),
             Function.identity(), Function.identity()).isEmpty(), "oversized geometry unavailable rather than truncated");
-        estimates.clear();
-        var geometryQuery = estimates.begin(ab);
-        check(estimates.finish(geometryQuery, WALK, selected) && estimates.geometry(WALK).equals(selected.lines())
-            && estimates.geometry(DRIVE).isEmpty(), "only accepted mode exposes geometry");
-        estimates.clear();
-        check(estimates.geometry(WALK).isEmpty(), "stale geometry clears with estimates");
         System.out.println("PASS_ROUTE_ESTIMATE " + assertions + " assertions");
     }
 

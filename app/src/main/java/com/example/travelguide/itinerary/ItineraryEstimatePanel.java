@@ -1,5 +1,7 @@
 package com.example.travelguide.itinerary;
 
+import com.example.travelguide.places.AmapGate;
+
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
@@ -86,11 +88,11 @@ final class ItineraryEstimatePanel {
     private void chooseSegment() {
         ItineraryRoute selected = route;
         if (selected == null || selected.stops().size() < 2) return;
-        if (!ItineraryRouteMap.hasKey(host)) {
+        if (!AmapGate.hasConfiguredKey(host)) {
             setStatus("高德尚未配置，无法查询用时。");
             return;
         }
-        if (!ItineraryRouteMap.hasConsent(host)) {
+        if (!AmapGate.hasConsent(host)) {
             setStatus("请先在「出行」启用高德地图。");
             return;
         }

@@ -6,6 +6,8 @@ import android.os.Bundle;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.Toast;
+import android.widget.ScrollView;
+import android.view.Gravity;
 
 import com.example.travelguide.accounts.AccountActivity;
 import com.example.travelguide.itinerary.ItineraryHistoryActivity;
@@ -24,20 +26,38 @@ public final class DeviceProfileActivity extends Activity {
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         LinearLayout body = TravelUi.column(this);
-        body.setPadding(dp(22), dp(18), dp(22), dp(18));
-        body.addView(TravelUi.text(this, "我的", 32, TravelUi.INK, true));
-        add(body, "历史行程", ItineraryHistoryActivity.class, 10);
-        add(body, "游记", TravelNotesActivity.class, 7);
-        add(body, "旧版账号资料", AccountActivity.class, 7);
-        root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
-        root.addView(TravelUi.tabs(this, TravelUi.Tab.ME));
+        body.setPadding(dp(20), dp(20), dp(20), dp(24));
+        body.addView(TravelUi.heading(this, "我的", 28));
+        LinearLayout local = TravelUi.column(this);
+        local.setBackground(TravelUi.outline(this, TravelUi.WHITE, 17));
+        local.setPadding(dp(10), dp(10), dp(10), dp(10));
+        var localLabel = TravelUi.text(this, "旅行记录", 13, TravelUi.SECONDARY, true);
+        localLabel.setPadding(dp(9), dp(4), 0, dp(6));
+        local.addView(localLabel);
+        add(local, "历史行程", ItineraryHistoryActivity.class);
+        TravelUi.separator(this, local);
+        add(local, "游记", TravelNotesActivity.class);
+        LinearLayout.LayoutParams card = new LinearLayout.LayoutParams(-1, -2);
+        card.topMargin = dp(18);
+        body.addView(local, card);
+        var localNotice = TravelUi.text(this, "行程和游记保存在此设备，无需登录。", 14, TravelUi.SECONDARY, false);
+        localNotice.setPadding(dp(4), dp(10), dp(4), dp(13));
+        body.addView(localNotice);
+        add(body, "旧版账号资料", AccountActivity.class);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(body);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        TravelUi.dock(this, root, TravelUi.tabs(this, TravelUi.Tab.ME));
         setContentView(root);
     }
 
-    private void add(LinearLayout body, String name, Class<? extends Activity> screen, int gap) {
+    private void add(LinearLayout body, String name, Class<? extends Activity> screen) {
         Button button = new Button(this);
         button.setText(name);
-        TravelUi.soften(this, button, TravelUi.WHITE, TravelUi.BLUE, 16);
+        TravelUi.soften(this, button, TravelUi.WHITE, TravelUi.INK, 10);
+        button.setTextSize(16);
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         button.setOnClickListener(v -> {
             if (screen != TravelNotesActivity.class) {
                 startActivity(new Intent(this, screen));
@@ -55,9 +75,7 @@ public final class DeviceProfileActivity extends Activity {
                 });
             });
         });
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
-        p.topMargin = dp(gap);
-        body.addView(button, p);
+        body.addView(button, new LinearLayout.LayoutParams(-1, -2));
     }
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
