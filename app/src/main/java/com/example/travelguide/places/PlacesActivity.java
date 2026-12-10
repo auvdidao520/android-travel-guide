@@ -65,7 +65,7 @@ public final class PlacesActivity extends Activity {
             catch (IllegalArgumentException ignored) { category = PoiSearch.Category.SIGHT; }
         }
         store = new PlaceStore(getApplicationContext(), account);
-        mapKey = metadata("com.amap.api.v2.apikey");
+        mapKey = metadata(AMapGate.API_KEY_META);
         live = !mapKey.isEmpty() && sdkConsent();
         LinearLayout page = column();
         page.setPadding(dp(16), dp(12), dp(16), dp(12));
@@ -134,9 +134,7 @@ public final class PlacesActivity extends Activity {
         search();
     }
 
-    private boolean sdkConsent() {
-        return getSharedPreferences("travel_amap", MODE_PRIVATE).getBoolean("sdk_consent", false);
-    }
+    private boolean sdkConsent() { return AMapGate.hasConsent(this); }
 
     private void askSearchConsent() {
         new AlertDialog.Builder(this).setTitle("高德地图隐私")
@@ -147,7 +145,7 @@ public final class PlacesActivity extends Activity {
                     catch (android.content.ActivityNotFoundException e) { notice("无法打开网页", "设备未安装网页浏览器。"); }
                 }).setNegativeButton("不同意", null)
                 .setPositiveButton("同意并搜索", (d, w) -> {
-                    getSharedPreferences("travel_amap", MODE_PRIVATE).edit().putBoolean("sdk_consent", true).apply();
+                    AMapGate.grantConsent(this);
                     live = true;
                     setMode();
                     search();

@@ -5,8 +5,6 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputFilter;
@@ -41,8 +39,6 @@ import java.util.concurrent.Executors;
 
 /** Owns the live AMap surface and reports honest disabled states without creating a fake map. */
 public final class TravelMapPanel extends FrameLayout {
-    private static final String CONSENT_STORE = "travel_amap";
-    private static final String CONSENT_KEY = "sdk_consent";
     private static final String MAP_STATE = "home_native_map";
     private static final String PRIVACY = "https://lbs.amap.com/api/compliance-center/protocols/privacy";
     private static final long LOAD_WAIT_MS = 12_000L;
@@ -120,8 +116,7 @@ public final class TravelMapPanel extends FrameLayout {
             })
             .setNegativeButton("暂不启用", null)
             .setPositiveButton("同意并启用", (d, w) -> {
-                host.getSharedPreferences(CONSENT_STORE, Context.MODE_PRIVATE)
-                    .edit().putBoolean(CONSENT_KEY, true).apply();
+                AMapGate.grantConsent(host);
                 startMap(null);
             }).show();
     }
@@ -452,25 +447,11 @@ public final class TravelMapPanel extends FrameLayout {
         Toast.makeText(host, text, Toast.LENGTH_LONG).show();
     }
 
-    private boolean hasConsent() {
-        return host.getSharedPreferences(CONSENT_STORE, Context.MODE_PRIVATE).getBoolean(CONSENT_KEY, false);
-    }
+    private boolean hasConsent() { return AMapGate.hasConsent(host); }
 
-    private boolean hasConfiguredKey() {
-        try {
-            ApplicationInfo info = host.getPackageManager().getApplicationInfo(host.getPackageName(),
-                PackageManager.GET_META_DATA);
-            String key = info.metaData == null ? null : info.metaData.getString("com.amap.api.v2.apikey");
-            return key != null && !key.trim().isEmpty();
-        } catch (PackageManager.NameNotFoundException ignored) {
-            return false;
-        }
-    }
+    private boolean hasConfiguredKey() { return AMapGate.hasConfiguredKey(host); }
 
-    private static boolean supportsMapAbi() {
-        String arch = System.getProperty("os.arch", "");
-        return arch.startsWith("arm") || arch.equals("aarch64");
-    }
+    private static boolean supportsMapAbi() { return AMapGate.supportsMapAbi(); }
 
     private void state(String title, OnClickListener click) {
         state.setText(title);

@@ -77,7 +77,7 @@ public final class PlacesMapActivity extends Activity {
             status.setText("此设备不支持此版本的高德原生地图 SDK。可在高德地图查看坐标。");
             return;
         }
-        if (getSharedPreferences("travel_amap", MODE_PRIVATE).getBoolean("sdk_consent", false)) initMap(state);
+        if (AMapGate.hasConsent(this)) initMap(state);
         else askConsent();
     }
 
@@ -98,10 +98,7 @@ public final class PlacesMapActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private static boolean sdkAbiPresent() {
-        String architecture = System.getProperty("os.arch", "");
-        return architecture.startsWith("arm") || architecture.equals("aarch64");
-    }
+    private static boolean sdkAbiPresent() { return AMapGate.supportsMapAbi(); }
 
     private void askConsent() {
         status.setText("启用应用内地图前，请先确认高德地图隐私条款。");
@@ -117,7 +114,7 @@ public final class PlacesMapActivity extends Activity {
                     status.setText("未启用应用内地图。"); addConsentButton();
                 })
                 .setPositiveButton("同意并继续", (d, w) -> {
-                    getSharedPreferences("travel_amap", MODE_PRIVATE).edit().putBoolean("sdk_consent", true).apply();
+                    AMapGate.grantConsent(this);
                     initMap(null);
                 }).setOnCancelListener(d -> addConsentButton()).show();
     }

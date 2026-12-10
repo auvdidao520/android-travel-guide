@@ -2,7 +2,6 @@ package com.example.travelguide.places;
 
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 
 import com.example.travelguide.itinerary.DeviceItineraryStore;
 import com.example.travelguide.itinerary.ItineraryRoute;
@@ -51,19 +50,10 @@ public final class SavedPlaceLinks {
                     .putStringArrayListExtra("names", names)
                     .putStringArrayListExtra("labels", labels)
                     .putExtra("coordinates", new double[]{place.longitude, place.latitude})
-                    .putExtra("configured", hasKey(app));
+                    .putExtra("configured", AMapGate.hasConfiguredKey(app));
             }
         }
         return null;
     }
 
-    private static boolean hasKey(Context app) {
-        try {
-            var info = app.getPackageManager().getApplicationInfo(app.getPackageName(), PackageManager.GET_META_DATA);
-            String key = info.metaData == null ? null : info.metaData.getString("com.amap.api.v2.apikey");
-            return key != null && !key.trim().isEmpty();
-        } catch (PackageManager.NameNotFoundException e) {
-            return false;
-        }
-    }
 }
