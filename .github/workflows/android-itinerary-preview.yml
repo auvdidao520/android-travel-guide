@@ -81,6 +81,7 @@ jobs:
           adb shell am instrument -w com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/history-test.txt
           grep -F PASS_HISTORY_ISOLATION /tmp/history-test.txt
           grep -F PASS_PIN_IMPORT_AND_PHOTO_NOTE /tmp/history-test.txt
+          grep -F PASS_ITINERARY_VISITS /tmp/history-test.txt
           grep -F PASS_NOTE_EXCHANGE /tmp/history-test.txt
           grep -F PASS_ROUTE_MIGRATION /tmp/history-test.txt
           # The isolation check cleans up after itself and leaves no login behind,

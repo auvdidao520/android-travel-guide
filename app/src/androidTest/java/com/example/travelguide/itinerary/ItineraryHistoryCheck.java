@@ -42,7 +42,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 report.putString("result", "PASS_SEED_LOGIN");
             } else {
                 checkIsolation();
-                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION");
+                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS");
             }
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
@@ -114,6 +114,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             }
             LocalTravelChecks.run(context);
             checkRouteMigration(context);
+            ItineraryVisitStoreCheck.run(context);
         } finally {
             Arrays.fill(password, '\0');
             context.deleteDatabase(TEST_DATABASE);

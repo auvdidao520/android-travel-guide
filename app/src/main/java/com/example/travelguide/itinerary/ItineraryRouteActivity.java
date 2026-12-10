@@ -16,6 +16,7 @@ import com.example.travelguide.ui.TravelUi;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -26,11 +27,12 @@ public final class ItineraryRouteActivity extends Activity {
     private static final String DRAFT = "route_unsaved_edit";
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private LinearLayout rows;
-    private TextView status;
-    private Button save, showOriginal;
+    private TextView status, progressStatus;
+    private Button save, showOriginal, nextStop;
     private ItineraryRouteMap map;
     private DeviceItineraryStore.Entry entry;
     private ItineraryRoute route;
+    private Set<String> visited;
     private long id;
     private boolean saving;
 
@@ -54,6 +56,17 @@ public final class ItineraryRouteActivity extends Activity {
         status = TravelUi.text(this, "正在读取本机行程…", 14, TravelUi.SECONDARY, false);
         status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         body.addView(status);
+        progressStatus = TravelUi.text(this, "", 14, TravelUi.SECONDARY, false);
+        progressStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        progressStatus.setVisibility(android.view.View.GONE);
+        body.addView(progressStatus);
+        nextStop = button("规划去下一站", v -> {
+            if (saving || dirty() || visited == null) return;
+            ItineraryRoute.Stop next = new ItineraryVisitProgress(entry.route, visited).next;
+            if (next != null) chooseDirections(next);
+        });
+        nextStop.setVisibility(android.view.View.GONE);
+        body.addView(nextStop);
         rows = TravelUi.column(this);
         body.addView(rows);
         showOriginal = button("查看原始安排", v -> showOriginal());
@@ -73,9 +86,13 @@ public final class ItineraryRouteActivity extends Activity {
     private void load(Bundle state) {
         io.execute(() -> {
             DeviceItineraryStore.Entry found = null;
-            try (DeviceItineraryStore store = new DeviceItineraryStore(this)) { found = store.get(id); }
-            catch (RuntimeException ignored) { /* Display a state, not an empty route. */ }
+            Set<String> read = null;
+            try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
+                found = store.get(id);
+                if (found != null && found.route != null) read = store.visits(id);
+            } catch (RuntimeException ignored) { /* Do not present unknown progress as empty. */ }
             DeviceItineraryStore.Entry result = found;
+            Set<String> progress = read;
             runOnUiThread(() -> {
                 if (!active()) return;
                 if (result == null || result.route == null) {
@@ -85,6 +102,7 @@ public final class ItineraryRouteActivity extends Activity {
                 }
                 entry = result;
                 route = result.route;
+                visited = progress;
                 if (state != null && entry.routeJson.equals(state.getString(ORIGINAL))) {
                     ItineraryRoute draft = ItineraryRoute.parse(state.getString(DRAFT));
                     if (draft != null) route = draft;
@@ -99,13 +117,26 @@ public final class ItineraryRouteActivity extends Activity {
         boolean dirty = dirty();
         status.setText(dirty || entry.routeEdited ? "手动编辑后未重新计算时间。" : "可调整顺序或从本机收藏替换一站。");
         save.setEnabled(dirty && !saving);
+        ItineraryVisitProgress progress = visited == null ? null : new ItineraryVisitProgress(entry.route, visited);
+        renderProgress(progress, dirty);
         rows.removeAllViews();
         for (int i = 0; i < route.stops().size(); i++) {
             int index = i;
             ItineraryRoute.Stop stop = route.stops().get(i);
             LinearLayout item = TravelUi.column(this);
             item.setPadding(0, dp(10), 0, 0);
-            item.addView(TravelUi.text(this, (i + 1) + ". " + stop.name, 16, TravelUi.INK, true));
+            LinearLayout heading = new LinearLayout(this);
+            boolean marked = progress != null && progress.hasVisited(stop.id);
+            heading.addView(TravelUi.text(this, (i + 1) + ". " + stop.name + (marked && !dirty ? " · 已到访" : ""),
+                16, TravelUi.INK, true),
+                new LinearLayout.LayoutParams(0, -2, 1));
+            if (progress != null && !dirty) {
+                Button visit = button(marked ? "撤销到访" : "标记到访", v -> markVisit(stop, !marked));
+                visit.setContentDescription((marked ? "撤销到访 " : "标记到访 ") + stop.name);
+                visit.setEnabled(!saving);
+                heading.addView(visit);
+            }
+            item.addView(heading);
             LinearLayout controls = new LinearLayout(this);
             Button up = button("上移", v -> change(route.move(index, index - 1)));
             up.setContentDescription("上移 " + stop.name);
@@ -126,6 +157,44 @@ public final class ItineraryRouteActivity extends Activity {
             rows.addView(item);
         }
         map.show(route);
+    }
+
+    private void renderProgress(ItineraryVisitProgress progress, boolean dirty) {
+        progressStatus.setVisibility(android.view.View.VISIBLE);
+        nextStop.setVisibility(!dirty && progress != null && progress.next != null
+            ? android.view.View.VISIBLE : android.view.View.GONE);
+        nextStop.setEnabled(!saving);
+        if (dirty) progressStatus.setText("保存站点改动后可继续记录到访。");
+        else if (progress == null) progressStatus.setText("暂时无法读取到访进度，请从历史行程重新打开。");
+        else {
+            String count = "到访进度 " + progress.visited + "/" + entry.route.stops().size();
+            progressStatus.setText(count + (progress.next == null
+                ? " · 全部到访" : " · 下一站：" + progress.next.name));
+        }
+    }
+
+    private void markVisit(ItineraryRoute.Stop stop, boolean mark) {
+        if (saving || dirty() || visited == null) return;
+        saving = true;
+        String expected = entry.routeJson;
+        render();
+        io.execute(() -> {
+            Set<String> persisted = null;
+            boolean failed = false;
+            try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
+                persisted = store.setVisited(id, expected, stop.id, mark);
+            } catch (RuntimeException ignored) { failed = true; }
+            Set<String> result = persisted;
+            boolean storageFailed = failed;
+            runOnUiThread(() -> {
+                if (!active()) return;
+                saving = false;
+                if (!storageFailed) visited = result; // null also disables controls after a stale-route rejection.
+                render();
+                if (storageFailed) progressStatus.setText("未能保存到访进度，请重试。");
+                else if (result == null) progressStatus.setText("行程已变更，请从历史行程重新打开。");
+            });
+        });
     }
 
     private void chooseDirections(ItineraryRoute.Stop stop) {
@@ -210,20 +279,42 @@ public final class ItineraryRouteActivity extends Activity {
         if (saving || !dirty()) return;
         saving = true;
         ItineraryRoute proposed = route;
+        DeviceItineraryStore.Entry before = entry;
         String expected = entry.routeJson;
         render();
         io.execute(() -> {
+            boolean committed = false;
             DeviceItineraryStore.Entry updated = null;
+            Set<String> persisted = null;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                if (store.updateRoute(id, expected, proposed)) updated = store.get(id);
+                committed = store.updateRoute(id, expected, proposed);
+                if (committed) {
+                    // The route is already saved; a failed read-back must not be
+                    // reported as a failed save, or a retry would CAS against the
+                    // stale routeJson and could never succeed. Fall back to the
+                    // proposed route locally and leave visited null (the existing
+                    // "暂时无法读取到访进度" degradation) instead.
+                    try {
+                        updated = store.get(id);
+                        if (updated != null && updated.route == null) updated = null;
+                    } catch (RuntimeException ignored) { updated = null; }
+                    if (updated != null) {
+                        try {
+                            persisted = store.visits(id);
+                        } catch (RuntimeException ignored) { persisted = null; }
+                    }
+                }
             } catch (RuntimeException ignored) { /* Keep the unsaved draft available. */ }
+            boolean saved = committed;
             DeviceItineraryStore.Entry result = updated;
+            Set<String> progress = persisted;
             runOnUiThread(() -> {
                 if (!active()) return;
                 saving = false;
-                if (result != null) {
-                    entry = result;
-                    route = result.route;
+                if (saved) {
+                    entry = result != null ? result : before.withSavedRoute(proposed);
+                    route = entry.route;
+                    visited = progress;
                     render();
                     status.setText("已保存。手动编辑后未重新计算时间。");
                 } else {

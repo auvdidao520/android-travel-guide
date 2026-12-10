@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /** Install-local guest history, physically separate from legacy account data. */
 public final class DeviceItineraryStore extends SQLiteOpenHelper {
@@ -76,8 +77,40 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         row.put("title", edited.title());
         row.put("route_json", edited.toJson());
         row.put("route_edited", 1);
-        return getWritableDatabase().update("trips", row, "id = ? AND route_json = ? AND is_demo = 0",
-            new String[]{Long.toString(id), expectedJson}) == 1;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            if (db.update("trips", row, "id = ? AND route_json = ? AND is_demo = 0",
+                    new String[]{Long.toString(id), expectedJson}) != 1) return false;
+            // A replaced stop must not regain an old check-in if it is later added back.
+            ItineraryVisitRows.retain(db, id, edited);
+            db.setTransactionSuccessful();
+            return true;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    Set<String> visits(long id) {
+        return ItineraryVisitRows.read(getReadableDatabase(), id);
+    }
+
+    Set<String> setVisited(long id, String expectedRoute, String stopId, boolean visited) {
+        if (id <= 0 || expectedRoute == null || stopId == null) return null;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            Entry saved = get(id);
+            if (saved == null || saved.route == null || !expectedRoute.equals(saved.routeJson)
+                    || saved.route.stops().stream().noneMatch(stop -> stopId.equals(stop.id))) return null;
+            ItineraryVisitRows.set(db, id, stopId, visited);
+            Set<String> result = ItineraryVisitRows.read(db, id);
+            if (result.contains(stopId) != visited) throw new IllegalStateException("Visit not persisted");
+            db.setTransactionSuccessful();
+            return result;
+        } finally {
+            db.endTransaction();
+        }
     }
 
     private Entry read(Cursor c) {
@@ -106,6 +139,12 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
             this.routeJson = routeJson;
             this.route = ItineraryRoute.parse(routeJson);
             this.routeEdited = routeEdited;
+        }
+
+        /** Local view of a route updateRoute() already committed, for when reading it back fails. */
+        Entry withSavedRoute(ItineraryRoute saved) {
+            return new Entry(id, saved.title(), preferences, snapshot, demo, createdAt,
+                saved.toJson(), true);
         }
     }
 }
