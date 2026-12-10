@@ -43,6 +43,7 @@ public final class SavedPlaceLinks {
             }
         }
         return stops;
+    }
 
     /** Pin labels are capped at 120 chars; a longer POI name is truncated, not dropped. */
     static String pinLabel(String name) {
