@@ -158,7 +158,7 @@ public final class TravelUi {
             icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             icon.setPadding(dp(host, 3), dp(host, 3), dp(host, 3), dp(host, 3));
             item.addView(icon, new LinearLayout.LayoutParams(dp(host, 30), dp(host, 30)));
-            item.setOnClickListener(v -> { if (target != active) open(host, active, target); });
+            item.setOnClickListener(v -> { if (target != active) open(host, target); });
             LinearLayout.LayoutParams each = new LinearLayout.LayoutParams(0, -2, 1);
             each.setMargins(dp(host, 4), 0, dp(host, 4), 0);
             row.addView(item, each);
@@ -172,14 +172,23 @@ public final class TravelUi {
         root.addView(tabs, params);
     }
 
-    private static void open(Activity host, Tab active, Tab target) {
+    public static Button button(Activity host, String label, boolean filled) {
+        Button button = new Button(host);
+        button.setText(label);
+        soften(host, button, filled ? BLUE : PALE_BLUE, filled ? WHITE : BLUE, 16);
+        return button;
+    }
+
+    private static void open(Activity host, Tab target) {
         Class<? extends Activity> destination = target == Tab.TRAVEL ? MainActivity.class
             : target == Tab.CHAT ? ItineraryActivity.class : DeviceProfileActivity.class;
+        // Reorder an existing tab page to the front instead of finishing the
+        // current one, so switching tabs keeps each page's state (chosen
+        // places, draft preferences, unsubmitted account form) intact.
         Intent intent = new Intent(host, destination).addFlags(
-            Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         host.startActivity(intent, ActivityOptions.makeCustomAnimation(
             host, android.R.anim.fade_in, android.R.anim.fade_out).toBundle());
-        if (active != Tab.TRAVEL && target != Tab.TRAVEL) host.finish();
     }
 
     private static final class Icon extends View {
