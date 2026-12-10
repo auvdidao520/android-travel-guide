@@ -36,6 +36,7 @@ jobs:
           classes="$(mktemp -d)"
           javac --release 17 -encoding UTF-8 -cp "$json_jar" -d "$classes" \
             app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
+            app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryVisitProgress.java \
             tests/ItineraryVisitProgressHostTest.java

@@ -12,8 +12,9 @@ else
   # A JRE with jdk.compiler but not the JDK ct.sym can still check Java 17 syntax and execution.
   compiler=(java -m jdk.compiler/com.sun.tools.javac.Main -source 17 -target 17)
 fi
+src="$root/app/src/main/java/com/example/travelguide/itinerary"
 "${compiler[@]}" -encoding UTF-8 -cp "$jsonjar" -d "$tmp" \
-  "$root/app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java" "$here/ContractCheck.java"
+  "$src"/{OvsaClient,MapDraftWire,ItineraryRoute}.java "$here/ContractCheck.java"
 cp="$tmp:$jsonjar"
 java -cp "$cp" com.example.travelguide.itinerary.ContractCheck
 if [[ -n "${2:-}" ]]; then
