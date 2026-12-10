@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.widget.Toast;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.view.Gravity;
@@ -38,6 +39,12 @@ public final class ItineraryActivity extends Activity {
     private static final String DRAFT = "draft_preferences";
     private static final List<String> SAMPLE = Arrays.asList("西湖", "灵隐寺", "龙井村");
     private static final String SAMPLE_REQUEST = "我有半天，想少走路，顺路吃点东西。";
+    private static final int SURFACE = TravelUi.BACKGROUND;
+    private static final int INK = TravelUi.INK;
+    private static final int MUTED = TravelUi.SECONDARY;
+    private static final int ACCENT = TravelUi.BLUE;
+    private static final int TINT = TravelUi.PALE_BLUE;
+    private static final int WHITE = TravelUi.WHITE;
 
     private static final String[] SLOTS = {"09:00", "10:30", "12:00"};
     private final ExecutorService historyIo = Executors.newSingleThreadExecutor();
@@ -50,6 +57,7 @@ public final class ItineraryActivity extends Activity {
     private LinearLayout replies;
     private ScrollView conversation;
     private EditText composer;
+    private Button send;
     private List<String> places;
     private boolean samplePlaces;
     private String lastRequest;
@@ -126,25 +134,14 @@ public final class ItineraryActivity extends Activity {
             ? state.getBoolean(SAMPLE_PLACES) : selected.isEmpty();
         places = samplePlaces ? SAMPLE : selected;
         originalIds = getIntent().getStringArrayListExtra(IDS);
-        LinearLayout page = TravelUi.column(this);
-        TravelUi.inset(this, page);
-
-        LinearLayout bar = new LinearLayout(this);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(TravelUi.dp(this, 12), TravelUi.dp(this, 6), TravelUi.dp(this, 16), TravelUi.dp(this, 6));
-        Button back = TravelUi.button(this, "‹", false);
-        back.setContentDescription("返回");
-        back.setMinWidth(TravelUi.dp(this, 48));
-        back.setOnClickListener(v -> finish());
-        bar.addView(back, new LinearLayout.LayoutParams(TravelUi.dp(this, 48), TravelUi.dp(this, 48)));
-        TextView title = TravelUi.text(this, "AI 行程", 21, TravelUi.INK, true);
-        title.setPadding(TravelUi.dp(this, 12), 0, 0, 0);
-        bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView mode = TravelUi.text(this, endpoint.isEmpty() ? "本地示例" : "OVSA", 12, TravelUi.BLUE, true);
-        mode.setBackground(TravelUi.fill(TravelUi.PALE_BLUE, TravelUi.dp(this, 15)));
-        mode.setPadding(TravelUi.dp(this, 12), TravelUi.dp(this, 7), TravelUi.dp(this, 12), TravelUi.dp(this, 7));
-        bar.addView(mode);
+        LinearLayout page = column();
+        LinearLayout bar = column();
+        bar.setBackgroundColor(WHITE);
+        bar.setPadding(dp(18), dp(9), dp(18), dp(9));
+        bar.addView(TravelUi.heading(this, "AI 行程", 27));
+        bar.addView(label(endpoint.isEmpty() ? "本地示例 · 未连行程服务" : "使用行程服务", 13, MUTED, false));
         page.addView(bar);
+        TravelUi.separator(this, page);
 
         conversation = new ScrollView(this);
         conversation.setFillViewport(true);
@@ -162,24 +159,25 @@ public final class ItineraryActivity extends Activity {
         composer = new EditText(this);
         composer.setHint("说说你的偏好");
         composer.setTextSize(16);
+        composer.setTextColor(INK);
+        composer.setHintTextColor(MUTED);
         composer.setSingleLine(true);
         composer.setImeOptions(EditorInfo.IME_ACTION_SEND);
         composer.setFilters(new InputFilter[]{new InputFilter.LengthFilter(120)});
-        composer.setPadding(TravelUi.dp(this, 14), TravelUi.dp(this, 10), TravelUi.dp(this, 14), TravelUi.dp(this, 10));
-        composer.setBackground(TravelUi.fill(TravelUi.BACKGROUND, TravelUi.dp(this, 16)));
-        controls.addView(composer, new LinearLayout.LayoutParams(0, TravelUi.dp(this, 50), 1));
-        Button send = TravelUi.button(this, "发送", true);
-        LinearLayout.LayoutParams sendSpace = new LinearLayout.LayoutParams(TravelUi.dp(this, 70), TravelUi.dp(this, 50));
-        sendSpace.leftMargin = TravelUi.dp(this, 8);
+        composer.setPadding(dp(14), dp(10), dp(14), dp(10));
+        composer.setBackground(TravelUi.outline(this, SURFACE, 15));
+        composer.setMinimumHeight(dp(48));
+        controls.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
+        send = button("发送", true);
+        LinearLayout.LayoutParams sendSpace = new LinearLayout.LayoutParams(-2, -2);
+        sendSpace.leftMargin = dp(8);
         controls.addView(send, sendSpace);
         bottom.addView(controls);
-        if (endpoint.isEmpty()) {
-            TextView foot = TravelUi.text(this, "当前只预览页面，不调用 OVSA 或高德路线接口", 11, TravelUi.SECONDARY, false);
-            foot.setGravity(Gravity.CENTER);
-            add(bottom, foot, 7);
-        }
+        TravelUi.separator(this, page);
         page.addView(bottom);
-        page.addView(TravelUi.tabs(this, TravelUi.Tab.CHAT));
+        View tabs = TravelUi.tabs(this, TravelUi.Tab.CHAT);
+        TravelUi.dock(this, page, tabs);
+        TravelUi.inset(this, page, tabs);
         send.setOnClickListener(v -> submit());
         composer.setOnEditorActionListener((v, action, event) -> {
             if (action != EditorInfo.IME_ACTION_SEND) return false;
@@ -227,7 +225,7 @@ public final class ItineraryActivity extends Activity {
         state.putStringArrayList(PLAN, rows);
         state.putBoolean(DEMO, demoPlan);
         state.putString(ERROR, loading ? "请求已中断，请重试。" : error);
-        state.putString(DRAFT, composer.getText().toString());
+        state.putString(DRAFT, loading ? lastRequest : composer.getText().toString());
         super.onSaveInstanceState(state);
     }
 
@@ -334,20 +332,23 @@ public final class ItineraryActivity extends Activity {
     }
 
     private void render() {
+        send.setEnabled(!loading);
         replies.removeAllViews();
-        LinearLayout context = panel(TravelUi.PALE_BLUE);
-        context.addView(TravelUi.text(this, samplePlaces ? "示例地点" : "从地图带入", 12, TravelUi.BLUE, true));
-        add(context, TravelUi.text(this, String.join("  ·  ", places), 17, TravelUi.INK, true), 8);
+        LinearLayout context = panel(TINT);
+        context.addView(label(samplePlaces ? "示例地点" : "从地图带入", 12, ACCENT, true));
+        add(context, label(String.join("  ·  ", places), 16, INK, true), 4);
         replies.addView(context);
 
         if (lastRequest == null) {
-            LinearLayout intro = panel(TravelUi.WHITE);
-            intro.addView(TravelUi.text(this, "今天想怎么逛？", 25, TravelUi.INK, true));
-            add(intro, TravelUi.text(this, "告诉我有多少时间、想怎么走，以及中途想做什么。", 15, TravelUi.SECONDARY, false), 8);
-            Button example = TravelUi.button(this, "试试半日游示例", false);
+            add(replies, TravelUi.heading(this, "今天想怎么逛？", 25), 23);
+            String guidance = endpoint.isEmpty()
+                ? "可以先试试离线示例。示例不会调用 AI。"
+                : samplePlaces ? "从出行页选好三个地点，就能按你的偏好排行程。"
+                    : "告诉我出发时间、想逛多久，或希望少走些路。";
+            add(replies, label(guidance, 15, MUTED, false), 6);
+            Button example = button("试试半日游示例", false);
             example.setOnClickListener(v -> showDemo(SAMPLE_REQUEST));
-            add(intro, example, 12);
-            add(replies, intro, 13);
+            add(replies, example, 13);
             return;
         }
 
@@ -362,16 +363,43 @@ public final class ItineraryActivity extends Activity {
 
         LinearLayout plan = panel(TravelUi.WHITE);
         if (loading || error != null || rows == null) {
-            plan.addView(TravelUi.text(this, loading ? "正在规划…" : (error == null ? "没有可显示的行程" : error), 16, TravelUi.INK, true));
+            TextView status = label(loading ? "正在规划…" : (error == null ? "没有可显示的行程" : error),
+                16, error == null ? INK : TravelUi.WARNING, true);
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            plan.addView(status);
+            if (error != null && composer.length() > 0) {
+                add(plan, label("你的偏好还在输入框里。", 14, MUTED, false), 5);
+            }
             add(replies, plan, 13);
             return;
         }
-        plan.addView(TravelUi.text(this, demoPlan ? "行程卡  /  本地示例" : "OVSA 行程建议", 12, TravelUi.BLUE, true));
-        add(plan, TravelUi.text(this, demoPlan ? "半日游排版示例" : "行程安排", 21, TravelUi.INK, true), 6);
-        if (demoPlan) add(plan, TravelUi.text(this, "这是一份固定示例，不是模型生成或实时导航结果。", 13, TravelUi.SECONDARY, false), 6);
-        for (String line : rows) add(plan, TravelUi.text(this, line, 16, TravelUi.INK, true), 12);
+        plan.addView(label(demoPlan ? "行程卡  /  本地示例" : "OVSA 行程建议", 12, ACCENT, true));
+        add(plan, label(demoPlan ? "半日游排版示例" : "行程安排", 21, INK, true), 6);
+        if (demoPlan) add(plan, label("这是一份固定示例，不是模型生成或实时导航结果。", 13, MUTED, false), 6);
+        int stopNumber = 0;
+        for (String line : rows) {
+            if (line.startsWith("建议") || line.startsWith("提示：")) {
+                TextView detail = label(line, 14, MUTED, false);
+                detail.setPadding(dp(33), 0, 0, 0);
+                add(plan, detail, 5);
+            } else {
+                LinearLayout stop = new LinearLayout(this);
+                stop.setGravity(Gravity.CENTER_VERTICAL);
+                stopNumber++;
+                TextView number = label(demoPlan ? "•" : String.valueOf(stopNumber), 13, ACCENT, true);
+                number.setGravity(Gravity.CENTER);
+                number.setBackground(round(TINT, 11));
+                number.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                stop.addView(number, new LinearLayout.LayoutParams(dp(24), dp(24)));
+                TextView label = label(line, 16, INK, true);
+                LinearLayout.LayoutParams info = new LinearLayout.LayoutParams(0, -2, 1);
+                info.leftMargin = dp(9);
+                stop.addView(label, info);
+                add(plan, stop, 11);
+            }
+        }
         boolean alreadySaved = currentFingerprint().equals(savedFingerprint);
-        Button save = TravelUi.button(this, alreadySaved ? "已保存" : "保存行程", false);
+        Button save = button(alreadySaved ? "已保存" : "保存行程", false);
         save.setEnabled(!alreadySaved);
         save.setOnClickListener(v -> saveCurrent(save));
         add(plan, save, 12);
@@ -414,6 +442,9 @@ public final class ItineraryActivity extends Activity {
 
     @Override protected void onDestroy() { historyIo.shutdownNow(); planIo.shutdownNow(); super.onDestroy(); }
 
+    private LinearLayout column() {
+        return TravelUi.column(this);
+    }
 
     private LinearLayout panel(int color) {
         LinearLayout view = TravelUi.column(this);
@@ -428,7 +459,21 @@ public final class ItineraryActivity extends Activity {
         parent.addView(child, params);
     }
 
+    private TextView label(String text, int size, int color, boolean bold) {
+        return TravelUi.text(this, text, size, color, bold);
+    }
 
 
 
+    private Button button(String text, boolean filled) {
+        return TravelUi.button(this, text, filled);
+    }
+
+    private GradientDrawable round(int color, int radius) {
+        return TravelUi.fill(color, dp(radius));
+    }
+
+    private int dp(int value) {
+        return TravelUi.dp(this, value);
+    }
 }
