@@ -3,9 +3,12 @@ on:
   pull_request:
     paths:
       - 'app/src/main/java/com/example/travelguide/itinerary/**'
+      - 'app/src/main/java/com/example/travelguide/accounts/**'
       - 'app/src/main/java/com/example/travelguide/ui/**'
       - 'app/src/main/java/com/example/travelguide/notes/**'
       - 'app/src/main/java/com/example/travelguide/places/TravelMapPanel.java'
+      - 'app/src/main/java/com/example/travelguide/places/SavedPlaceLinks.java'
+      - 'app/src/main/java/com/example/travelguide/DeviceProfileActivity.java'
       - 'app/src/main/java/com/example/travelguide/MainActivity.java'
       - 'app/src/androidTest/**'
       - '.github/workflows/android-itinerary-preview.yml'
@@ -75,9 +78,13 @@ jobs:
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           adb shell am instrument -w com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/history-test.txt
-          grep -F PASS_GUEST_AND_LEGACY_HISTORY /tmp/history-test.txt
+          grep -F PASS_HISTORY_ISOLATION /tmp/history-test.txt
           grep -F PASS_PIN_IMPORT_AND_PHOTO_NOTE /tmp/history-test.txt
           grep -F PASS_NOTE_EXCHANGE /tmp/history-test.txt
+          # The isolation check cleans up after itself and leaves no login behind,
+          # so establish the UI flow's signed-in account explicitly (throwaway emulator only).
+          adb shell am instrument -w -e seed_username ci_preview -e seed_password CiPreview2026 com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/seed-login.txt
+          grep -F PASS_SEED_LOGIN /tmp/seed-login.txt
           adb shell am start -W -n com.example.travelguide/.MainActivity
           cat > /tmp/find_ui.py <<'PY'
           import re, sys

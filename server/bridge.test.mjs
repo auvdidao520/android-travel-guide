@@ -3,6 +3,7 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
+import { request as httpRequest } from 'node:http';
 import { createBridge, runConnector } from './bridge.mjs';
 import { validateReply } from './contract.mjs';
 
@@ -173,4 +174,54 @@ test('optional preferences are validated and forwarded alongside the original PO
   assert.ok(sent.content.text.includes(JSON.stringify({ places, preferences })));
   await bridge.handle(answer(sent.message.id, JSON.stringify(fixture)));
   assert.deepEqual(await (await result).json(), fixture);
+});
+
+test('accept a case-insensitive localhost Host header', async (t) => {
+  const { bridge } = await start(t);
+  const port = bridge.server.address().port;
+  const status = await new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: '127.0.0.1', port, path: '/health', headers: { host: `LOCALHOST:${port}` } },
+      (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }
+    );
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(status, 200);
+});
+
+test('oversized protocol line settles the pending request with 502 instead of hanging', async (t) => {
+  const { itinerary, event, bridge } = await start(t);
+  const result = itinerary();
+  const sent = await event();
+  const huge = JSON.stringify(answer(sent.message.id, 'x'.repeat(64_001)));
+  assert.ok(huge.length > 64_000);
+  const res = bridge.handleOversizedLine(huge);
+  assert.equal(res.type, 'RESULT');
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'request_too_large');
+  await checkError(await result, 502, 'ovsa_reply_too_large');
+  // The slot is free again: a fresh trip is accepted and can be answered.
+  const retry = itinerary();
+  const resent = await event();
+  await bridge.handle(answer(resent.message.id, JSON.stringify(fixture)));
+  assert.equal((await retry).status, 200);
+});
+
+test('oversized stdin line gets an error RESULT, not silence', async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  const flow = runConnector({ input, output, port: 0 });
+  const lines = createInterface({ input: output })[Symbol.asyncIterator]();
+  const huge = JSON.stringify({ ...req('action'), payload: { blob: 'x'.repeat(64_001) } });
+  input.write(huge + '\n');
+  const res = JSON.parse((await lines.next()).value);
+  assert.equal(res.type, 'RESULT');
+  assert.equal(res.request_id, 'action');
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'request_too_large');
+  input.write(JSON.stringify(req('stop')) + '\n');
+  assert.equal(JSON.parse((await lines.next()).value).ok, true);
+  await flow;
+  output.end();
+  await lines.return();
 });

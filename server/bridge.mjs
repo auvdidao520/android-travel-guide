@@ -45,7 +45,7 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, async (req, res) => {
     try {
       const host = req.headers.host ?? '';
-      if (!/^(127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d{1,5})?$/.test(host) || req.headers.origin) {
+      if (!/^(127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d{1,5})?$/i.test(host) || req.headers.origin) {
         throw new RequestFault(403, 'local_clients_only');
       }
       if (req.method === 'GET' && req.url === '/health') {
@@ -178,7 +178,16 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
     }
   }
 
-  return { server, handle, close };
+  // An over-limit protocol line is almost certainly the awaited reply; never drop it
+  // silently or the HTTP request hangs until timeout with no RESULT ever sent.
+  function handleOversizedLine(line) {
+    settle(502, { error: 'ovsa_reply_too_large' });
+    const id = /"id"\s*:\s*"([^"\\]{1,200})"/.exec(line.slice(0, 4096))?.[1];
+    if (!id) return undefined;
+    return { protocol_version: version, type: 'RESULT', request_id: id, ok: false, error: 'request_too_large' };
+  }
+
+  return { server, handle, close, handleOversizedLine };
 }
 
 function resultEnvelope(id, result) {
@@ -193,7 +202,11 @@ export async function runConnector({ input = process.stdin, output = process.std
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
-      if (line.length > 64_000) continue;
+      if (line.length > 64_000) {
+        const res = bridge.handleOversizedLine(line);
+        if (res) await emit(res);
+        continue;
+      }
       let req;
       try { req = JSON.parse(line); } catch { continue; }
       const res = await bridge.handle(req);

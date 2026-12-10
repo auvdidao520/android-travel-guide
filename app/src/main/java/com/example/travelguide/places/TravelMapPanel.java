@@ -3,10 +3,7 @@ package com.example.travelguide.places;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
-import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputFilter;
@@ -24,7 +21,6 @@ import android.widget.Toast;
 import com.amap.api.maps.AMap;
 import com.amap.api.maps.CameraUpdateFactory;
 import com.amap.api.maps.MapView;
-import com.amap.api.maps.MapsInitializer;
 import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.Marker;
 import com.amap.api.maps.model.MarkerOptions;
@@ -41,10 +37,7 @@ import java.util.concurrent.Executors;
 
 /** Owns the live AMap surface and reports honest disabled states without creating a fake map. */
 public final class TravelMapPanel extends FrameLayout {
-    private static final String CONSENT_STORE = "travel_amap";
-    private static final String CONSENT_KEY = "sdk_consent";
     private static final String MAP_STATE = "home_native_map";
-    private static final String PRIVACY = "https://lbs.amap.com/api/compliance-center/protocols/privacy";
     private static final long LOAD_WAIT_MS = 12_000L;
     private static final String PIN_OPEN = "home_travel_pins_open";
     private static final String DEVICE_OWNER = "device-local";
@@ -64,6 +57,7 @@ public final class TravelMapPanel extends FrameLayout {
     private List<Place> pins = new ArrayList<>();
     private final Runnable loadTimeout = this::slowLoad;
     private MapView mapView;
+    private AlertDialog dialog;
     private boolean resumed, destroyed, ready;
 
     public TravelMapPanel(Activity host, Bundle savedState) {
@@ -95,13 +89,13 @@ public final class TravelMapPanel extends FrameLayout {
         LayoutParams center = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
             Gravity.CENTER);
         mapSurface.addView(state, center);
-        if (!hasConfiguredKey()) {
+        if (!AmapGate.hasConfiguredKey(host)) {
             state("高德地图未配置", v -> details("高德地图未配置",
                 "此测试包没有高德 Android SDK Key。需用绑定应用包名和签名的 Key 重新构建。"));
-        } else if (!supportsMapAbi()) {
+        } else if (!AmapGate.supportsMapAbi()) {
             state("此设备不支持原生地图", v -> details("暂不能显示高德地图",
                 "当前地图 SDK 只随应用提供 ARM 原生库，请使用支持的安卓设备。"));
-        } else if (hasConsent()) {
+        } else if (AmapGate.hasConsent(host)) {
             startMap(savedState == null ? null : savedState.getBundle(MAP_STATE));
         } else {
             state("启用高德地图", v -> askConsent());
@@ -109,32 +103,30 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void askConsent() {
-        new AlertDialog.Builder(host)
+        showDialog(new AlertDialog.Builder(host)
             .setTitle("高德地图")
             .setMessage("本页使用高德地图 SDK 联网加载地图，不读取当前位置。请查看高德隐私政策后决定是否启用。")
             .setNeutralButton("隐私政策", (d, w) -> {
-                try { host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY))); }
+                try { host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AmapGate.PRIVACY_URL))); }
                 catch (ActivityNotFoundException e) {
                     Toast.makeText(host, "没有可打开政策的浏览器", Toast.LENGTH_SHORT).show();
                 }
             })
             .setNegativeButton("暂不启用", null)
             .setPositiveButton("同意并启用", (d, w) -> {
-                host.getSharedPreferences(CONSENT_STORE, Context.MODE_PRIVATE)
-                    .edit().putBoolean(CONSENT_KEY, true).apply();
+                AmapGate.grantConsent(host);
                 startMap(null);
-            }).show();
+            }));
     }
 
     private void startMap(Bundle restoredState) {
-        if (destroyed || mapView != null || !hasConfiguredKey() || !supportsMapAbi() || !hasConsent()) return;
+        if (destroyed || mapView != null || !AmapGate.hasConfiguredKey(host)
+                || !AmapGate.supportsMapAbi() || !AmapGate.hasConsent(host)) return;
         ready = false;
         state("地图加载中", v -> details("正在加载", "地图绘制需要网络。"));
         MapView candidate = null;
         try {
-            Context app = host.getApplicationContext();
-            MapsInitializer.updatePrivacyShow(app, true, true);
-            MapsInitializer.updatePrivacyAgree(app, true);
+            AmapGate.initMapPrivacy(host.getApplicationContext());
             candidate = new MapView(host);
             candidate.onCreate(restoredState);
             MapView current = candidate;
@@ -207,8 +199,13 @@ public final class TravelMapPanel extends FrameLayout {
         state.putBundle(MAP_STATE, saved);
     }
 
+    public void lowMemoryMap() {
+        if (mapView != null) mapView.onLowMemory();
+    }
+
     public void destroyMap() {
         destroyed = true;
+        dismissDialog();
         pinIo.execute(pinStore::close);
         pinIo.shutdown();
         removeCallbacks(loadTimeout);
@@ -452,26 +449,6 @@ public final class TravelMapPanel extends FrameLayout {
         Toast.makeText(host, text, Toast.LENGTH_LONG).show();
     }
 
-    private boolean hasConsent() {
-        return host.getSharedPreferences(CONSENT_STORE, Context.MODE_PRIVATE).getBoolean(CONSENT_KEY, false);
-    }
-
-    private boolean hasConfiguredKey() {
-        try {
-            ApplicationInfo info = host.getPackageManager().getApplicationInfo(host.getPackageName(),
-                PackageManager.GET_META_DATA);
-            String key = info.metaData == null ? null : info.metaData.getString("com.amap.api.v2.apikey");
-            return key != null && !key.trim().isEmpty();
-        } catch (PackageManager.NameNotFoundException ignored) {
-            return false;
-        }
-    }
-
-    private static boolean supportsMapAbi() {
-        String arch = System.getProperty("os.arch", "");
-        return arch.startsWith("arm") || arch.equals("aarch64");
-    }
-
     private void state(String title, OnClickListener click) {
         state.setText(title);
         state.setOnClickListener(click);
@@ -479,6 +456,22 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void details(String title, String content) {
-        new AlertDialog.Builder(host).setTitle(title).setMessage(content).setPositiveButton("关闭", null).show();
+        showDialog(new AlertDialog.Builder(host).setTitle(title).setMessage(content)
+            .setPositiveButton("关闭", null));
+    }
+
+    /** Keeps a reference so destroyMap() can dismiss instead of leaking the window on rotation. */
+    private void showDialog(AlertDialog.Builder builder) {
+        dismissDialog();
+        AlertDialog shown = builder.create();
+        dialog = shown;
+        shown.setOnDismissListener(d -> { if (dialog == shown) dialog = null; });
+        shown.show();
+    }
+
+    private void dismissDialog() {
+        AlertDialog open = dialog;
+        dialog = null;
+        if (open != null && open.isShowing()) open.dismiss();
     }
 }
