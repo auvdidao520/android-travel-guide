@@ -130,10 +130,12 @@ public final class ItineraryHistoryActivity extends Activity {
                 days.setText("分天安排");
                 TravelUi.soften(this, days, TravelUi.PALE_BLUE, TravelUi.BLUE, 12);
                 days.setOnClickListener(v -> startActivity(ItineraryDaysActivity.open(this, item.id)));
-                if (!scheduled.contains(item.id)) {
-                    card.addView(edit);
-                    card.setOnClickListener(v -> edit.performClick());
-                } else card.setOnClickListener(v -> days.performClick());
+                if (scheduled.contains(item.id)) {
+                    // Day layout freezes route edits (DB trigger); keep a read-only map entry.
+                    edit.setText("地图行程（只读）");
+                    card.setOnClickListener(v -> days.performClick());
+                } else card.setOnClickListener(v -> edit.performClick());
+                card.addView(edit);
                 card.addView(days);
             } else {
                 card.setOnClickListener(v -> new AlertDialog.Builder(this)
@@ -178,14 +180,23 @@ public final class ItineraryHistoryActivity extends Activity {
         importingOrExporting = true;
         IO.execute(() -> {
             byte[] data = null;
+            boolean dayLayout = false;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                DeviceItineraryStore.Entry item = store.get(id);
+                // The exchange file carries a single-day route only; exporting a
+                // day-scheduled trip would silently drop its layout, so refuse.
+                dayLayout = ItineraryDayStore.hasSchedule(store, id);
+                DeviceItineraryStore.Entry item = dayLayout ? null : store.get(id);
                 if (item != null) data = ItineraryExchange.encode(item.forExchange());
             } catch (IOException | RuntimeException ignored) { /* Report without exposing saved text. */ }
             byte[] prepared = data;
+            boolean refusedForLayout = dayLayout;
             runOnUiThread(() -> {
                 if (!active()) return;
                 importingOrExporting = false;
+                if (refusedForLayout) {
+                    notifyUser("此行程已分天安排，导出文件只含单日路线、会丢失分天布局，未导出。");
+                    return;
+                }
                 if (prepared == null) {
                     notifyUser("不能导出此行程，原记录未更改。");
                     return;
