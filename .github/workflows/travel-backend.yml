@@ -40,13 +40,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node server/package-connector.mjs "${RUNNER_TEMP}/travel-connector"
       - uses: actions/upload-artifact@v4
         with:
           name: travel-ovsa-connector
           if-no-files-found: error
-          path: |
-            server/main.mjs
-            server/bridge.mjs
-            server/contract.mjs
-            server/package.json
-            server/README.md
+          path: ${{ runner.temp }}/travel-connector/
