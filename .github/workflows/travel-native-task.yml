@@ -6,6 +6,8 @@ on:
       - 'server/check-ovsa-task.mjs'
       - 'server/plan-trip-*.mjs'
       - 'server/contract.mjs'
+      - 'server/bridge.mjs'
+      - 'server/main.mjs'
       - '.github/workflows/travel-native-task.yml'
   workflow_dispatch:
 
