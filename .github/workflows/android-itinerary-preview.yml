@@ -112,6 +112,14 @@ jobs:
             adb shell input tap "$x" "$y"
           }
           find_text '高德地图未配置'
+          # The dock is icon-only; each control still exposes a useful accessible name.
+          python - <<'PY'
+          from xml.etree import ElementTree as ET
+          nodes = list(ET.parse('/tmp/ui.xml').iter('node'))
+          for label in ('地图', '对话', '我的'):
+              tabs = [n for n in nodes if n.get('content-desc') == label and n.get('class') == 'android.widget.Button']
+              assert len(tabs) == 1 and not tabs[0].get('text'), label
+          PY
           tap_text '高德地图未配置'
           find_text '此测试包没有高德 Android SDK Key。需用绑定应用包名和签名的 Key 重新构建。'
           tap_text '关闭'

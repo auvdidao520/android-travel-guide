@@ -145,7 +145,7 @@ public final class TravelUi {
                 fill(selected ? 0x7937a5b3 : 0x00ffffff, radius), fill(WHITE, radius)));
             item.setMinimumHeight(dp(host, 54));
             item.setPadding(0, dp(host, 4), 0, dp(host, 4));
-            String name = target == Tab.TRAVEL ? "出行" : target == Tab.CHAT ? "对话" : "我的";
+            String name = target == Tab.TRAVEL ? "地图" : target == Tab.CHAT ? "对话" : "我的";
             item.setContentDescription(name);
             item.setAccessibilityDelegate(new View.AccessibilityDelegate() {
                 @Override public void onInitializeAccessibilityNodeInfo(View v, AccessibilityNodeInfo info) {
@@ -157,11 +157,7 @@ public final class TravelUi {
             Icon icon = new Icon(host, target, color);
             icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             icon.setPadding(dp(host, 3), dp(host, 3), dp(host, 3), dp(host, 3));
-            item.addView(icon, new LinearLayout.LayoutParams(dp(host, 27), dp(host, 27)));
-            TextView label = text(host, name, 12, color, selected);
-            label.setGravity(Gravity.CENTER);
-            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            item.addView(label);
+            item.addView(icon, new LinearLayout.LayoutParams(dp(host, 30), dp(host, 30)));
             item.setOnClickListener(v -> { if (target != active) open(host, active, target); });
             LinearLayout.LayoutParams each = new LinearLayout.LayoutParams(0, -2, 1);
             each.setMargins(dp(host, 4), 0, dp(host, 4), 0);
@@ -203,10 +199,14 @@ public final class TravelUi {
                 (getHeight() - getPaddingTop() - getPaddingBottom()) / 24f);
             path.reset();
             if (tab == Tab.TRAVEL) {
-                c.drawCircle(12, 12, 9, pen);
-                path.moveTo(16, 8); path.lineTo(13.6f, 13.6f);
-                path.lineTo(8, 16); path.lineTo(10.4f, 10.4f); path.close();
+                path.moveTo(12, 21);
+                path.cubicTo(10.3f, 19, 5, 13.6f, 5, 9.8f);
+                path.cubicTo(5, 5.9f, 8.1f, 3, 12, 3);
+                path.cubicTo(15.9f, 3, 19, 5.9f, 19, 9.8f);
+                path.cubicTo(19, 13.6f, 13.7f, 19, 12, 21);
+                path.close();
                 c.drawPath(path, pen);
+                c.drawCircle(12, 10, 2.6f, pen);
             } else if (tab == Tab.CHAT) {
                 path.moveTo(4, 7); path.quadTo(4, 4, 8, 4); path.lineTo(16, 4);
                 path.quadTo(20, 4, 20, 8); path.lineTo(20, 13); path.quadTo(20, 17, 16, 17);
