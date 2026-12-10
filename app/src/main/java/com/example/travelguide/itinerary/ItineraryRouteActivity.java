@@ -50,10 +50,9 @@ public final class ItineraryRouteActivity extends Activity {
         LinearLayout body = TravelUi.column(this);
         body.setPadding(dp(16), dp(12), dp(16), dp(16));
         body.addView(TravelUi.text(this, "地图行程", 25, TravelUi.INK, true));
-        body.addView(TravelUi.text(this, "连线仅示意站点顺序，不代表实际道路。", 14,
-            TravelUi.SECONDARY, false));
         map = new ItineraryRouteMap(this);
-        body.addView(map, new LinearLayout.LayoutParams(-1, dp(208)));
+        map.addTo(body);
+        estimate = new ItineraryEstimatePanel(this, body, map);
         status = TravelUi.text(this, "正在读取本机行程…", 14, TravelUi.SECONDARY, false);
         status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         body.addView(status);
@@ -70,7 +69,6 @@ public final class ItineraryRouteActivity extends Activity {
         body.addView(nextStop);
         rows = TravelUi.column(this);
         body.addView(rows);
-        estimate = new ItineraryEstimatePanel(this, body);
         showOriginal = button("查看原始安排", v -> showOriginal());
         showOriginal.setEnabled(false);
         body.addView(showOriginal);
