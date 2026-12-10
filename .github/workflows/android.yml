@@ -17,5 +17,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Check Amap route URI contract
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/AmapRouteHandoff.java \
+            tests/AmapRouteHandoffHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.AmapRouteHandoffHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
