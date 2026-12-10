@@ -6,20 +6,28 @@ export class RequestFault extends Error {
   }
 }
 
-function fields(value, names) {
+export function fields(value, names) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     && Object.keys(value).length === names.length && names.every((name) => Object.hasOwn(value, name));
 }
 
-function shortText(value, limit) {
+export function shortText(value, limit) {
   return typeof value === 'string' && value.length <= limit && !!value.trim() && !/[\x00-\x1f\x7f]/.test(value);
+}
+
+export function validPlaceId(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,96}$/.test(value);
+}
+
+export function validTravelMode(value) {
+  return ['walk', 'publicTransit', 'taxi'].includes(value);
 }
 
 export function validateItineraryRequest(body) {
   const legacy = fields(body, ['places']);
   if ((!legacy && !fields(body, ['places', 'preferences'])) || !Array.isArray(body.places) || body.places.length !== 3
       || !body.places.every((place) => fields(place, ['id', 'name'])
-        && typeof place.id === 'string' && /^[A-Za-z0-9_.:-]{1,96}$/.test(place.id)
+        && validPlaceId(place.id)
         && shortText(place.name, 120))) {
     throw new RequestFault(400, 'invalid_places');
   }
@@ -56,7 +64,7 @@ export function validateReply(text, places) {
     const from = plan.stops[index], to = plan.stops[index + 1];
     if (!fields(leg, ['fromPlaceId', 'toPlaceId', 'mode', 'minutes'])
         || leg.fromPlaceId !== from.placeId || leg.toPlaceId !== to.placeId
-        || !['walk', 'publicTransit', 'taxi'].includes(leg.mode)
+        || !validTravelMode(leg.mode)
         || !Number.isSafeInteger(leg.minutes) || leg.minutes < 1
         || minute(from.departure) + leg.minutes > minute(to.arrival)) fail();
   }
