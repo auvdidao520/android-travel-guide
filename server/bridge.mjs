@@ -45,7 +45,7 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, async (req, res) => {
     try {
       const host = req.headers.host ?? '';
-      if (!/^(127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d{1,5})?$/.test(host) || req.headers.origin) {
+      if (!/^(127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d{1,5})?$/i.test(host) || req.headers.origin) {
         throw new RequestFault(403, 'local_clients_only');
       }
       if (req.method === 'GET' && req.url === '/health') {

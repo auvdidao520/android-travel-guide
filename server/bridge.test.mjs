@@ -3,6 +3,7 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
+import { request as httpRequest } from 'node:http';
 import { createBridge, runConnector } from './bridge.mjs';
 import { validateReply } from './contract.mjs';
 
@@ -173,4 +174,18 @@ test('optional preferences are validated and forwarded alongside the original PO
   assert.ok(sent.content.text.includes(JSON.stringify({ places, preferences })));
   await bridge.handle(answer(sent.message.id, JSON.stringify(fixture)));
   assert.deepEqual(await (await result).json(), fixture);
+});
+
+test('accept a case-insensitive localhost Host header', async (t) => {
+  const { bridge } = await start(t);
+  const port = bridge.server.address().port;
+  const status = await new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: '127.0.0.1', port, path: '/health', headers: { host: `LOCALHOST:${port}` } },
+      (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }
+    );
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(status, 200);
 });
