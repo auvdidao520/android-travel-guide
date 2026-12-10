@@ -8,61 +8,60 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import com.example.travelguide.accounts.AccountActivity;
 import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.places.PlacesActivity;
+import com.example.travelguide.places.TravelMapPanel;
 import com.example.travelguide.ui.TravelUi;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
+    private TravelMapPanel mapPanel;
     private final ExecutorService accountLookup = Executors.newSingleThreadExecutor();
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        LinearLayout content = TravelUi.column(this);
-        content.setPadding(dp(22), dp(18), dp(22), dp(22));
-        scroll.addView(content);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        root.addView(TravelUi.tabs(this, TravelUi.Tab.TRAVEL));
-        setContentView(root);
+        LinearLayout controls = TravelUi.column(this);
+        controls.setPadding(dp(18), dp(6), dp(18), dp(9));
+        controls.addView(TravelUi.text(this, "出行", 32, TravelUi.INK, true));
+        put(controls, button("搜索地点", TravelUi.WHITE, TravelUi.BLUE, v -> openPlaces(v, null)), 7);
+        root.addView(controls);
 
-        content.addView(TravelUi.text(this, "旅行指南", 13, TravelUi.SECONDARY, true));
-        put(content, TravelUi.text(this, "出行", 37, TravelUi.INK, true), 6);
-        put(content, TravelUi.text(this, "找一个想去的地方。", 16, TravelUi.SECONDARY, false), 3);
+        mapPanel = new TravelMapPanel(this, savedInstanceState);
+        root.addView(mapPanel, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        LinearLayout explore = TravelUi.column(this);
-        explore.setBackground(TravelUi.fill(TravelUi.WHITE, dp(24)));
-        explore.setPadding(dp(17), dp(19), dp(17), dp(17));
-        explore.setLayoutTransition(new LayoutTransition());
-        put(content, explore, 24);
-        explore.addView(TravelUi.text(this, "地图与地点", 23, TravelUi.INK, true));
-        put(explore, TravelUi.text(this, "搜索景点、美食和住宿，找到以后可以保存到地图。", 15,
-            TravelUi.SECONDARY, false), 7);
-        Button search = button("打开地点搜索", TravelUi.BLUE, TravelUi.WHITE, v -> openPlaces(v, null));
-        put(explore, search, 19);
-
-        LinearLayout shortcuts = TravelUi.column(this);
-        shortcuts.setVisibility(View.GONE);
-        Button categories = button("展开地点分类", TravelUi.PALE_BLUE, TravelUi.BLUE, v -> {
-            boolean show = shortcuts.getVisibility() != View.VISIBLE;
-            shortcuts.setVisibility(show ? View.VISIBLE : View.GONE);
+        LinearLayout tools = TravelUi.column(this);
+        tools.setBackgroundColor(TravelUi.WHITE);
+        tools.setPadding(dp(12), dp(5), dp(12), dp(5));
+        tools.setLayoutTransition(new LayoutTransition());
+        LinearLayout categories = new LinearLayout(this);
+        categories.setVisibility(View.GONE);
+        Button toggle = button("展开地点分类", TravelUi.WHITE, TravelUi.BLUE, v -> {
+            boolean show = categories.getVisibility() != View.VISIBLE;
+            categories.setVisibility(show ? View.VISIBLE : View.GONE);
             ((Button) v).setText(show ? "收起地点分类" : "展开地点分类");
         });
-        put(explore, categories, 9);
-        put(explore, shortcuts, 10);
-        put(shortcuts, button("景点", TravelUi.BACKGROUND, TravelUi.INK, v -> openPlaces(v, "SIGHT")), 0);
-        put(shortcuts, button("美食", TravelUi.BACKGROUND, TravelUi.INK, v -> openPlaces(v, "FOOD")), 6);
-        put(shortcuts, button("住宿", TravelUi.BACKGROUND, TravelUi.INK, v -> openPlaces(v, "HOTEL")), 6);
+        put(tools, toggle, 0);
+        addCategory(categories, "景点", "SIGHT");
+        addCategory(categories, "美食", "FOOD");
+        addCategory(categories, "住宿", "HOTEL");
+        put(tools, categories, 3);
+        root.addView(tools);
+        root.addView(TravelUi.tabs(this, TravelUi.Tab.TRAVEL));
+        setContentView(root);
+    }
+
+    private void addCategory(LinearLayout row, String label, String category) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
+        p.setMargins(dp(3), 0, dp(3), 0);
+        row.addView(button(label, TravelUi.PALE_BLUE, TravelUi.BLUE, v -> openPlaces(v, category)), p);
     }
 
     private void openPlaces(View entry, String category) {
@@ -110,7 +109,28 @@ public final class MainActivity extends Activity {
         parent.addView(child, margin);
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if (mapPanel != null) mapPanel.resumeMap();
+    }
+
+    @Override protected void onPause() {
+        if (mapPanel != null) mapPanel.pauseMap();
+        super.onPause();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        if (mapPanel != null) mapPanel.saveMap(state);
+        super.onSaveInstanceState(state);
+    }
+
+    @Override public void onLowMemory() {
+        super.onLowMemory();
+        if (mapPanel != null) mapPanel.lowMemoryMap();
+    }
+
     @Override protected void onDestroy() {
+        if (mapPanel != null) mapPanel.destroyMap();
         accountLookup.shutdownNow();
         super.onDestroy();
     }

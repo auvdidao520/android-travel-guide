@@ -3,8 +3,6 @@ package com.example.travelguide.places;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
@@ -64,7 +62,7 @@ public final class PlacesActivity extends Activity {
             catch (IllegalArgumentException ignored) { category = PoiSearch.Category.SIGHT; }
         }
         store = new PlaceStore(getApplicationContext(), account);
-        mapKey = metadata("com.amap.api.v2.apikey");
+        mapKey = AmapGate.apiKey(this);
         live = !mapKey.isEmpty() && sdkConsent();
         LinearLayout page = column();
         page.setPadding(dp(16), dp(12), dp(16), dp(12));
@@ -128,7 +126,7 @@ public final class PlacesActivity extends Activity {
     }
 
     private boolean sdkConsent() {
-        return getSharedPreferences("travel_amap", MODE_PRIVATE).getBoolean("sdk_consent", false);
+        return AmapGate.hasConsent(this);
     }
 
     private void askSearchConsent() {
@@ -136,11 +134,11 @@ public final class PlacesActivity extends Activity {
                 .setMessage("真实地点搜索和应用内地图由高德地图 SDK 提供。搜索时会发送输入的城市和关键词；此功能不请求你的当前位置。你可先查看高德隐私政策，再决定是否启用。")
                 .setNeutralButton("查看高德隐私政策", (d, w) -> {
                     try { startActivity(new Intent(Intent.ACTION_VIEW,
-                            Uri.parse("https://lbs.amap.com/api/compliance-center/protocols/privacy"))); }
+                            Uri.parse(AmapGate.PRIVACY_URL))); }
                     catch (android.content.ActivityNotFoundException e) { notice("无法打开网页", "设备未安装网页浏览器。"); }
                 }).setNegativeButton("不同意", null)
                 .setPositiveButton("同意并搜索", (d, w) -> {
-                    getSharedPreferences("travel_amap", MODE_PRIVATE).edit().putBoolean("sdk_consent", true).apply();
+                    AmapGate.grantConsent(this);
                     live = true;
                     setMode();
                     search();
@@ -350,14 +348,6 @@ public final class PlacesActivity extends Activity {
                 .putStringArrayListExtra("names", names).putStringArrayListExtra("labels", labels)
                 .putExtra("coordinates", points).putExtra("configured", !mapKey.isEmpty());
         startActivity(map);
-    }
-
-    private String metadata(String key) {
-        try {
-            ApplicationInfo data = getPackageManager().getApplicationInfo(getPackageName(), PackageManager.GET_META_DATA);
-            Object value = data.metaData == null ? null : data.metaData.get(key);
-            return value == null ? "" : value.toString().trim();
-        } catch (PackageManager.NameNotFoundException ignored) { return ""; }
     }
 
     private void notice(String title, String message) {
