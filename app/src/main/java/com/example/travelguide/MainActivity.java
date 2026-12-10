@@ -21,25 +21,24 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
+        mapPanel = new TravelMapPanel(this, savedInstanceState);
         LinearLayout controls = TravelUi.column(this);
         controls.setClipChildren(false);
         Button search = button("搜索地点", 0x00ffffff, TravelUi.INK, v -> openPlaces(null));
         search.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         search.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ico_search, 0, 0, 0);
         search.setCompoundDrawablePadding(dp(10));
-        TravelUi.glassControl(this, search, 28);
 
         LinearLayout categories = new LinearLayout(this);
-        categories.setBackground(TravelUi.chrome(this, 25));
+        categories.setBackground(TravelUi.glass(this, 25));
         categories.setElevation(dp(3));
         categories.setPadding(dp(5), 0, dp(5), 0);
         addCategory(categories, "景点", "SIGHT");
         addCategory(categories, "美食", "FOOD");
         addCategory(categories, "住宿", "HOTEL");
-        put(controls, search, 0);
+        controls.addView(mapPanel.glassSearch(search), new LinearLayout.LayoutParams(-1, dp(52)));
         put(controls, categories, 8);
 
-        mapPanel = new TravelMapPanel(this, savedInstanceState);
         mapPanel.setChrome(controls, TravelUi.tabs(this, TravelUi.Tab.TRAVEL));
         root.addView(mapPanel, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);

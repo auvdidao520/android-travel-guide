@@ -8,11 +8,13 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -29,6 +31,7 @@ import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.Marker;
 import com.amap.api.maps.model.MarkerOptions;
 import com.example.travelguide.ui.TravelUi;
+import com.qmdeve.liquidglass.widget.LiquidGlassView;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -71,9 +74,9 @@ public final class TravelMapPanel extends FrameLayout {
     public TravelMapPanel(Activity host, Bundle savedState) {
         super(host);
         this.host = host;
-        setBackground(TravelUi.mapBackdrop());
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
         mapSurface = new FrameLayout(host);
+        mapSurface.setBackground(TravelUi.mapBackdrop());
         addView(mapSurface, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         dock = TravelUi.column(host);
@@ -120,6 +123,27 @@ public final class TravelMapPanel extends FrameLayout {
         } else {
             state("启用高德地图", v -> askConsent());
         }
+    }
+
+    /** Sample only the map sibling, never the dock or the glass itself. */
+    public View glassSearch(Button search) {
+        if (Build.VERSION.SDK_INT < 33) {
+            search.setBackground(TravelUi.glass(host, 26));
+            return search;
+        }
+        LiquidGlassView lens = new LiquidGlassView(host);
+        // Some renderers do not expose map texture pixels to a View capture.
+        // Keep a readable material under the shader, even when no texture is present.
+        lens.setBackground(TravelUi.glass(host, 26));
+        lens.setCornerRadius(dp(26));
+        lens.setRefractionHeight(dp(18));
+        lens.setRefractionOffset(dp(28));
+        lens.setBlurRadius(dp(4));
+        lens.setDispersion(.08f);
+        lens.setTintAlpha(.5f);
+        lens.bind(mapSurface);
+        lens.addView(search, new ViewGroup.LayoutParams(-1, -1));
+        return lens;
     }
 
     public void setChrome(View controls, View navigation) {

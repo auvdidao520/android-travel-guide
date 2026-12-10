@@ -1,8 +1,5 @@
 package com.example.travelguide.ui;
 
-import android.animation.ObjectAnimator;
-import android.animation.PropertyValuesHolder;
-import android.animation.StateListAnimator;
 import android.app.Activity;
 import android.app.ActivityOptions;
 import android.content.Intent;
@@ -11,7 +8,6 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Typeface;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
@@ -19,7 +15,6 @@ import android.view.Gravity;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.View;
 import android.view.WindowInsets;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -132,51 +127,23 @@ public final class TravelUi {
             new int[] {0xffcee9de, 0xffe5f1ed, 0xffc8e2ef});
     }
 
-    public static Drawable chrome(Activity host, int radius) {
-        return new GlassChrome(dp(host, radius), host.getResources().getDisplayMetrics().density, false);
-    }
-
-    public static void glassControl(Activity host, View view, int radius) {
-        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x19075b79),
-            chrome(host, radius), fill(WHITE, dp(host, radius))));
-        view.setElevation(dp(host, 5));
-        pressMotion(view);
-    }
-
-    private static void pressMotion(View view) {
-        StateListAnimator states = new StateListAnimator();
-        states.addState(new int[] {android.R.attr.state_enabled, android.R.attr.state_pressed},
-            scaleTo(view, .95f, 90));
-        states.addState(new int[0], scaleTo(view, 1f, 155));
-        view.setStateListAnimator(states);
-    }
-
-    private static ObjectAnimator scaleTo(View view, float scale, long duration) {
-        ObjectAnimator animator = ObjectAnimator.ofPropertyValuesHolder(view,
-            PropertyValuesHolder.ofFloat(View.SCALE_X, scale), PropertyValuesHolder.ofFloat(View.SCALE_Y, scale));
-        animator.setDuration(duration);
-        animator.setInterpolator(new DecelerateInterpolator());
-        return animator;
-    }
-
     public static View tabs(Activity host, Tab active) {
         LinearLayout row = new LinearLayout(host);
-        row.setBackground(chrome(host, 32));
+        row.setBackground(glass(host, 29));
         row.setElevation(dp(host, 5));
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(host, 7), dp(host, 5), dp(host, 7), dp(host, 5));
+        row.setPadding(dp(host, 7), dp(host, 3), dp(host, 7), dp(host, 3));
         for (Tab target : Tab.values()) {
             boolean selected = target == active;
-            int color = selected ? BLUE : INK;
+            int color = selected ? BLUE : SECONDARY;
             LinearLayout item = column(host);
             item.setGravity(Gravity.CENTER);
             item.setSelected(selected);
             item.setFocusable(true);
-            int radius = dp(host, 25);
-            Drawable lens = selected ? new GlassChrome(radius, host.getResources().getDisplayMetrics().density, true) : null;
-            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x19075b79), lens, fill(WHITE, radius)));
-            item.setMinimumHeight(dp(host, 50));
-            pressMotion(item);
+            int radius = dp(host, 15);
+            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x19075b79),
+                fill(selected ? 0x7937a5b3 : 0x00ffffff, radius), fill(WHITE, radius)));
+            item.setMinimumHeight(dp(host, 54));
             item.setPadding(0, dp(host, 4), 0, dp(host, 4));
             String name = target == Tab.TRAVEL ? "地图" : target == Tab.CHAT ? "对话" : "我的";
             item.setContentDescription(name);
