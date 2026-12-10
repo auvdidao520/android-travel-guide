@@ -465,6 +465,14 @@ public final class ItineraryActivity extends Activity {
 
 
 
+    private Button button(String text, boolean filled) {
+        return TravelUi.button(this, text, filled);
+    }
+
+    private GradientDrawable round(int color, int radius) {
+        return TravelUi.fill(color, dp(radius));
+    }
+
     private int dp(int value) {
         return TravelUi.dp(this, value);
     }
