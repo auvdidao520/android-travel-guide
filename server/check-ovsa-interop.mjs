@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join } from 'node:path';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
+const checkout = process.argv[2];
+if (!checkout) throw new Error('Usage: node check-ovsa-interop.mjs <path-to-openviking-checkout>');
+const source = join(checkout, 'superagent', 'packages', 'daemon', 'src');
+const root = fileURLToPath(new URL('.', import.meta.url));
+const imp=(file)=>import(pathToFileURL(join(source,file)));
+const {ConnectorProcess}=await imp('connectors/process.mjs');
+const {ProcessRegistry}=await imp('process-utils.mjs');
+const logger={debug(){},info(){},warn(){},error(){},child(){return this;}};
+const registry=new ProcessRegistry(logger);
+const probe=createServer().listen(0,'127.0.0.1');
+await once(probe,'listening');
+const {port}=probe.address();
+await new Promise((resolve)=>probe.close(resolve));
+const p=new ConnectorProcess({ id:'travel-planner',type:'travel-planner',command:process.execPath,args:[join(root,'main.mjs'),String(port)] }, {projectDir:root,dataDir:root,maxEventBytes:1_000_000,logLevel:'error'}, registry,logger);
+try {
+  const spec=await p.preflight();
+  assert.equal(spec.manifest.name,'travel-planner');
+  assert.equal(p.owner.id,'coursework-local');
+  let resolveEvent;
+  const next=new Promise((r)=>{ resolveEvent=r; });
+  await p.startSubscription(resolveEvent,()=>{});
+  const response=fetch('http://127.0.0.1:'+port+'/api/itinerary',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({places:[{id:'lake',name:'West Lake'},{id:'temple',name:'Lingyin Temple'},{id:'village',name:'Longjing Village'}]}),signal:AbortSignal.timeout(2_500)});
+  const event=await Promise.race([next,response.then(()=>null)]);
+  assert.equal(event.kind,'message.created');
+  const id=event.message.id;
+  const plan={stops:[{placeId:'lake',arrival:'09:00',departure:'10:00'},{placeId:'temple',arrival:'11:00',departure:'12:00'},{placeId:'village',arrival:'13:00',departure:'14:00'}],legs:[{fromPlaceId:'lake',toPlaceId:'temple',mode:'walk',minutes:30},{fromPlaceId:'temple',toPlaceId:'village',mode:'publicTransit',minutes:30}],tips:['Check venue hours']};
+  await p.request('action',{name:'message.reply',input:{message_id:id,content:{type:'markdown',text:JSON.stringify(plan)}}});
+  const res=await response;
+  assert.equal(res.status,200);
+  assert.deepEqual(await res.json(),plan);
+  console.log('Pinned OVSA ConnectorProcess -> actual connector child -> real loopback HTTP -> known test reply: PASS (no model).');
+} finally {
+  await p.stop();
+  await registry.stopAll(1000);
+}

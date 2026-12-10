@@ -109,6 +109,7 @@ public final class PlacesMapActivity extends Activity {
     }
 
     private void initMap(Bundle state) {
+        if (mapView != null) return;
         try {
             AmapGate.initMapPrivacy(this);
             mapView = new MapView(this);
@@ -116,6 +117,8 @@ public final class PlacesMapActivity extends Activity {
             mapView.onCreate(state);
             if (resumed) mapView.onResume();
             var map = mapView.getMap();
+            android.view.View consent = page.findViewWithTag("amapConsent");
+            if (consent != null) page.removeView(consent);
             status.setText("正在加载应用内高德地图 · " + names.size() + " 个点");
             map.setOnMapLoadedListener(() -> {
                 if (mapView == null || isDestroyed()) return;
@@ -142,6 +145,7 @@ public final class PlacesMapActivity extends Activity {
                 mapView = null;
             }
             status.setText("无法初始化应用内地图。请检查 Android Key 或使用高德地图打开。");
+            addConsentButton();
         }
     }
 
