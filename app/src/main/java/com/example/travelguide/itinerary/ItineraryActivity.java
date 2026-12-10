@@ -33,6 +33,8 @@ import java.util.List;
 public final class ItineraryActivity extends Activity {
     private static final String PLACES = "itinerary_places";
     private static final String IDS = "itinerary_ids";
+    private static final String SELECTED_ROUTE = "itinerary_selected_route";
+    private static final String PLANNED_ROUTE = "itinerary_planned_route";
     private static final String PLAN = "displayed_plan";
     private static final String DEMO = "is_demo_plan";
     private static final String ERROR = "request_error";
@@ -61,8 +63,10 @@ public final class ItineraryActivity extends Activity {
     private List<String> places;
     private boolean samplePlaces;
     private String lastRequest;
+    private ItineraryRoute selectedRoute, plannedRoute;
 
-    public static void chooseFrom(Activity from, List<String> names, List<String> ids) {
+    public static void chooseFrom(Activity from, List<String> names, List<String> ids,
+            List<ItineraryRoute.Stop> coordinateCandidates) {
         ArrayList<String> options = new ArrayList<>(), originals = new ArrayList<>();
         boolean paired = ids != null && names != null && ids.size() == names.size();
         if (names != null) for (int i = 0; i < names.size() && options.size() < 30; i++) {
@@ -95,8 +99,11 @@ public final class ItineraryActivity extends Activity {
                     picked.add(options.get(index));
                     pickedIds.add(originals.get(index));
                 }
-                from.startActivity(new Intent(from, ItineraryActivity.class)
-                    .putStringArrayListExtra(PLACES, picked).putStringArrayListExtra(IDS, pickedIds));
+                Intent itinerary = new Intent(from, ItineraryActivity.class)
+                    .putStringArrayListExtra(PLACES, picked).putStringArrayListExtra(IDS, pickedIds);
+                ItineraryRoute coordinates = ItineraryRoute.ordered(coordinateCandidates, pickedIds);
+                if (coordinates != null) itinerary.putExtra(SELECTED_ROUTE, coordinates.toJson());
+                from.startActivity(itinerary);
             }).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
@@ -108,6 +115,7 @@ public final class ItineraryActivity extends Activity {
         samplePlaces = selected == null || selected.isEmpty() || selected.size() > 3;
         places = samplePlaces ? SAMPLE : selected;
         originalIds = getIntent().getStringArrayListExtra(IDS);
+        selectedRoute = ItineraryRoute.parse(getIntent().getStringExtra(SELECTED_ROUTE));
         LinearLayout page = column();
         page.setBackgroundColor(SURFACE);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -183,6 +191,7 @@ public final class ItineraryActivity extends Activity {
             lastRequest = state.getString(REQUEST);
             rows = state.getStringArrayList(PLAN);
             demoPlan = state.getBoolean(DEMO);
+            if (!demoPlan) plannedRoute = ItineraryRoute.parse(state.getString(PLANNED_ROUTE));
             error = state.getString(ERROR);
             composer.setText(state.getString(DRAFT, ""));
         }
@@ -193,6 +202,7 @@ public final class ItineraryActivity extends Activity {
         state.putString(REQUEST, lastRequest);
         state.putStringArrayList(PLAN, rows);
         state.putBoolean(DEMO, demoPlan);
+        if (plannedRoute != null) state.putString(PLANNED_ROUTE, plannedRoute.toJson());
         state.putString(ERROR, loading ? "请求已中断，请重试。" : error);
         state.putString(DRAFT, composer.getText().toString());
         super.onSaveInstanceState(state);
@@ -221,6 +231,7 @@ public final class ItineraryActivity extends Activity {
     private void begin(String text) {
         lastRequest = text;
         rows = null;
+        plannedRoute = null;
         error = null;
         composer.setText("");
         composer.clearFocus();
@@ -252,11 +263,18 @@ public final class ItineraryActivity extends Activity {
         showBottom();
         planIo.execute(() -> {
             ArrayList<String> formatted = null;
+            ItineraryRoute route = null;
             String failure = null;
             try {
                 OvsaClient client = endpoint.startsWith("http://")
                     ? OvsaClient.forDemo(endpoint, BuildConfig.DEBUG) : OvsaClient.forHttps(endpoint);
-                formatted = planRows(client.plan(pois, text), pois);
+                OvsaClient.Plan plan = client.plan(pois, text);
+                formatted = planRows(plan, pois);
+                if (selectedRoute != null) {
+                    List<String> ordered = new ArrayList<>();
+                    for (OvsaClient.Stop stop : plan.stops) ordered.add(stop.placeId);
+                    route = ItineraryRoute.ordered(selectedRoute.stops(), ordered);
+                }
             } catch (OvsaClient.Failure f) {
                 switch (f.problem) {
                     case BUSY: failure = "行程服务正忙，稍后再试。"; break;
@@ -270,10 +288,12 @@ public final class ItineraryActivity extends Activity {
             }
             ArrayList<String> result = formatted;
             String message = failure;
+            ItineraryRoute routeResult = route;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 loading = false;
                 rows = result;
+                plannedRoute = routeResult;
                 error = message;
                 if (message != null) composer.setText(text);
                 showBottom();
@@ -346,10 +366,11 @@ public final class ItineraryActivity extends Activity {
         String title = String.join(" · ", places);
         String plan = String.join("\n", rows);
         boolean demo = demoPlan;
+        ItineraryRoute route = plannedRoute;
         historyIo.execute(() -> {
             String status = "行程已保存到「我的」。";
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                store.save(title, request, plan, demo);
+                store.save(title, request, plan, demo, route);
             } catch (RuntimeException error) {
                 status = "暂时无法保存行程，请重试。";
             }

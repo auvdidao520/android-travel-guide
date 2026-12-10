@@ -88,11 +88,20 @@ public final class ItineraryHistoryActivity extends Activity {
             card.addView(TravelUi.text(this, time + (item.demo ? "  ·  本地示例" : ""),
                 13, TravelUi.SECONDARY, false));
             card.setFocusable(true);
-            card.setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setTitle(item.title)
-                .setMessage((item.demo ? "本地示例\n\n" : "") + item.snapshot
-                    + (item.preferences.isEmpty() ? "" : "\n\n偏好：" + item.preferences))
-                .setPositiveButton("关闭", null).show());
+            if (item.route != null) {
+                Button edit = new Button(this);
+                edit.setText("地图行程");
+                TravelUi.soften(this, edit, TravelUi.PALE_BLUE, TravelUi.BLUE, 12);
+                edit.setOnClickListener(v -> startActivity(ItineraryRouteActivity.open(this, item.id)));
+                card.addView(edit);
+                card.setOnClickListener(v -> edit.performClick());
+            } else {
+                card.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setTitle(item.title)
+                    .setMessage((item.demo ? "本地示例\n\n" : "") + item.snapshot
+                        + (item.preferences.isEmpty() ? "" : "\n\n偏好：" + item.preferences))
+                    .setPositiveButton("关闭", null).show());
+            }
             add(card, 12);
         }
     }

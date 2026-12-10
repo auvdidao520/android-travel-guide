@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 
 import com.example.travelguide.itinerary.DeviceItineraryStore;
+import com.example.travelguide.itinerary.ItineraryRoute;
 import com.example.travelguide.notes.NotesStore;
 
 import org.json.JSONException;
@@ -26,6 +27,17 @@ public final class SavedPlaceLinks {
             }
         }
         return pins;
+    }
+
+    public static List<ItineraryRoute.Stop> forItinerary(Context app) throws JSONException {
+        List<ItineraryRoute.Stop> stops = new ArrayList<>();
+        try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
+            for (Place place : db.list()) {
+                ItineraryRoute.Stop stop = place.routeStop();
+                if (stop != null) stops.add(stop);
+            }
+        }
+        return stops;
     }
 
     public static Intent openMap(Context app, String id) throws JSONException {

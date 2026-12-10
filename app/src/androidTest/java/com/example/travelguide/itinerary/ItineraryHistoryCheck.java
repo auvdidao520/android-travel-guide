@@ -2,6 +2,8 @@ package com.example.travelguide.itinerary;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.content.Context;
+import android.database.sqlite.SQLiteDatabase;
 import android.os.Bundle;
 
 import com.example.travelguide.accounts.AccountStore;
@@ -58,7 +60,8 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     "guest history must survive reload without signing in");
             }
             LocalTravelChecks.run(getTargetContext());
-            report.putString("result", "PASS_GUEST_AND_LEGACY_HISTORY PASS_PIN_IMPORT_AND_PHOTO_NOTE");
+            checkRouteMigration(getTargetContext());
+            report.putString("result", "PASS_GUEST_AND_LEGACY_HISTORY PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_ROUTE_MIGRATION");
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
             report.putString("error", error.toString());
@@ -66,6 +69,49 @@ public final class ItineraryHistoryCheck extends Instrumentation {
         } finally {
             Arrays.fill(password, '\0');
         }
+    }
+
+    private static void checkRouteMigration(Context target) {
+        String database = "route-migration-" + System.nanoTime() + ".db";
+        try {
+            try (SQLiteDatabase v1 = target.openOrCreateDatabase(database, Context.MODE_PRIVATE, null)) {
+                v1.execSQL("CREATE TABLE trips (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                    + " title TEXT NOT NULL, preferences TEXT NOT NULL, snapshot TEXT NOT NULL,"
+                    + " is_demo INTEGER NOT NULL CHECK(is_demo IN (0,1)), created_at INTEGER NOT NULL)");
+                v1.execSQL("INSERT INTO trips (title, preferences, snapshot, is_demo, created_at) "
+                    + "VALUES ('v1 title', 'v1 preferences', 'v1 plan', 0, 60)");
+                v1.setVersion(1);
+            }
+            var a = new ItineraryRoute.Stop("A", "地点甲", 120.12, 30.25);
+            var b = new ItineraryRoute.Stop("B", "地点乙", 120.17, 30.26);
+            var x = new ItineraryRoute.Stop("X", "收藏丙", 120.2, 30.27);
+            ItineraryRoute original = ItineraryRoute.ordered(List.of(a, b), List.of("B", "A"));
+            ItineraryRoute edited = original.move(1, 0).replace(1, x);
+            long id;
+            try (DeviceItineraryStore store = new DeviceItineraryStore(target, database)) {
+                var old = store.get(1);
+                require(old.route == null && !old.routeEdited && old.snapshot.equals("v1 plan")
+                    && old.title.equals("v1 title") && old.preferences.equals("v1 preferences") && old.createdAt == 60,
+                    "v1 migration preserves text history without fabricated coordinates");
+                store.save("ignored", "", "A then B, original ETA 09:00", false, original);
+                var saved = store.list().get(0);
+                id = saved.id;
+                require(saved.route.stops().get(0).id.equals("B") && saved.title.startsWith("地点乙"),
+                    "save must persist planner order and coordinates");
+                require(store.updateRoute(id, saved.routeJson, edited), "route edited");
+                require(!store.updateRoute(id, saved.routeJson, original), "old route cannot overwrite latest edit");
+                require(!store.updateRoute(1, original.toJson(), original), "old history is not treated as editable");
+                store.save("demo", "", "sample", true, original);
+                require(store.list().get(0).route == null, "demo cannot persist coordinate markers");
+            }
+            try (DeviceItineraryStore store = new DeviceItineraryStore(target, database)) {
+                var updated = store.get(id);
+                require(updated.routeEdited && updated.title.equals("地点甲 · 收藏丙")
+                    && updated.route.stops().get(0).id.equals("A") && updated.route.stops().get(1).latitude == 30.27
+                    && updated.snapshot.equals("A then B, original ETA 09:00"),
+                    "reopen reads edits without overwriting original times");
+            }
+        } finally { target.deleteDatabase(database); }
     }
 
     private static void require(boolean condition, String context) {
