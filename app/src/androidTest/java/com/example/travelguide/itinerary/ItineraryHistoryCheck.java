@@ -61,7 +61,9 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             }
             LocalTravelChecks.run(getTargetContext());
             checkRouteMigration(getTargetContext());
-            report.putString("result", "PASS_GUEST_AND_LEGACY_HISTORY PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_ROUTE_MIGRATION");
+            checkFileCopy(getTargetContext());
+            report.putString("result", "PASS_GUEST_AND_LEGACY_HISTORY PASS_PIN_IMPORT_AND_PHOTO_NOTE "
+                + "PASS_ROUTE_MIGRATION PASS_ITINERARY_FILE_COPY");
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
             report.putString("error", error.toString());
@@ -110,6 +112,39 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     && updated.route.stops().get(0).id.equals("A") && updated.route.stops().get(1).latitude == 30.27
                     && updated.snapshot.equals("A then B, original ETA 09:00"),
                     "reopen reads edits without overwriting original times");
+            }
+        } finally { target.deleteDatabase(database); }
+    }
+
+    private static void checkFileCopy(Context target) throws Exception {
+        String database = "route-file-copy-" + System.nanoTime() + ".db";
+        long copy;
+        try {
+            try (DeviceItineraryStore store = new DeviceItineraryStore(target, database)) {
+                var a = new ItineraryRoute.Stop("A", "地点甲", 120.1, 30.1);
+                var b = new ItineraryRoute.Stop("B", "地点乙", 120.2, 30.2);
+                var route = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+                store.save("existing", "慢慢走", "09:00 地点甲\n11:00 地点乙", false, route);
+                var first = store.list().get(0);
+                require(store.updateRoute(first.id, first.routeJson, route.move(1, 0)), "prepare edited entry");
+                var trip = ItineraryExchange.decode(ItineraryExchange.encode(store.get(first.id).forExchange()));
+                copy = store.importCopy(trip);
+                require(copy > first.id && store.list().size() == 2, "import creates a new local row");
+                require(store.get(first.id).route.stops().get(0).id.equals("B"), "source row unchanged");
+                byte[] corrupted = {1, 2, 3};
+                try {
+                    store.importCopy(ItineraryExchange.decode(corrupted));
+                    throw new AssertionError("corrupted import should fail");
+                } catch (ItineraryExchange.BadFile expected) {
+                    require(store.list().size() == 2, "validation failure makes no DB write");
+                }
+            }
+            try (DeviceItineraryStore store = new DeviceItineraryStore(target, database)) {
+                var imported = store.get(copy);
+                require(imported.routeEdited && imported.route.stops().get(0).latitude == 30.2
+                    && imported.preferences.equals("慢慢走")
+                    && imported.snapshot.equals("09:00 地点甲\n11:00 地点乙"),
+                    "rebuilt database keeps the exact structured and text content");
             }
         } finally { target.deleteDatabase(database); }
     }
