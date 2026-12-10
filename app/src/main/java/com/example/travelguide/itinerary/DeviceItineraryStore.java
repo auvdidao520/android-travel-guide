@@ -15,7 +15,11 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
     private static final String[] FIELDS = {"title", "preferences", "snapshot", "is_demo", "created_at"};
 
     public DeviceItineraryStore(Context context) {
-        super(context.getApplicationContext(), "device_itineraries.db", null, 1);
+        this(context, "device_itineraries.db");
+    }
+
+    public DeviceItineraryStore(Context context, String databaseName) {
+        super(context.getApplicationContext(), databaseName, null, 1);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {

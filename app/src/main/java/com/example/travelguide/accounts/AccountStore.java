@@ -38,7 +38,12 @@ public final class AccountStore extends SQLiteOpenHelper {
     private final SecureRandom random = new SecureRandom();
 
     public AccountStore(Context context) {
-        super(context.getApplicationContext(), DATABASE, null, 2);
+        this(context, DATABASE);
+    }
+
+    /** Separate database file, for instrumentation checks that must not touch real accounts. */
+    public AccountStore(Context context, String databaseName) {
+        super(context.getApplicationContext(), databaseName, null, 2);
         this.context = context.getApplicationContext();
     }
 
@@ -78,8 +83,20 @@ public final class AccountStore extends SQLiteOpenHelper {
         db.beginTransaction();
         try (Cursor c = db.rawQuery("SELECT account_id FROM active_session WHERE slot=1", null)) {
             if (!c.moveToFirst()) throw new AccountException("请先在「我的」登录，再保存行程。");
+            long accountId = c.getLong(0);
+            // Idempotent save: the same itinerary under the same account is
+            // stored once, so repeated taps cannot pile up duplicate history.
+            try (Cursor existing = db.query("itinerary_history", new String[]{"id"},
+                    "account_id=? AND title=? AND preferences=? AND snapshot=? AND is_demo=?",
+                    new String[]{Long.toString(accountId), title, preferences, snapshot,
+                            demo ? "1" : "0"}, null, null, null)) {
+                if (existing.moveToFirst()) {
+                    db.setTransactionSuccessful();
+                    return existing.getLong(0);
+                }
+            }
             ContentValues values = new ContentValues();
-            values.put("account_id", c.getLong(0));
+            values.put("account_id", accountId);
             values.put("title", title);
             values.put("preferences", preferences);
             values.put("snapshot", snapshot);
