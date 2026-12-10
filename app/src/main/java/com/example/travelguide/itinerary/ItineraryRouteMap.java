@@ -56,13 +56,13 @@ final class ItineraryRouteMap extends FrameLayout {
     }
 
     private void startMap() {
-        if (!hasKey()) { stateText("高德底图未配置，仍可编辑下方站点。"); return; }
+        if (!hasKey(host)) { stateText("高德底图未配置，仍可编辑下方站点。"); return; }
         String arch = System.getProperty("os.arch", "");
         if (!arch.startsWith("arm") && !"aarch64".equals(arch)) {
             stateText("此设备不支持当前地图 SDK，仍可编辑站点。");
             return;
         }
-        if (!host.getSharedPreferences("travel_amap", Context.MODE_PRIVATE).getBoolean("sdk_consent", false)) {
+        if (!hasConsent(host)) {
             stateText("请先在「出行」启用高德地图。你仍可编辑下方站点。");
             return;
         }
@@ -92,7 +92,11 @@ final class ItineraryRouteMap extends FrameLayout {
         }
     }
 
-    private boolean hasKey() {
+    static boolean hasConsent(Context context) {
+        return context.getSharedPreferences("travel_amap", Context.MODE_PRIVATE).getBoolean("sdk_consent", false);
+    }
+
+    static boolean hasKey(Context host) {
         try {
             var data = host.getPackageManager().getApplicationInfo(host.getPackageName(),
                 PackageManager.GET_META_DATA).metaData;
