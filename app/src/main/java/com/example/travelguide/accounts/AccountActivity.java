@@ -24,6 +24,7 @@ import android.widget.Toast;
 import java.io.IOException;
 import com.example.travelguide.ui.TravelUi;
 import com.example.travelguide.itinerary.ItineraryHistoryActivity;
+import com.example.travelguide.places.PlacesActivity;
 
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
@@ -121,6 +122,8 @@ public final class AccountActivity extends Activity {
         addText("我的", 31);
         addButton("旧版账号行程", v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)
             .putExtra(ItineraryHistoryActivity.LEGACY_ACCOUNT, true)));
+        addButton("旧版地图标记", v -> startActivity(new Intent(this, PlacesActivity.class)
+            .putExtra(PlacesActivity.EXTRA_ACCOUNT_ID, Long.toString(account.id))));
         addText("个人资料", 20);
         if (avatar != null) {
             ImageView image = new ImageView(this);

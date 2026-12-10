@@ -2,25 +2,26 @@ package com.example.travelguide.itinerary;
 
 import android.app.Activity;
 import android.content.Context;
-import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import com.amap.api.maps.CameraUpdateFactory;
-import com.amap.api.maps.MapView;
+import com.amap.api.maps.TextureMapView;
 import com.amap.api.maps.MapsInitializer;
 import com.amap.api.maps.model.BitmapDescriptorFactory;
 import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.LatLngBounds;
 import com.amap.api.maps.model.MarkerOptions;
 import com.amap.api.maps.model.PolylineOptions;
+import com.example.travelguide.places.AmapGate;
 import com.example.travelguide.ui.TravelUi;
 
 import java.util.ArrayList;
@@ -30,7 +31,7 @@ import java.util.List;
 final class ItineraryRouteMap extends FrameLayout {
     private final Activity host;
     private final TextView state;
-    private MapView mapView;
+    private TextureMapView mapView;
     private ItineraryRoute route;
     private boolean resumed, ready, closed;
     private final Runnable timeout = () -> {
@@ -56,13 +57,12 @@ final class ItineraryRouteMap extends FrameLayout {
     }
 
     private void startMap() {
-        if (!hasKey(host)) { stateText("高德底图未配置，仍可编辑下方站点。"); return; }
-        String arch = System.getProperty("os.arch", "");
-        if (!arch.startsWith("arm") && !"aarch64".equals(arch)) {
+        if (!AmapGate.hasConfiguredKey(host)) { stateText("高德底图未配置，仍可编辑下方站点。"); return; }
+        if (!AmapGate.supportsMapAbi()) {
             stateText("此设备不支持当前地图 SDK，仍可编辑站点。");
             return;
         }
-        if (!hasConsent(host)) {
+        if (!AmapGate.hasConsent(host)) {
             stateText("请先在「出行」启用高德地图。你仍可编辑下方站点。");
             return;
         }
@@ -70,9 +70,21 @@ final class ItineraryRouteMap extends FrameLayout {
             Context app = host.getApplicationContext();
             MapsInitializer.updatePrivacyShow(app, true, true);
             MapsInitializer.updatePrivacyAgree(app, true);
-            MapView view = new MapView(host);
+            // TextureMapView (not the GLSurfaceView-backed MapView): this map sits inside a
+            // ScrollView, where AMap recommends TextureMapView to avoid scroll black-screen
+            // and surface punch-through.
+            TextureMapView view = new TextureMapView(host);
             mapView = view;
             view.onCreate(null);
+            // Keep vertical map drags from being stolen by the surrounding ScrollView.
+            view.setOnTouchListener((v, event) -> {
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(
+                        event.getActionMasked() != MotionEvent.ACTION_UP
+                            && event.getActionMasked() != MotionEvent.ACTION_CANCEL);
+                }
+                return false;
+            });
             addView(view, 0, new LayoutParams(-1, -1));
             view.getMap().getUiSettings().setZoomControlsEnabled(false);
             view.getMap().setOnMapLoadedListener(() -> host.runOnUiThread(() -> {
@@ -90,19 +102,6 @@ final class ItineraryRouteMap extends FrameLayout {
             releaseMap();
             stateText("无法加载高德底图，可先编辑下方站点。");
         }
-    }
-
-    static boolean hasConsent(Context context) {
-        return context.getSharedPreferences("travel_amap", Context.MODE_PRIVATE).getBoolean("sdk_consent", false);
-    }
-
-    static boolean hasKey(Context host) {
-        try {
-            var data = host.getPackageManager().getApplicationInfo(host.getPackageName(),
-                PackageManager.GET_META_DATA).metaData;
-            String key = data == null ? null : data.getString("com.amap.api.v2.apikey");
-            return key != null && !key.trim().isEmpty();
-        } catch (PackageManager.NameNotFoundException ignored) { return false; }
     }
 
     private void draw() {
@@ -163,7 +162,7 @@ final class ItineraryRouteMap extends FrameLayout {
     void destroy() { closed = true; releaseMap(); }
     private void releaseMap() {
         removeCallbacks(timeout);
-        MapView old = mapView;
+        TextureMapView old = mapView;
         mapView = null;
         ready = false;
         if (old == null) return;

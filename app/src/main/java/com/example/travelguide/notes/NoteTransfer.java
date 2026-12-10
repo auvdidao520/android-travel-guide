@@ -1,0 +1,166 @@
+package com.example.travelguide.notes;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/** Coordinates the portable note format and private storage, off the UI thread. */
+final class NoteTransfer {
+    private static final long STAGE_MAX_AGE = 24L * 60 * 60 * 1000;
+    private final Context app;
+
+    NoteTransfer(Context context) {
+        app = context.getApplicationContext();
+    }
+
+    void importFrom(Uri source) throws IOException {
+        try (InputStream input = app.getContentResolver().openInputStream(source)) {
+            if (input == null) throw new IOException("无法打开游记。");
+            importFrom(input);
+        }
+    }
+
+    void importFrom(InputStream input) throws IOException {
+        NoteExchange.Payload data = NoteExchange.read(input);
+        try (NotesStore store = new NotesStore(app)) {
+            store.saveReceived(data.content, data.place,
+                    index -> decode(data.photo(index)));
+        }
+    }
+
+    private static Bitmap decode(byte[] photo) throws IOException {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(photo, 0, photo.length, bounds);
+        if (!"image/jpeg".equals(bounds.outMimeType) || bounds.outWidth <= 0 || bounds.outHeight <= 0
+                || Math.max(bounds.outWidth, bounds.outHeight) > NoteExchange.MAX_PHOTO_EDGE) {
+            throw new IOException("游记照片应为不大于 960 像素的 JPEG。");
+        }
+        Bitmap decoded = BitmapFactory.decodeByteArray(photo, 0, photo.length);
+        if (decoded == null) throw new IOException("无法读取游记照片。");
+        return decoded;
+    }
+
+    /** Fully prepares a private snapshot before the picker is allowed to create a destination. */
+    String prepareExport(String noteId) throws IOException {
+        byte[] data;
+        try (NotesStore store = new NotesStore(app)) {
+            data = encode(store, noteId);
+        }
+        File directory = stagingDirectory();
+        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
+            throw new IOException("无法准备导出。");
+        }
+        String token = UUID.randomUUID().toString();
+        File file = stage(token);
+        boolean complete = false;
+        try {
+            try (FileOutputStream output = new FileOutputStream(file)) {
+                output.write(data);
+            }
+            complete = true;
+            return token;
+        } finally {
+            if (!complete) discard(token);
+        }
+    }
+
+    void writePrepared(String token, Uri destination) throws IOException {
+        transferPrepared(token, () -> app.getContentResolver().openOutputStream(destination, "wt"));
+    }
+
+    interface Destination {
+        OutputStream open() throws IOException;
+    }
+
+    void transferPrepared(String token, Destination destination) throws IOException {
+        try (InputStream input = new FileInputStream(stage(token))) {
+            // Keep the private snapshot separate from the external destination.
+            // A picker may return an existing document; never delete that URI on write failure.
+            try (OutputStream output = destination.open()) {
+                if (output == null) throw new IOException("无法打开导出文件。");
+                byte[] buffer = new byte[8192];
+                int size;
+                while ((size = input.read(buffer)) != -1) output.write(buffer, 0, size);
+            }
+        } finally {
+            discard(token);
+        }
+    }
+
+    void discard(String token) {
+        if (validToken(token)) stage(token).delete();
+    }
+
+    void prune(String retainedToken) {
+        File[] files = stagingDirectory().listFiles();
+        if (files == null) return;
+        long cutoff = System.currentTimeMillis() - STAGE_MAX_AGE;
+        for (File file : files) {
+            String name = file.getName();
+            if (!name.equals(retainedToken) && validToken(name) && file.lastModified() < cutoff) {
+                discard(name);
+            }
+        }
+    }
+
+    private File stagingDirectory() { return new File(app.getCacheDir(), "note-exports"); }
+
+    private File stage(String token) {
+        if (!validToken(token)) throw new IllegalArgumentException("Invalid note export token");
+        return new File(stagingDirectory(), token);
+    }
+
+    private static boolean validToken(String token) {
+        return token != null && token.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+    }
+
+    private static byte[] encode(NotesStore store, String id) throws IOException {
+        NotesStore.Note note = store.find(id);
+        if (note == null) throw new IOException("这条笔记已不存在。");
+        List<byte[]> photos = new ArrayList<>();
+        for (String photoId : note.photoIds) {
+            // The decoder's power-of-two sampling stays at or below twice this requested value.
+            Bitmap photo = store.loadPreview(photoId, NoteExchange.MAX_PHOTO_EDGE / 2);
+            if (photo == null) throw new IOException("未找到游记中的一张照片。");
+            try {
+                int edge = Math.max(photo.getWidth(), photo.getHeight());
+                if (edge > NoteExchange.MAX_PHOTO_EDGE) {
+                    Bitmap fitted = Bitmap.createScaledBitmap(photo,
+                            Math.max(1, (int) ((long) photo.getWidth() * NoteExchange.MAX_PHOTO_EDGE / edge)),
+                            Math.max(1, (int) ((long) photo.getHeight() * NoteExchange.MAX_PHOTO_EDGE / edge)),
+                            true);
+                    if (fitted != photo) photo.recycle();
+                    photo = fitted;
+                }
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                for (int quality : new int[]{86, 65, 45, 30}) {
+                    bytes.reset();
+                    if (!photo.compress(Bitmap.CompressFormat.JPEG, quality, bytes)) {
+                        throw new IOException("无法导出游记照片。");
+                    }
+                    if (bytes.size() <= NoteExchange.MAX_PHOTO_BYTES) break;
+                }
+                byte[] encoded = bytes.toByteArray();
+                photos.add(encoded);
+            } finally {
+                photo.recycle();
+            }
+        }
+        return NoteExchange.write(new NoteExchange.Payload(note.title, note.body,
+                note.pin == null ? note.receivedPlace : note.pin.label, photos));
+    }
+
+}

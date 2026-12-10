@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /** Install-local guest history, physically separate from legacy account data. */
 public final class DeviceItineraryStore extends SQLiteOpenHelper {
@@ -19,7 +20,7 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         this(context, "device_itineraries.db");
     }
 
-    DeviceItineraryStore(Context context, String databaseName) {
+    public DeviceItineraryStore(Context context, String databaseName) {
         super(context.getApplicationContext(), databaseName, null, 2);
     }
 
@@ -44,9 +45,7 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
     }
 
     void save(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
-        if (title == null || title.trim().isEmpty() || title.length() > 500
-                || preferences == null || preferences.length() > 500 || snapshot == null
-                || snapshot.trim().isEmpty() || snapshot.length() > 10_000) {
+        if (!ItineraryEntry.isValid(title, preferences, snapshot)) {
             throw new IllegalArgumentException("Invalid itinerary");
         }
         ContentValues row = new ContentValues();
@@ -72,14 +71,58 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         }
     }
 
+    long importCopy(ItineraryExchange.Trip trip) {
+        ContentValues row = new ContentValues();
+        row.put("title", trip.title);
+        row.put("preferences", trip.preferences);
+        row.put("snapshot", trip.snapshot);
+        row.put("is_demo", trip.demo ? 1 : 0);
+        row.put("created_at", trip.createdAt);
+        row.put("route_edited", trip.routeEdited ? 1 : 0);
+        if (trip.route != null) row.put("route_json", trip.route.toJson());
+        return getWritableDatabase().insertOrThrow("trips", null, row);
+    }
+
     boolean updateRoute(long id, String expectedJson, ItineraryRoute edited) {
         if (id <= 0 || expectedJson == null || edited == null) return false;
         ContentValues row = new ContentValues();
         row.put("title", edited.title());
         row.put("route_json", edited.toJson());
         row.put("route_edited", 1);
-        return getWritableDatabase().update("trips", row, "id = ? AND route_json = ? AND is_demo = 0",
-            new String[]{Long.toString(id), expectedJson}) == 1;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            if (db.update("trips", row, "id = ? AND route_json = ? AND is_demo = 0",
+                    new String[]{Long.toString(id), expectedJson}) != 1) return false;
+            // A replaced stop must not regain an old check-in if it is later added back.
+            ItineraryVisitRows.retain(db, id, edited);
+            db.setTransactionSuccessful();
+            return true;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    Set<String> visits(long id) {
+        return ItineraryVisitRows.read(getReadableDatabase(), id);
+    }
+
+    Set<String> setVisited(long id, String expectedRoute, String stopId, boolean visited) {
+        if (id <= 0 || expectedRoute == null || stopId == null) return null;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            Entry saved = get(id);
+            if (saved == null || saved.route == null || !expectedRoute.equals(saved.routeJson)
+                    || saved.route.stops().stream().noneMatch(stop -> stopId.equals(stop.id))) return null;
+            ItineraryVisitRows.set(db, id, stopId, visited);
+            Set<String> result = ItineraryVisitRows.read(db, id);
+            if (result.contains(stopId) != visited) throw new IllegalStateException("Visit not persisted");
+            db.setTransactionSuccessful();
+            return result;
+        } finally {
+            db.endTransaction();
+        }
     }
 
     private Entry read(Cursor c) {
@@ -96,6 +139,11 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         final ItineraryRoute route;
         final boolean routeEdited;
 
+        ItineraryExchange.Trip forExchange() throws ItineraryExchange.BadFile {
+            if (routeJson != null && route == null) throw new ItineraryExchange.BadFile(ItineraryExchange.Problem.INVALID);
+            return new ItineraryExchange.Trip(title, preferences, snapshot, demo, createdAt, routeEdited, route);
+        }
+
         public Entry(String title, String preferences, String snapshot, boolean demo, long createdAt) {
             this(0, title, preferences, snapshot, demo, createdAt, null, false);
         }
@@ -108,6 +156,12 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
             this.routeJson = routeJson;
             this.route = ItineraryRoute.parse(routeJson);
             this.routeEdited = routeEdited;
+        }
+
+        /** Local view of a route updateRoute() already committed, for when reading it back fails. */
+        Entry withSavedRoute(ItineraryRoute saved) {
+            return new Entry(id, saved.title(), preferences, snapshot, demo, createdAt,
+                saved.toJson(), true);
         }
     }
 }

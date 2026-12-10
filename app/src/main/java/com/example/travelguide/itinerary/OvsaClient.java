@@ -205,7 +205,7 @@ public final class OvsaClient {
             throw failure;
         } catch (SocketTimeoutException timeout) {
             throw new Failure(Problem.TIMED_OUT, status);
-        } catch (CharacterCodingException | JSONException badReply) {
+        } catch (CharacterCodingException | JSONException | StackOverflowError badReply) {
             throw new Failure(Problem.INVALID_REPLY, status);
         } catch (IOException unreachable) {
             throw new Failure(Problem.UNAVAILABLE, status);
