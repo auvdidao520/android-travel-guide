@@ -3,15 +3,12 @@ package com.example.travelguide.itinerary;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.graphics.Typeface;
 import android.widget.Toast;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
@@ -39,15 +36,17 @@ public final class ItineraryActivity extends Activity {
     private static final String DEMO = "is_demo_plan";
     private static final String ERROR = "request_error";
     private static final String REQUEST = "requested_preferences";
+    private static final String SAMPLE_PLACES = "sample_places";
+    private static final String SAVED = "saved_fingerprint";
     private static final String DRAFT = "draft_preferences";
     private static final List<String> SAMPLE = Arrays.asList("西湖", "灵隐寺", "龙井村");
     private static final String SAMPLE_REQUEST = "我有半天，想少走路，顺路吃点东西。";
-    private static final int SURFACE = 0xfff6f7fb;
-    private static final int INK = 0xff191f30;
-    private static final int MUTED = 0xff505a70;
+    private static final int SURFACE = TravelUi.BACKGROUND;
+    private static final int INK = TravelUi.INK;
+    private static final int MUTED = TravelUi.SECONDARY;
     private static final int ACCENT = TravelUi.BLUE;
     private static final int TINT = TravelUi.PALE_BLUE;
-    private static final int WHITE = 0xffffffff;
+    private static final int WHITE = TravelUi.WHITE;
 
     private static final String[] SLOTS = {"09:00", "10:30", "12:00"};
     private final ExecutorService historyIo = Executors.newSingleThreadExecutor();
@@ -60,10 +59,12 @@ public final class ItineraryActivity extends Activity {
     private LinearLayout replies;
     private ScrollView conversation;
     private EditText composer;
+    private Button send;
     private List<String> places;
     private boolean samplePlaces;
     private String lastRequest;
     private ItineraryRoute selectedRoute, plannedRoute;
+    private String savedFingerprint;
 
     public static void chooseFrom(Activity from, List<String> names, List<String> ids,
             List<ItineraryRoute.Stop> coordinateCandidates) {
@@ -78,7 +79,7 @@ public final class ItineraryActivity extends Activity {
             new AlertDialog.Builder(from).setTitle("还没有可选地点")
                 .setMessage("先搜索或收藏地点，或者看看本地示例。")
                 .setNegativeButton("返回", null)
-                .setPositiveButton("看示例", (d, w) -> from.startActivity(new Intent(from, ItineraryActivity.class)))
+                .setPositiveButton("看示例", (d, w) -> from.startActivity(chatIntent(from, new ArrayList<>(), null)))
                 .show();
             return;
         }
@@ -99,8 +100,7 @@ public final class ItineraryActivity extends Activity {
                     picked.add(options.get(index));
                     pickedIds.add(originals.get(index));
                 }
-                Intent itinerary = new Intent(from, ItineraryActivity.class)
-                    .putStringArrayListExtra(PLACES, picked).putStringArrayListExtra(IDS, pickedIds);
+                Intent itinerary = chatIntent(from, picked, pickedIds);
                 ItineraryRoute coordinates = ItineraryRoute.ordered(coordinateCandidates, pickedIds);
                 if (coordinates != null) itinerary.putExtra(SELECTED_ROUTE, coordinates.toJson());
                 from.startActivity(itinerary);
@@ -109,75 +109,83 @@ public final class ItineraryActivity extends Activity {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
     }
 
+    // Reuse the existing chat page when there is one; the explicit PLACES
+    // extra (possibly empty for the sample) marks a deliberate new selection,
+    // unlike a tab switch, which carries no extra and must keep the state.
+    private static Intent chatIntent(Activity from, ArrayList<String> picked, ArrayList<String> pickedIds) {
+        Intent intent = new Intent(from, ItineraryActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putStringArrayListExtra(PLACES, picked);
+        if (pickedIds != null) intent.putStringArrayListExtra(IDS, pickedIds);
+        return intent;
+    }
+
+    private static ArrayList<String> normalize(List<String> input, int maxPlaces) {
+        LinkedHashSet<String> names = new LinkedHashSet<>();
+        if (input != null) for (String item : input) {
+            if (item == null || item.trim().isEmpty()) continue;
+            String name = item.trim();
+            names.add(name.substring(0, name.offsetByCodePoints(0, Math.min(80, name.codePointCount(0, name.length())))));
+            if (names.size() >= maxPlaces) break;
+        }
+        return new ArrayList<>(names);
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        ArrayList<String> selected = getIntent().getStringArrayListExtra(PLACES);
-        samplePlaces = selected == null || selected.isEmpty() || selected.size() > 3;
+        ArrayList<String> restored = state == null ? null
+            : normalize(state.getStringArrayList(PLACES), 3);
+        ArrayList<String> selected = restored != null && !restored.isEmpty() ? restored
+            : normalize(getIntent().getStringArrayListExtra(PLACES), 3);
+        samplePlaces = state != null && state.containsKey(SAMPLE_PLACES)
+            ? state.getBoolean(SAMPLE_PLACES) : selected.isEmpty();
         places = samplePlaces ? SAMPLE : selected;
         originalIds = getIntent().getStringArrayListExtra(IDS);
         selectedRoute = ItineraryRoute.parse(getIntent().getStringExtra(SELECTED_ROUTE));
         LinearLayout page = column();
-        page.setBackgroundColor(SURFACE);
-        if (Build.VERSION.SDK_INT >= 30) {
-            page.setOnApplyWindowInsetsListener((view, insets) -> {
-                android.graphics.Insets bars = insets.getInsets(
-                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
-                view.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
-                return insets;
-            });
-        } else {
-            page.setFitsSystemWindows(true);
-        }
-        getWindow().getDecorView().setSystemUiVisibility(
-            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-
-        LinearLayout bar = new LinearLayout(this);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(12), dp(6), dp(16), dp(6));
-        Button back = button("‹", false);
-        back.setContentDescription("返回");
-        back.setMinWidth(dp(48));
-        back.setOnClickListener(v -> finish());
-        bar.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        TextView title = label("AI 行程", 21, INK, true);
-        title.setPadding(dp(12), 0, 0, 0);
-        bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView mode = label(endpoint.isEmpty() ? "本地示例" : "OVSA", 12, ACCENT, true);
-        mode.setBackground(round(TINT, 15));
-        mode.setPadding(dp(12), dp(7), dp(12), dp(7));
-        bar.addView(mode);
+        LinearLayout bar = column();
+        bar.setBackgroundColor(WHITE);
+        bar.setPadding(dp(18), dp(9), dp(18), dp(9));
+        bar.addView(TravelUi.heading(this, "AI 行程", 27));
+        bar.addView(label(endpoint.isEmpty() ? "本地示例 · 未连行程服务" : "使用行程服务", 13, MUTED, false));
         page.addView(bar);
+        TravelUi.separator(this, page);
 
         conversation = new ScrollView(this);
         conversation.setFillViewport(true);
         conversation.setClipToPadding(false);
-        replies = column();
-        replies.setPadding(dp(18), dp(12), dp(18), dp(16));
+        replies = TravelUi.column(this);
+        replies.setPadding(TravelUi.dp(this, 18), TravelUi.dp(this, 12), TravelUi.dp(this, 18), TravelUi.dp(this, 16));
         conversation.addView(replies);
         page.addView(conversation, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        LinearLayout bottom = column();
-        bottom.setBackgroundColor(WHITE);
-        bottom.setPadding(dp(16), dp(8), dp(16), dp(12));
+        LinearLayout bottom = TravelUi.column(this);
+        bottom.setBackgroundColor(TravelUi.WHITE);
+        bottom.setPadding(TravelUi.dp(this, 16), TravelUi.dp(this, 8), TravelUi.dp(this, 16), TravelUi.dp(this, 12));
         LinearLayout controls = new LinearLayout(this);
         controls.setGravity(Gravity.CENTER_VERTICAL);
         composer = new EditText(this);
         composer.setHint("说说你的偏好");
         composer.setTextSize(16);
+        composer.setTextColor(INK);
+        composer.setHintTextColor(MUTED);
         composer.setSingleLine(true);
         composer.setImeOptions(EditorInfo.IME_ACTION_SEND);
         composer.setFilters(new InputFilter[]{new InputFilter.LengthFilter(120)});
         composer.setPadding(dp(14), dp(10), dp(14), dp(10));
-        composer.setBackground(round(SURFACE, 16));
-        controls.addView(composer, new LinearLayout.LayoutParams(0, dp(50), 1));
-        Button send = button("发送", true);
-        LinearLayout.LayoutParams sendSpace = new LinearLayout.LayoutParams(dp(70), dp(50));
+        composer.setBackground(TravelUi.outline(this, SURFACE, 15));
+        composer.setMinimumHeight(dp(48));
+        controls.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
+        send = button("发送", true);
+        LinearLayout.LayoutParams sendSpace = new LinearLayout.LayoutParams(-2, -2);
         sendSpace.leftMargin = dp(8);
         controls.addView(send, sendSpace);
         bottom.addView(controls);
+        TravelUi.separator(this, page);
         page.addView(bottom);
-        page.addView(TravelUi.tabs(this, TravelUi.Tab.CHAT));
+        View tabs = TravelUi.tabs(this, TravelUi.Tab.CHAT);
+        TravelUi.dock(this, page, tabs);
+        TravelUi.inset(this, page, tabs);
         send.setOnClickListener(v -> submit());
         composer.setOnEditorActionListener((v, action, event) -> {
             if (action != EditorInfo.IME_ACTION_SEND) return false;
@@ -193,18 +201,41 @@ public final class ItineraryActivity extends Activity {
             demoPlan = state.getBoolean(DEMO);
             if (!demoPlan) plannedRoute = ItineraryRoute.parse(state.getString(PLANNED_ROUTE));
             error = state.getString(ERROR);
+            savedFingerprint = state.getString(SAVED);
             composer.setText(state.getString(DRAFT, ""));
         }
         render();
     }
 
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        // A tab switch reuses this page with no PLACES extra: keep the
+        // conversation exactly as it was. Only an explicit new selection
+        // from the map/list (or the sample) replaces the places.
+        if (!intent.hasExtra(PLACES)) return;
+        setIntent(intent);
+        ArrayList<String> selected = normalize(intent.getStringArrayListExtra(PLACES), 3);
+        samplePlaces = selected.isEmpty();
+        places = samplePlaces ? SAMPLE : selected;
+        originalIds = intent.getStringArrayListExtra(IDS);
+        lastRequest = null;
+        rows = null;
+        error = null;
+        savedFingerprint = null;
+        composer.setText("");
+        render();
+    }
+
     @Override protected void onSaveInstanceState(Bundle state) {
+        state.putStringArrayList(PLACES, new ArrayList<>(places));
+        state.putBoolean(SAMPLE_PLACES, samplePlaces);
         state.putString(REQUEST, lastRequest);
+        state.putString(SAVED, savedFingerprint);
         state.putStringArrayList(PLAN, rows);
         state.putBoolean(DEMO, demoPlan);
         if (plannedRoute != null) state.putString(PLANNED_ROUTE, plannedRoute.toJson());
         state.putString(ERROR, loading ? "请求已中断，请重试。" : error);
-        state.putString(DRAFT, composer.getText().toString());
+        state.putString(DRAFT, loading ? lastRequest : composer.getText().toString());
         super.onSaveInstanceState(state);
     }
 
@@ -230,6 +261,7 @@ public final class ItineraryActivity extends Activity {
 
     private void begin(String text) {
         lastRequest = text;
+        savedFingerprint = null;
         rows = null;
         plannedRoute = null;
         error = null;
@@ -320,44 +352,82 @@ public final class ItineraryActivity extends Activity {
     }
 
     private void render() {
+        send.setEnabled(!loading);
         replies.removeAllViews();
         LinearLayout context = panel(TINT);
         context.addView(label(samplePlaces ? "示例地点" : "从地图带入", 12, ACCENT, true));
-        add(context, label(String.join("  ·  ", places), 17, INK, true), 8);
+        add(context, label(String.join("  ·  ", places), 16, INK, true), 4);
         replies.addView(context);
 
         if (lastRequest == null) {
-            LinearLayout intro = panel(WHITE);
-            intro.addView(label("今天想怎么逛？", 25, INK, true));
+            add(replies, TravelUi.heading(this, "今天想怎么逛？", 25), 23);
+            String guidance = endpoint.isEmpty()
+                ? "可以先试试离线示例。示例不会调用 AI。"
+                : samplePlaces ? "从出行页选好三个地点，就能按你的偏好排行程。"
+                    : "告诉我出发时间、想逛多久，或希望少走些路。";
+            add(replies, label(guidance, 15, MUTED, false), 6);
             Button example = button("试试半日游示例", false);
             example.setOnClickListener(v -> showDemo(SAMPLE_REQUEST));
-            add(intro, example, 12);
-            add(replies, intro, 13);
+            add(replies, example, 13);
             return;
         }
 
-        TextView mine = label(lastRequest, 15, WHITE, false);
-        mine.setBackground(round(ACCENT, 16));
-        mine.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView mine = TravelUi.text(this, lastRequest, 15, TravelUi.WHITE, false);
+        mine.setBackground(TravelUi.fill(TravelUi.BLUE, TravelUi.dp(this, 16)));
+        mine.setPadding(TravelUi.dp(this, 14), TravelUi.dp(this, 12), TravelUi.dp(this, 14), TravelUi.dp(this, 12));
         LinearLayout.LayoutParams bubble = new LinearLayout.LayoutParams(-2, -2);
-        bubble.topMargin = dp(14);
+        bubble.topMargin = TravelUi.dp(this, 14);
         bubble.gravity = Gravity.END;
-        mine.setMaxWidth(dp(280));
+        mine.setMaxWidth(TravelUi.dp(this, 280));
         replies.addView(mine, bubble);
 
-        LinearLayout plan = panel(WHITE);
+        LinearLayout plan = panel(TravelUi.WHITE);
         if (loading || error != null || rows == null) {
-            plan.addView(label(loading ? "正在规划…" : (error == null ? "没有可显示的行程" : error), 16, INK, true));
+            TextView status = label(loading ? "正在规划…" : (error == null ? "没有可显示的行程" : error),
+                16, error == null ? INK : TravelUi.WARNING, true);
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            plan.addView(status);
+            if (error != null && composer.length() > 0) {
+                add(plan, label("你的偏好还在输入框里。", 14, MUTED, false), 5);
+            }
             add(replies, plan, 13);
             return;
         }
         plan.addView(label(demoPlan ? "行程卡  /  本地示例" : "OVSA 行程建议", 12, ACCENT, true));
-        add(plan, label(demoPlan ? "半日游" : "行程安排", 21, INK, true), 6);
-        for (String line : rows) add(plan, label(line, 16, INK, true), 12);
-        Button save = button("保存行程", false);
+        add(plan, label(demoPlan ? "半日游排版示例" : "行程安排", 21, INK, true), 6);
+        if (demoPlan) add(plan, label("这是一份固定示例，不是模型生成或实时导航结果。", 13, MUTED, false), 6);
+        int stopNumber = 0;
+        for (String line : rows) {
+            if (line.startsWith("建议") || line.startsWith("提示：")) {
+                TextView detail = label(line, 14, MUTED, false);
+                detail.setPadding(dp(33), 0, 0, 0);
+                add(plan, detail, 5);
+            } else {
+                LinearLayout stop = new LinearLayout(this);
+                stop.setGravity(Gravity.CENTER_VERTICAL);
+                stopNumber++;
+                TextView number = label(demoPlan ? "•" : String.valueOf(stopNumber), 13, ACCENT, true);
+                number.setGravity(Gravity.CENTER);
+                number.setBackground(round(TINT, 11));
+                number.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                stop.addView(number, new LinearLayout.LayoutParams(dp(24), dp(24)));
+                TextView label = label(line, 16, INK, true);
+                LinearLayout.LayoutParams info = new LinearLayout.LayoutParams(0, -2, 1);
+                info.leftMargin = dp(9);
+                stop.addView(label, info);
+                add(plan, stop, 11);
+            }
+        }
+        boolean alreadySaved = currentFingerprint().equals(savedFingerprint);
+        Button save = button(alreadySaved ? "已保存" : "保存行程", false);
+        save.setEnabled(!alreadySaved);
         save.setOnClickListener(v -> saveCurrent(save));
         add(plan, save, 12);
         add(replies, plan, 13);
+    }
+
+    private String currentFingerprint() {
+        return String.join(" · ", places) + "\n" + lastRequest + "\n" + String.join("\n", rows);
     }
 
     private void saveCurrent(Button entry) {
@@ -367,17 +437,25 @@ public final class ItineraryActivity extends Activity {
         String plan = String.join("\n", rows);
         boolean demo = demoPlan;
         ItineraryRoute route = plannedRoute;
+        String fingerprint = currentFingerprint();
         historyIo.execute(() -> {
+            boolean done = false;
             String status = "行程已保存到「我的」。";
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 store.save(title, request, plan, demo, route);
+                done = true;
             } catch (RuntimeException error) {
                 status = "暂时无法保存行程，请重试。";
             }
+            boolean saved = done;
             String message = status;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                entry.setEnabled(true);
+                if (saved) {
+                    savedFingerprint = fingerprint;
+                    entry.setText("已保存");
+                    entry.setEnabled(false);
+                } else entry.setEnabled(true);
                 Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
             });
         });
@@ -386,48 +464,37 @@ public final class ItineraryActivity extends Activity {
     @Override protected void onDestroy() { historyIo.shutdownNow(); planIo.shutdownNow(); super.onDestroy(); }
 
     private LinearLayout column() {
-        LinearLayout view = new LinearLayout(this);
-        view.setOrientation(LinearLayout.VERTICAL);
-        return view;
+        return TravelUi.column(this);
     }
 
     private LinearLayout panel(int color) {
-        LinearLayout view = column();
-        view.setBackground(round(color, 18));
-        view.setPadding(dp(16), dp(15), dp(16), dp(15));
+        LinearLayout view = TravelUi.column(this);
+        view.setBackground(TravelUi.fill(color, TravelUi.dp(this, 18)));
+        view.setPadding(TravelUi.dp(this, 16), TravelUi.dp(this, 15), TravelUi.dp(this, 16), TravelUi.dp(this, 15));
         return view;
     }
 
     private void add(LinearLayout parent, View child, int gap) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.topMargin = dp(gap);
+        params.topMargin = TravelUi.dp(this, gap);
         parent.addView(child, params);
     }
 
     private TextView label(String text, int size, int color, boolean bold) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        if (bold) view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        return view;
+        return TravelUi.text(this, text, size, color, bold);
     }
 
+
+
     private Button button(String text, boolean filled) {
-        Button button = new Button(this);
-        button.setText(text);
-        TravelUi.soften(this, button, filled ? ACCENT : TINT, filled ? WHITE : ACCENT, 16);
-        return button;
+        return TravelUi.button(this, text, filled);
     }
 
     private GradientDrawable round(int color, int radius) {
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(color);
-        drawable.setCornerRadius(dp(radius));
-        return drawable;
+        return TravelUi.fill(color, dp(radius));
     }
 
     private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
+        return TravelUi.dp(this, value);
     }
 }
