@@ -14,7 +14,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 import com.amap.api.maps.CameraUpdateFactory;
 import com.amap.api.maps.MapView;
-import com.amap.api.maps.MapsInitializer;
 import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.LatLngBounds;
 import com.amap.api.maps.model.MarkerOptions;
@@ -73,11 +72,11 @@ public final class PlacesMapActivity extends Activity {
             status.setText("未配置高德 Android 地图 Key。可在高德地图查看坐标。");
             return;
         }
-        if (!sdkAbiPresent()) {
+        if (!AmapGate.supportsMapAbi()) {
             status.setText("此设备不支持此版本的高德原生地图 SDK。可在高德地图查看坐标。");
             return;
         }
-        if (getSharedPreferences("travel_amap", MODE_PRIVATE).getBoolean("sdk_consent", false)) initMap(state);
+        if (AmapGate.hasConsent(this)) initMap(state);
         else askConsent();
     }
 
@@ -98,17 +97,12 @@ public final class PlacesMapActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private static boolean sdkAbiPresent() {
-        String architecture = System.getProperty("os.arch", "");
-        return architecture.startsWith("arm") || architecture.equals("aarch64");
-    }
-
     private void askConsent() {
         status.setText("启用应用内地图前，请先确认高德地图隐私条款。");
         new AlertDialog.Builder(this).setTitle("高德地图隐私")
                 .setMessage("应用内地图由高德地图 SDK 提供，加载地图需联网。不授权定位权限，也不会使用你的当前位置。你可先查看高德隐私政策，再决定是否使用应用内地图。")
                 .setNeutralButton("查看高德隐私政策", (d, w) -> {
-                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://lbs.amap.com/api/compliance-center/protocols/privacy"))); }
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AmapGate.PRIVACY_URL))); }
                     catch (ActivityNotFoundException e) { Toast.makeText(this, "没有可打开网页的应用", Toast.LENGTH_SHORT).show(); }
                     status.setText("可返回本页后点「启用应用内地图」。");
                     addConsentButton();
@@ -117,7 +111,7 @@ public final class PlacesMapActivity extends Activity {
                     status.setText("未启用应用内地图。"); addConsentButton();
                 })
                 .setPositiveButton("同意并继续", (d, w) -> {
-                    getSharedPreferences("travel_amap", MODE_PRIVATE).edit().putBoolean("sdk_consent", true).apply();
+                    AmapGate.grantConsent(this);
                     initMap(null);
                 }).setOnCancelListener(d -> addConsentButton()).show();
     }
@@ -131,14 +125,16 @@ public final class PlacesMapActivity extends Activity {
     }
 
     private void initMap(Bundle state) {
+        if (mapView != null) return;
         try {
-            MapsInitializer.updatePrivacyShow(this, true, true);
-            MapsInitializer.updatePrivacyAgree(this, true);
+            AmapGate.initMapPrivacy(this);
             mapView = new MapView(this);
             mapSurface.addView(mapView, 0, new FrameLayout.LayoutParams(-1, -1));
             mapView.onCreate(state);
             if (resumed) mapView.onResume();
             var map = mapView.getMap();
+            android.view.View consent = page.findViewWithTag("amapConsent");
+            if (consent != null) page.removeView(consent);
             status.setText("正在加载应用内高德地图 · " + names.size() + " 个点");
             map.setOnMapLoadedListener(() -> {
                 if (mapView == null || isDestroyed()) return;
@@ -165,6 +161,7 @@ public final class PlacesMapActivity extends Activity {
                 mapView = null;
             }
             status.setText("无法初始化应用内地图。请检查 Android Key 或使用高德地图打开。");
+            addConsentButton();
         }
     }
 

@@ -1,0 +1,79 @@
+import { fields, RequestFault, shortText, validPlaceId } from './contract.mjs';
+import { buildPlanTripDraft } from './plan-trip-contract.mjs';
+
+const DEFAULT_ROAD_TIMEOUT_MS = 4_000;
+const MAX_ROAD_TIMEOUT_MS = 10_000;
+const ENDPOINT_FIELDS = ['placeId', 'longitude', 'latitude'];
+const RESULT_FIELDS = [
+  'taskId', 'revision', 'coordinateSystem', 'from', 'to', 'mode', 'geometry', 'durationSeconds',
+];
+
+function endpoint({ placeId, longitude, latitude }) {
+  return Object.freeze({ placeId, longitude, latitude });
+}
+
+function sameEndpoint(actual, expected) {
+  return fields(actual, ENDPOINT_FIELDS) && ENDPOINT_FIELDS.every((key) => actual[key] === expected[key]);
+}
+
+async function queryRoad(identity, lookup, timeoutMs) {
+  const { taskId, ...leg } = identity;
+  const unavailable = { ...leg, status: 'unavailable' };
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      resolve(null);
+      controller.abort();
+    }, timeoutMs);
+  });
+  try {
+    const result = await Promise.race([
+      deadline,
+      Promise.resolve().then(() => lookup(identity, { signal: controller.signal })),
+    ]);
+    if (!fields(result, RESULT_FIELDS) || result.taskId !== taskId || result.revision !== leg.revision
+        || result.coordinateSystem !== leg.coordinateSystem || result.mode !== leg.mode
+        || !sameEndpoint(result.from, leg.from) || !sameEndpoint(result.to, leg.to)) return unavailable;
+    return { ...leg, status: 'ready', geometry: result.geometry, durationSeconds: result.durationSeconds };
+  } catch {
+    // Adapter exceptions may contain credentials. No error text crosses the draft boundary.
+    return unavailable;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Run a single plan_trip tool call; no transport, model invocation, or persistence.
+ * trustedContext is supplied by the future Worker host, not by a tool-call argument.
+ */
+export async function executePlanTrip(input, trustedContext) {
+  if (!fields(input, ['request', 'proposal']) || !input.proposal || typeof input.proposal !== 'object'
+      || Array.isArray(input.proposal)) {
+    throw new RequestFault(400, 'invalid_plan_trip_tool_input');
+  }
+  const { taskId, revision, roadLookup, timeoutMs = DEFAULT_ROAD_TIMEOUT_MS } = trustedContext ?? {};
+  if (!validPlaceId(taskId) || !shortText(revision, 128) || typeof roadLookup !== 'function'
+      || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_ROAD_TIMEOUT_MS) {
+    throw new TypeError('invalid plan_trip tool context');
+  }
+
+  let request, proposalText;
+  try {
+    request = structuredClone(input.request);
+    proposalText = JSON.stringify(structuredClone(input.proposal));
+  } catch {
+    throw new RequestFault(400, 'invalid_plan_trip_tool_input');
+  }
+
+  // Validate the whole input before launching any lookup, then keep the same snapshot during awaits.
+  const initial = buildPlanTripDraft({ request, proposalText, revision });
+  if (!initial.legs.length) return { taskId, draft: initial };
+  // The builder enforces 1–3 stops, so there are at most two outstanding lookups.
+  const trustedRoadResults = await Promise.all(initial.legs.map(({ mode }, i) => queryRoad(Object.freeze({
+    taskId, revision, coordinateSystem: initial.coordinateSystem, mode,
+    from: endpoint(initial.stops[i]), to: endpoint(initial.stops[i + 1]),
+  }), roadLookup, timeoutMs)));
+  return { taskId, draft: buildPlanTripDraft({ request, proposalText, revision, trustedRoadResults }) };
+}

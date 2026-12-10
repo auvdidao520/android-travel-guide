@@ -1,0 +1,52 @@
+name: Travel backend
+
+on:
+  pull_request:
+    paths:
+      - 'server/**'
+      - '.github/workflows/travel-backend.yml'
+  push:
+    branches: [main, integration/travel-preview]
+    paths:
+      - 'server/**'
+      - '.github/workflows/travel-backend.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    name: Node.js ${{ matrix.node }} contract tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+
+  package:
+    name: Package tested connector
+    needs: contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: travel-ovsa-connector
+          if-no-files-found: error
+          path: |
+            server/main.mjs
+            server/bridge.mjs
+            server/contract.mjs
+            server/package.json
+            server/README.md
