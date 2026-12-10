@@ -94,15 +94,52 @@ jobs:
                       raise SystemExit(0)
           raise SystemExit(1)
           PY
+          dump_ui() {
+            adb shell uiautomator dump /sdcard/travel-screen.xml >/dev/null 2>&1 &&
+            adb pull /sdcard/travel-screen.xml /tmp/ui.xml >/dev/null 2>&1
+          }
           find_text() {
             for i in {1..12}; do
-              if adb shell uiautomator dump /sdcard/travel-screen.xml >/dev/null 2>&1 &&
-                 adb pull /sdcard/travel-screen.xml /tmp/ui.xml >/dev/null 2>&1 &&
-                 python /tmp/find_ui.py "$1"; then
+              if dump_ui && python /tmp/find_ui.py "$1"; then
                 return 0
               fi
               sleep 1
             done
+            return 1
+          }
+          # Absence only counts on a successfully dumped hierarchy, so a failed
+          # dump can never masquerade as the node being gone.
+          wait_absent() {
+            local rc
+            for i in {1..12}; do
+              if dump_ui; then
+                # Only find_ui's explicit "not found" (1) counts as absent;
+                # any other failure (e.g. python missing) keeps waiting.
+                rc=0
+                python /tmp/find_ui.py "$1" >/dev/null || rc=$?
+                if [ "$rc" -eq 1 ]; then
+                  return 0
+                fi
+              fi
+              sleep 1
+            done
+            echo "node still present after 12s: $1" >&2
+            return 1
+          }
+          # $1 is the expected mInputShown value (true/false) from the IME service.
+          wait_ime_state() {
+            local other=false state=''
+            if [ "$1" = false ]; then other=true; fi
+            for i in {1..12}; do
+              state="$(adb shell dumpsys input_method 2>/dev/null || true)"
+              if grep -Fq "mInputShown=$1" <<< "$state" &&
+                 ! grep -Fq "mInputShown=$other" <<< "$state"; then
+                return 0
+              fi
+              sleep 1
+            done
+            echo "IME did not reach mInputShown=$1:" >&2
+            grep -E 'mInputShown|mShowRequested' <<< "$state" >&2 || true
             return 1
           }
           tap_text() {
@@ -135,10 +172,27 @@ jobs:
           find_text '住宿'
           tap_text '对话'
           find_text '今天想怎么逛？'
+          # Baseline: the tab dock is present before the keyboard opens, so its
+          # disappearance below is a real transition, not a missing node.
+          find_text '对话'
           adb shell settings put secure show_ime_with_hard_keyboard 1
           tap_text '@class:android.widget.EditText'
+          # The keyboard must actually be up (the old check passed even if it
+          # never opened: '发送' exists beforehand and '对话' is a tab name
+          # shared with the travel page).
+          wait_ime_state true
+          # With the IME visible, TravelUi.inset(..., hideWithKeyboard) must
+          # hide the dock. The chat-only heading is asserted in the same dump
+          # wait_absent succeeded on, proving the app window is still in the
+          # hierarchy and the dock node is genuinely gone, not just unscanned.
+          wait_absent '对话'
+          python /tmp/find_ui.py 'AI 行程' >/dev/null
           find_text '发送'
           adb shell input keyevent 4
+          wait_ime_state false
+          # BACK must only dismiss the keyboard: still on the chat page (its
+          # unique heading, not a shared tab name) and the dock is restored.
+          find_text '今天想怎么逛？'
           find_text '对话'
           adb exec-out screencap -p > preview/02-chat.png
           tap_text '试试半日游示例'
