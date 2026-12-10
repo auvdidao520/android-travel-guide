@@ -29,9 +29,7 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
     }
 
     public void save(String title, String preferences, String snapshot, boolean demo) {
-        if (title == null || title.trim().isEmpty() || title.length() > 500
-                || preferences == null || preferences.length() > 500 || snapshot == null
-                || snapshot.trim().isEmpty() || snapshot.length() > 10_000) {
+        if (!ItineraryEntry.isValid(title, preferences, snapshot)) {
             throw new IllegalArgumentException("Invalid itinerary");
         }
         ContentValues row = new ContentValues();
@@ -40,22 +38,12 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         getWritableDatabase().insertOrThrow("trips", null, row);
     }
 
-    public List<Entry> list() {
-        List<Entry> items = new ArrayList<>();
-        try (Cursor c = getReadableDatabase().query("trips", FIELDS, null, null, null, null, "id DESC", "60")) {
-            while (c.moveToNext()) items.add(new Entry(
+    public List<ItineraryEntry> list() {
+        List<ItineraryEntry> items = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().query("trips", FIELDS, null, null, null, null, "id DESC", Integer.toString(ItineraryEntry.HISTORY_LIMIT))) {
+            while (c.moveToNext()) items.add(new ItineraryEntry(
                 c.getString(0), c.getString(1), c.getString(2), c.getInt(3) == 1, c.getLong(4)));
         }
         return items;
-    }
-
-    public static final class Entry {
-        public final String title, preferences, snapshot;
-        public final boolean demo;
-        public final long createdAt;
-        public Entry(String title, String preferences, String snapshot, boolean demo, long createdAt) {
-            this.title = title; this.preferences = preferences; this.snapshot = snapshot;
-            this.demo = demo; this.createdAt = createdAt;
-        }
     }
 }

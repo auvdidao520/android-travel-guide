@@ -34,7 +34,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 accounts.saveItinerary("测试种子", "半天", "09:00 测试地点", true);
             }
             try (AccountStore accounts = new AccountStore(getTargetContext())) {
-                List<AccountStore.SavedItinerary> one = accounts.listItineraries();
+                List<ItineraryEntry> one = accounts.listItineraries();
                 require(one.size() == 1 && one.get(0).demo && one.get(0).snapshot.equals("09:00 测试地点"),
                     "snapshot must survive reopen");
                 AccountStore.Account alternative = accounts.register(second, password, "第二个测试账号");

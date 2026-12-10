@@ -22,6 +22,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
+import com.example.travelguide.itinerary.ItineraryEntry;
+
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 
@@ -69,9 +71,7 @@ public final class AccountStore extends SQLiteOpenHelper {
 
     public long saveItinerary(String title, String preferences, String snapshot, boolean demo)
             throws AccountException {
-        if (title == null || title.trim().isEmpty() || title.length() > 260
-                || preferences == null || preferences.length() > 500 || snapshot == null
-                || snapshot.trim().isEmpty() || snapshot.length() > 5000) {
+        if (!ItineraryEntry.isValid(title, preferences, snapshot)) {
             throw new AccountException("行程内容不完整，暂时无法保存。");
         }
         SQLiteDatabase db = getWritableDatabase();
@@ -93,27 +93,17 @@ public final class AccountStore extends SQLiteOpenHelper {
         }
     }
 
-    public List<SavedItinerary> listItineraries() {
-        List<SavedItinerary> items = new ArrayList<>();
+    public List<ItineraryEntry> listItineraries() {
+        List<ItineraryEntry> items = new ArrayList<>();
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT title, preferences, snapshot, is_demo, created_at FROM itinerary_history"
                 + " WHERE account_id=(SELECT account_id FROM active_session WHERE slot=1)"
-                + " ORDER BY id DESC LIMIT 60", null)) {
+                + " ORDER BY id DESC LIMIT " + ItineraryEntry.HISTORY_LIMIT, null)) {
             while (c.moveToNext())
-                items.add(new SavedItinerary(c.getString(0), c.getString(1), c.getString(2),
+                items.add(new ItineraryEntry(c.getString(0), c.getString(1), c.getString(2),
                     c.getInt(3) == 1, c.getLong(4)));
         }
         return items;
-    }
-
-    public static final class SavedItinerary {
-        public final String title, preferences, snapshot;
-        public final boolean demo;
-        public final long createdAt;
-        private SavedItinerary(String title, String preferences, String snapshot, boolean demo, long createdAt) {
-            this.title = title; this.preferences = preferences; this.snapshot = snapshot;
-            this.demo = demo; this.createdAt = createdAt;
-        }
     }
 
     public Account getActiveAccount() {
