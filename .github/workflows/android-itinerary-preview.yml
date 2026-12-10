@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'app/src/main/java/com/example/travelguide/itinerary/**'
+      - 'app/src/main/java/com/example/travelguide/accounts/**'
+      - 'app/src/main/java/com/example/travelguide/ui/**'
+      - 'app/src/androidTest/**'
       - '.github/workflows/android-itinerary-preview.yml'
   workflow_dispatch:
 
@@ -22,7 +25,7 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Build APK
-        run: sh ./gradlew :app:assembleDebug
+        run: sh ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
       - uses: actions/upload-artifact@v4
         with:
           name: android-itinerary-debug-apk
@@ -68,6 +71,13 @@ jobs:
           set -euo pipefail
           mkdir -p preview
           adb install app/build/outputs/apk/debug/app-debug.apk
+          adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell am instrument -w com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/history-test.txt
+          grep -F PASS_HISTORY_ISOLATION /tmp/history-test.txt
+          # The isolation check cleans up after itself and leaves no login behind,
+          # so establish the UI flow's signed-in account explicitly (throwaway emulator only).
+          adb shell am instrument -w -e seed_username ci_preview -e seed_password CiPreview2026 com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/seed-login.txt
+          grep -F PASS_SEED_LOGIN /tmp/seed-login.txt
           adb shell am start -W -n com.example.travelguide/.MainActivity
           cat > /tmp/find_ui.py <<'PY'
           import re, sys
@@ -98,13 +108,32 @@ jobs:
             read -r x y <<< "$pos"
             adb shell input tap "$x" "$y"
           }
-          tap_text 'AI 行程'
+          find_text '地图与地点'
+          adb exec-out screencap -p > preview/01-travel.png
+          adb shell screenrecord --time-limit 45 /sdcard/travel-navigation.mp4 >/dev/null 2>&1 &
+          recorder=$!
+          tap_text '展开地点分类'
+          find_text '美食'
+          tap_text '对话'
           find_text '今天想怎么逛？'
-          adb exec-out screencap -p > preview/01-itinerary-entry.png
+          adb exec-out screencap -p > preview/02-chat.png
           tap_text '试试半日游示例'
-          find_text '半日游排版示例'
           find_text '12:00   3. 龙井村'
-          adb exec-out screencap -p > preview/02-itinerary-result.png
+          adb exec-out screencap -p > preview/03-itinerary.png
+          tap_text '保存行程'
+          # Give the asynchronous SQLite save a moment to complete before restarting.
+          sleep 2
+          adb shell am force-stop com.example.travelguide
+          adb shell am start -W -n com.example.travelguide/.MainActivity
+          tap_text '我的'
+          find_text '个人资料'
+          adb exec-out screencap -p > preview/04-me.png
+          tap_text '历史行程'
+          find_text '西湖 · 灵隐寺 · 龙井村'
+          adb exec-out screencap -p > preview/05-history.png
+          adb shell pkill -INT -x screenrecord || true
+          wait "$recorder" || true
+          adb pull /sdcard/travel-navigation.mp4 preview/06-navigation.mp4 || true
       - uses: actions/upload-artifact@v4
         with:
           name: android-itinerary-preview
