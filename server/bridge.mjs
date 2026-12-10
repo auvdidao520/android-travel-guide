@@ -56,8 +56,9 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
       req.setTimeout(8_000, () => req.destroy());
       const itinerary = validateItineraryRequest(await bodyJson(req));
       req.setTimeout(0);
+      if (res.destroyed) return;
       if (!accepting) throw new RequestFault(503, 'connector_not_accepting');
-      // OVSA's session is shared per instance; one request at a time prevents competing turns.
+      // Reserve one slot per instance, up to the existing reply deadline.
       if (pending) throw new RequestFault(429, 'itinerary_busy');
 
       const id = randomUUID();
@@ -65,10 +66,9 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
       const timer = setTimeout(() => settle(504, { error: 'ovsa_timeout' }), timeoutMs);
       pending = { id, res, timer, places: itinerary.places };
       res.once('close', () => {
-        if (pending?.id === id) {
-          clearTimeout(timer);
-          pending = undefined;
-        }
+        // A client disconnect is not an upstream cancellation. Drop the
+        // closed response, not the slot for the already dispatched request.
+        if (pending?.id === id) pending.res = undefined;
       });
 
       try {
@@ -100,7 +100,7 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
     const { res, timer } = pending;
     pending = undefined;
     clearTimeout(timer);
-    respond(res, status, result);
+    if (res) respond(res, status, result);
   }
 
   async function handle(req) {
