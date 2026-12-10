@@ -196,6 +196,8 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     "rebuilt database keeps the exact structured and text content");
             }
         } finally { target.deleteDatabase(database); }
+    }
+
     private static char[] randomPassword() {
         String alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
         SecureRandom random = new SecureRandom();
