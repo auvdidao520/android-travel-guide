@@ -13,6 +13,8 @@ import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.ui.TravelUi;
 
 import java.util.List;
+import java.util.Set;
+import java.util.Collections;
 import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -21,6 +23,7 @@ public final class ItineraryHistoryActivity extends Activity {
     public static final String LEGACY_ACCOUNT = "legacy_account";
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private LinearLayout list;
+    private Set<Long> scheduled = Collections.emptySet();
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -40,6 +43,7 @@ public final class ItineraryHistoryActivity extends Activity {
         super.onResume();
         io.execute(() -> {
             List<DeviceItineraryStore.Entry> values = null;
+            Set<Long> layouts = Collections.emptySet();
             String message = "暂时无法读取本机行程。";
             try {
                 if (getIntent().getBooleanExtra(LEGACY_ACCOUNT, false)) {
@@ -53,6 +57,7 @@ public final class ItineraryHistoryActivity extends Activity {
                 } else {
                     try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                         values = store.list();
+                        layouts = ItineraryDayStore.savedIds(store);
                         message = "还没有保存过行程。";
                     }
                 }
@@ -61,8 +66,12 @@ public final class ItineraryHistoryActivity extends Activity {
             }
             List<DeviceItineraryStore.Entry> display = values;
             String empty = message;
+            Set<Long> knownSchedules = layouts;
             runOnUiThread(() -> {
-                if (!isFinishing() && !isDestroyed()) render(display, empty);
+                if (!isFinishing() && !isDestroyed()) {
+                    scheduled = knownSchedules;
+                    render(display, empty);
+                }
             });
         });
     }
@@ -93,8 +102,15 @@ public final class ItineraryHistoryActivity extends Activity {
                 edit.setText("地图行程");
                 TravelUi.soften(this, edit, TravelUi.PALE_BLUE, TravelUi.BLUE, 12);
                 edit.setOnClickListener(v -> startActivity(ItineraryRouteActivity.open(this, item.id)));
-                card.addView(edit);
-                card.setOnClickListener(v -> edit.performClick());
+                Button days = new Button(this);
+                days.setText("分天安排");
+                TravelUi.soften(this, days, TravelUi.PALE_BLUE, TravelUi.BLUE, 12);
+                days.setOnClickListener(v -> startActivity(ItineraryDaysActivity.open(this, item.id)));
+                if (!scheduled.contains(item.id)) {
+                    card.addView(edit);
+                    card.setOnClickListener(v -> edit.performClick());
+                } else card.setOnClickListener(v -> days.performClick());
+                card.addView(days);
             } else {
                 card.setOnClickListener(v -> new AlertDialog.Builder(this)
                     .setTitle(item.title)
