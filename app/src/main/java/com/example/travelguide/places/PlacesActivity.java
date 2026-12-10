@@ -29,6 +29,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import javax.net.ssl.HttpsURLConnection;
 
+import com.example.travelguide.itinerary.ItineraryActivity;
+
 public final class PlacesActivity extends Activity {
     public static final String EXTRA_ACCOUNT_ID = "account_id";
     private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -105,6 +107,11 @@ public final class PlacesActivity extends Activity {
         page.addView(status);
         mapButton = action("在地图上查看当前列表", () -> showMap(new ArrayList<>(displayed)));
         page.addView(mapButton);
+        page.addView(action("从当前列表选地点排行程", () -> {
+            ArrayList<String> names = new ArrayList<>();
+            for (Place place : displayed) names.add(place.name);
+            ItineraryActivity.chooseFrom(this, names);
+        }));
         ScrollView scroll = new ScrollView(this);
         results = column();
         scroll.addView(results);
