@@ -163,6 +163,15 @@ public final class ItineraryHistoryCheck extends Instrumentation {
         } finally { target.deleteDatabase(database); }
     }
 
+    private static char[] randomPassword() {
+        String alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
+        SecureRandom random = new SecureRandom();
+        char[] password = new char[20];
+        for (int i = 0; i < password.length; i++)
+            password[i] = alphabet.charAt(random.nextInt(alphabet.length()));
+        return password;
+    }
+
     private static void require(boolean condition, String context) {
         if (!condition) throw new AssertionError(context);
     }
