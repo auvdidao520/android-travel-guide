@@ -33,6 +33,8 @@ public final class ItineraryActivity extends Activity {
     private static final String SELECTED_ROUTE = "itinerary_selected_route";
     private static final String PLANNED_ROUTE = "itinerary_planned_route";
     private static final String PLAN = "displayed_plan";
+    private static final String REVISION = "draft_revision";
+    private static final int EDIT_DRAFT = 36;
     private static final String DEMO = "is_demo_plan";
     private static final String ERROR = "request_error";
     private static final String REQUEST = "requested_preferences";
@@ -56,6 +58,9 @@ public final class ItineraryActivity extends Activity {
     private boolean loading, demoPlan;
     private String error;
     private final String endpoint = BuildConfig.OVSA_ITINERARY_URL.trim();
+    private final String draftEndpoint = BuildConfig.OVSA_MAP_DRAFT_URL.trim();
+    private volatile long requestGeneration;
+    private String draftRevision;
     private LinearLayout replies;
     private ScrollView conversation;
     private EditText composer;
@@ -79,7 +84,7 @@ public final class ItineraryActivity extends Activity {
             new AlertDialog.Builder(from).setTitle("还没有可选地点")
                 .setMessage("先搜索或收藏地点，或者看看本地示例。")
                 .setNegativeButton("返回", null)
-                .setPositiveButton("看示例", (d, w) -> from.startActivity(chatIntent(from, new ArrayList<>(), null)))
+                .setPositiveButton("看示例", (d, w) -> from.startActivity(chatIntent(from, new ArrayList<>(), null, null)))
                 .show();
             return;
         }
@@ -100,10 +105,7 @@ public final class ItineraryActivity extends Activity {
                     picked.add(options.get(index));
                     pickedIds.add(originals.get(index));
                 }
-                Intent itinerary = chatIntent(from, picked, pickedIds);
-                ItineraryRoute coordinates = ItineraryRoute.ordered(coordinateCandidates, pickedIds);
-                if (coordinates != null) itinerary.putExtra(SELECTED_ROUTE, coordinates.toJson());
-                from.startActivity(itinerary);
+                from.startActivity(chatIntent(from, picked, pickedIds, coordinateCandidates));
             }).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
@@ -112,11 +114,16 @@ public final class ItineraryActivity extends Activity {
     // Reuse the existing chat page when there is one; the explicit PLACES
     // extra (possibly empty for the sample) marks a deliberate new selection,
     // unlike a tab switch, which carries no extra and must keep the state.
-    private static Intent chatIntent(Activity from, ArrayList<String> picked, ArrayList<String> pickedIds) {
+    static Intent chatIntent(android.content.Context from, ArrayList<String> picked, ArrayList<String> pickedIds,
+            List<ItineraryRoute.Stop> candidates) {
         Intent intent = new Intent(from, ItineraryActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putStringArrayListExtra(PLACES, picked);
-        if (pickedIds != null) intent.putStringArrayListExtra(IDS, pickedIds);
+        if (pickedIds != null) {
+            intent.putStringArrayListExtra(IDS, pickedIds);
+            ItineraryRoute route = ItineraryRoute.ordered(candidates, pickedIds);
+            if (route != null) intent.putExtra(SELECTED_ROUTE, route.toJson());
+        }
         return intent;
     }
 
@@ -147,7 +154,7 @@ public final class ItineraryActivity extends Activity {
         bar.setBackgroundColor(WHITE);
         bar.setPadding(dp(18), dp(9), dp(18), dp(9));
         bar.addView(TravelUi.heading(this, "AI 行程", 27));
-        bar.addView(label(endpoint.isEmpty() ? "本地示例 · 未连行程服务" : "使用行程服务", 13, MUTED, false));
+        bar.addView(label(endpoint.isEmpty() && draftEndpoint.isEmpty() ? "本地示例 · 未连行程服务" : "使用行程服务", 13, MUTED, false));
         page.addView(bar);
         TravelUi.separator(this, page);
 
@@ -200,6 +207,7 @@ public final class ItineraryActivity extends Activity {
             rows = state.getStringArrayList(PLAN);
             demoPlan = state.getBoolean(DEMO);
             if (!demoPlan) plannedRoute = ItineraryRoute.parse(state.getString(PLANNED_ROUTE));
+            if (plannedRoute != null) draftRevision = state.getString(REVISION);
             error = state.getString(ERROR);
             savedFingerprint = state.getString(SAVED);
             composer.setText(state.getString(DRAFT, ""));
@@ -218,7 +226,12 @@ public final class ItineraryActivity extends Activity {
         samplePlaces = selected.isEmpty();
         places = samplePlaces ? SAMPLE : selected;
         originalIds = intent.getStringArrayListExtra(IDS);
+        selectedRoute = ItineraryRoute.parse(intent.getStringExtra(SELECTED_ROUTE));
+        requestGeneration++;
+        loading = false;
         lastRequest = null;
+        draftRevision = null;
+        plannedRoute = null;
         rows = null;
         error = null;
         savedFingerprint = null;
@@ -230,6 +243,7 @@ public final class ItineraryActivity extends Activity {
         state.putStringArrayList(PLACES, new ArrayList<>(places));
         state.putBoolean(SAMPLE_PLACES, samplePlaces);
         state.putString(REQUEST, lastRequest);
+        state.putString(REVISION, draftRevision);
         state.putString(SAVED, savedFingerprint);
         state.putStringArrayList(PLAN, rows);
         state.putBoolean(DEMO, demoPlan);
@@ -245,7 +259,7 @@ public final class ItineraryActivity extends Activity {
             composer.setError("先写一句偏好");
             return;
         }
-        if (endpoint.isEmpty()) showDemo(text);
+        if (endpoint.isEmpty() && draftEndpoint.isEmpty()) showDemo(text);
         else requestPlan(text);
     }
 
@@ -261,6 +275,7 @@ public final class ItineraryActivity extends Activity {
 
     private void begin(String text) {
         lastRequest = text;
+        draftRevision = null;
         savedFingerprint = null;
         rows = null;
         plannedRoute = null;
@@ -278,34 +293,53 @@ public final class ItineraryActivity extends Activity {
 
     private void requestPlan(String text) {
         if (loading) return;
-        if (places.size() != 3 || originalIds == null || originalIds.size() != 3) {
-            composer.setError("先在出行页选择 3 个地点");
+        boolean nativeDraft = !draftEndpoint.isEmpty();
+        ItineraryRoute selected = selectedRoute;
+        if (nativeDraft && selected == null) {
+            composer.setError("先从出行页选择带坐标的地图地点");
             return;
         }
         List<OvsaClient.Poi> pois = new ArrayList<>();
-        try {
-            for (int i = 0; i < 3; i++) pois.add(new OvsaClient.Poi(originalIds.get(i), places.get(i)));
-        } catch (IllegalArgumentException error) {
-            composer.setError("所选地点缺少原始标识，请重新选择。");
-            return;
+        if (!nativeDraft) {
+            if (places.size() != 3 || originalIds == null || originalIds.size() != 3) {
+                composer.setError("先在出行页选择 3 个地点");
+                return;
+            }
+            try {
+                for (int i = 0; i < 3; i++) pois.add(new OvsaClient.Poi(originalIds.get(i), places.get(i)));
+            } catch (IllegalArgumentException error) {
+                composer.setError("所选地点缺少原始标识，请重新选择。");
+                return;
+            }
         }
         begin(text);
+        long generation = ++requestGeneration;
         loading = true;
         demoPlan = false;
         showBottom();
         planIo.execute(() -> {
+            if (generation != requestGeneration) return; // Do not send plans already replaced while queued.
             ArrayList<String> formatted = null;
             ItineraryRoute route = null;
-            String failure = null;
+            String revision = null, failure = null;
             try {
-                OvsaClient client = endpoint.startsWith("http://")
-                    ? OvsaClient.forDemo(endpoint, BuildConfig.DEBUG) : OvsaClient.forHttps(endpoint);
-                OvsaClient.Plan plan = client.plan(pois, text);
-                formatted = planRows(plan, pois);
-                if (selectedRoute != null) {
-                    List<String> ordered = new ArrayList<>();
-                    for (OvsaClient.Stop stop : plan.stops) ordered.add(stop.placeId);
-                    route = ItineraryRoute.ordered(selectedRoute.stops(), ordered);
+                if (nativeDraft) {
+                    MapDraftWire.Reply draft = OvsaClient.forMapDraft(draftEndpoint, BuildConfig.DEBUG)
+                        .planMapDraft(selected, text);
+                    route = draft.route;
+                    revision = draft.revision;
+                    formatted = draftRows(route);
+                    for (String note : draft.notes) formatted.add("提示：" + note);
+                } else {
+                    OvsaClient client = endpoint.startsWith("http://")
+                        ? OvsaClient.forDemo(endpoint, BuildConfig.DEBUG) : OvsaClient.forHttps(endpoint);
+                    OvsaClient.Plan plan = client.plan(pois, text);
+                    formatted = planRows(plan, pois);
+                    if (selected != null) {
+                        List<String> ordered = new ArrayList<>();
+                        for (OvsaClient.Stop stop : plan.stops) ordered.add(stop.placeId);
+                        route = ItineraryRoute.ordered(selected.stops(), ordered);
+                    }
                 }
             } catch (OvsaClient.Failure f) {
                 switch (f.problem) {
@@ -321,16 +355,35 @@ public final class ItineraryActivity extends Activity {
             ArrayList<String> result = formatted;
             String message = failure;
             ItineraryRoute routeResult = route;
+            String revisionResult = revision;
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
+                if (isFinishing() || isDestroyed() || generation != requestGeneration) return;
                 loading = false;
                 rows = result;
                 plannedRoute = routeResult;
+                draftRevision = revisionResult;
                 error = message;
                 if (message != null) composer.setText(text);
                 showBottom();
             });
         });
+    }
+
+    private static ArrayList<String> draftRows(ItineraryRoute route) {
+        ArrayList<String> result = new ArrayList<>();
+        for (ItineraryRoute.Stop stop : route.stops()) result.add(stop.name);
+        return result;
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != EDIT_DRAFT || result != RESULT_OK || loading) return;
+        ItineraryRoute edit = ItineraryRouteActivity.readDraftResult(data, draftRevision);
+        if (edit == null) return;
+        plannedRoute = edit;
+        // Recommendations for the original order are no longer current.
+        rows = draftRows(edit);
+        showBottom();
     }
 
     private static ArrayList<String> planRows(OvsaClient.Plan plan, List<OvsaClient.Poi> source) {
@@ -361,9 +414,10 @@ public final class ItineraryActivity extends Activity {
 
         if (lastRequest == null) {
             add(replies, TravelUi.heading(this, "今天想怎么逛？", 25), 23);
-            String guidance = endpoint.isEmpty()
+            String guidance = endpoint.isEmpty() && draftEndpoint.isEmpty()
                 ? "可以先试试离线示例。示例不会调用 AI。"
-                : samplePlaces ? "从出行页选好三个地点，就能按你的偏好排行程。"
+                : samplePlaces ? (draftEndpoint.isEmpty() ? "从出行页选好三个地点，就能按你的偏好排行程。"
+                    : "从出行页选择最多三个地图地点，再发送你的计划。")
                     : "告诉我出发时间、想逛多久，或希望少走些路。";
             add(replies, label(guidance, 15, MUTED, false), 6);
             Button example = button("试试半日游示例", false);
@@ -393,9 +447,10 @@ public final class ItineraryActivity extends Activity {
             add(replies, plan, 13);
             return;
         }
-        plan.addView(label(demoPlan ? "行程卡  /  本地示例" : "OVSA 行程建议", 12, ACCENT, true));
+        plan.addView(label(demoPlan ? "行程卡  /  本地示例" : draftRevision == null ? "OVSA 行程建议" : "Vika 地图草案", 12, ACCENT, true));
         add(plan, label(demoPlan ? "半日游排版示例" : "行程安排", 21, INK, true), 6);
         if (demoPlan) add(plan, label("这是一份固定示例，不是模型生成或实时导航结果。", 13, MUTED, false), 6);
+        else if (draftRevision != null) add(plan, label("高德道路与用时未随草案返回。", 13, MUTED, false), 6);
         int stopNumber = 0;
         for (String line : rows) {
             if (line.startsWith("建议") || line.startsWith("提示：")) {
@@ -419,19 +474,30 @@ public final class ItineraryActivity extends Activity {
             }
         }
         boolean alreadySaved = currentFingerprint().equals(savedFingerprint);
+        Button edit = null;
+        if (draftRevision != null && !alreadySaved) {
+            edit = button("在地图上编辑", true);
+            edit.setOnClickListener(v -> startActivityForResult(
+                ItineraryRouteActivity.editDraft(this, plannedRoute, draftRevision), EDIT_DRAFT));
+            add(plan, edit, 12);
+        }
         Button save = button(alreadySaved ? "已保存" : "保存行程", false);
         save.setEnabled(!alreadySaved);
-        save.setOnClickListener(v -> saveCurrent(save));
+        Button editControl = edit;
+        save.setOnClickListener(v -> saveCurrent(save, editControl));
         add(plan, save, 12);
         add(replies, plan, 13);
     }
 
     private String currentFingerprint() {
-        return String.join(" · ", places) + "\n" + lastRequest + "\n" + String.join("\n", rows);
+        return String.join(" · ", places) + "\n" + lastRequest + "\n" + String.join("\n", rows)
+            + (plannedRoute == null ? "" : "\n" + plannedRoute.toJson());
     }
 
-    private void saveCurrent(Button entry) {
+    private void saveCurrent(Button entry, Button edit) {
         entry.setEnabled(false);
+        if (edit != null) edit.setEnabled(false);
+        long generation = requestGeneration;
         String request = lastRequest;
         String title = String.join(" · ", places);
         String plan = String.join("\n", rows);
@@ -450,18 +516,27 @@ public final class ItineraryActivity extends Activity {
             boolean saved = done;
             String message = status;
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
+                if (isFinishing() || isDestroyed() || generation != requestGeneration) return;
                 if (saved) {
                     savedFingerprint = fingerprint;
                     entry.setText("已保存");
                     entry.setEnabled(false);
-                } else entry.setEnabled(true);
+                    if (edit != null) edit.setVisibility(View.GONE);
+                } else {
+                    entry.setEnabled(true);
+                    if (edit != null) edit.setEnabled(true);
+                }
                 Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
             });
         });
     }
 
-    @Override protected void onDestroy() { historyIo.shutdownNow(); planIo.shutdownNow(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        requestGeneration++;
+        historyIo.shutdown(); // Explicitly accepted saves may finish after leaving chat.
+        planIo.shutdownNow();
+        super.onDestroy();
+    }
 
     private LinearLayout column() {
         return TravelUi.column(this);

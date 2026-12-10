@@ -37,7 +37,10 @@ public final class ItineraryHistoryCheck extends Instrumentation {
         Bundle report = new Bundle();
         try {
             String seedUser = arguments == null ? null : arguments.getString("seed_username");
-            if (seedUser != null) {
+            if (arguments != null && "true".equals(arguments.getString("map_draft"))) {
+                new MapDraftFlowCheck(this).run();
+                report.putString("result", "PASS_MAP_DRAFT_CONVERSATION");
+            } else if (seedUser != null) {
                 seedLogin(seedUser, arguments.getString("seed_password", ""));
                 report.putString("result", "PASS_SEED_LOGIN");
             } else {

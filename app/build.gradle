@@ -13,6 +13,8 @@ android {
     defaultConfig {
         buildConfigField 'String', 'OVSA_ITINERARY_URL',
             groovy.json.JsonOutput.toJson(providers.gradleProperty('ovsaItineraryUrl').orElse('').get())
+        buildConfigField 'String', 'OVSA_MAP_DRAFT_URL',
+            groovy.json.JsonOutput.toJson(providers.gradleProperty('ovsaMapDraftUrl').orElse('').get())
         applicationId 'com.example.travelguide'
         minSdk 26
         targetSdk 35

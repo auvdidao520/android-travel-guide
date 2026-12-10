@@ -255,6 +255,19 @@ jobs:
           adb shell pkill -INT -x screenrecord || true
           wait "$recorder" || true
           adb pull /sdcard/travel-navigation.mp4 preview/06-navigation.mp4 || true
+      - name: Verify edit and explicit save of a map draft
+        run: |
+          set -euo pipefail
+          sh ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PovsaMapDraftUrl=http://127.0.0.1:9096/api/plan-trip
+          node tests/map-draft-ci-fixture.mjs &
+          fixture=$!
+          trap 'kill "$fixture" 2>/dev/null || true' EXIT
+          adb reverse tcp:9096 tcp:9096
+          adb install -r app/build/outputs/apk/debug/app-debug.apk
+          adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell pm clear com.example.travelguide
+          adb shell am instrument -w -e map_draft true com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/map-draft-result.txt
+          grep -F PASS_MAP_DRAFT_CONVERSATION /tmp/map-draft-result.txt
       - uses: actions/upload-artifact@v4
         with:
           name: android-itinerary-preview

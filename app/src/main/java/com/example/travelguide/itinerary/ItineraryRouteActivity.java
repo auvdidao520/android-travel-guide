@@ -25,6 +25,9 @@ public final class ItineraryRouteActivity extends Activity {
     private static final String ID = "route_itinerary_id";
     private static final String ORIGINAL = "route_before_edit";
     private static final String DRAFT = "route_unsaved_edit";
+    static final String REVISION = "map_draft_revision";
+    private String revision;
+    private ItineraryRoute originalDraft;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private LinearLayout rows;
     private TextView status, progressStatus;
@@ -41,15 +44,30 @@ public final class ItineraryRouteActivity extends Activity {
         return new Intent(host, ItineraryRouteActivity.class).putExtra(ID, id);
     }
 
+    static Intent editDraft(Activity host, ItineraryRoute draft, String revision) {
+        return new Intent(host, ItineraryRouteActivity.class)
+            .putExtra(DRAFT, draft.toJson()).putExtra(REVISION, revision);
+    }
+
+    static ItineraryRoute readDraftResult(Intent result, String expectedRevision) {
+        if (result == null || expectedRevision == null
+                || !expectedRevision.equals(result.getStringExtra(REVISION))) return null;
+        return ItineraryRoute.parse(result.getStringExtra(DRAFT));
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         id = getIntent().getLongExtra(ID, 0);
-        if (id <= 0) { finish(); return; }
+        if (id <= 0) {
+            revision = getIntent().getStringExtra(REVISION);
+            originalDraft = ItineraryRoute.parse(getIntent().getStringExtra(DRAFT));
+            if (!OvsaClient.text(revision, 128) || originalDraft == null) { finish(); return; }
+        }
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         LinearLayout body = TravelUi.column(this);
         body.setPadding(dp(16), dp(12), dp(16), dp(16));
-        body.addView(TravelUi.text(this, "地图行程", 25, TravelUi.INK, true));
+        body.addView(TravelUi.text(this, originalDraft == null ? "地图行程" : "地图草案", 25, TravelUi.INK, true));
         map = new ItineraryRouteMap(this);
         map.addTo(body);
         estimate = new ItineraryEstimatePanel(this, body, map);
@@ -70,17 +88,23 @@ public final class ItineraryRouteActivity extends Activity {
         rows = TravelUi.column(this);
         body.addView(rows);
         showOriginal = button("查看原始安排", v -> showOriginal());
+        showOriginal.setVisibility(originalDraft == null ? android.view.View.VISIBLE : android.view.View.GONE);
         showOriginal.setEnabled(false);
         body.addView(showOriginal);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(body);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        save = button("保存顺序和地点", v -> save());
+        save = button(originalDraft == null ? "保存顺序和地点" : "应用修改", v -> save());
         save.setEnabled(false);
         root.addView(save);
         setContentView(root);
 
-        load(state);
+        if (originalDraft == null) load(state);
+        else {
+            ItineraryRoute edited = state == null ? null : ItineraryRoute.parse(state.getString(DRAFT));
+            route = edited == null ? originalDraft : edited;
+            render();
+        }
     }
 
     private void load(Bundle state) {
@@ -115,10 +139,11 @@ public final class ItineraryRouteActivity extends Activity {
 
     private void render() {
         boolean dirty = dirty();
-        status.setText(dirty || entry.routeEdited ? "原始安排时间不会随手动编辑更新。" : "可调整顺序或从本机收藏替换一站。");
+        status.setText(originalDraft != null ? "未保存。可调整顺序，或从本机收藏替换一站。"
+            : dirty || entry.routeEdited ? "原始安排时间不会随手动编辑更新。" : "可调整顺序或从本机收藏替换一站。");
         save.setEnabled(dirty && !saving);
         ItineraryVisitProgress progress = visited == null ? null : new ItineraryVisitProgress(entry.route, visited);
-        renderProgress(progress, dirty);
+        if (originalDraft == null) renderProgress(progress, dirty);
         rows.removeAllViews();
         for (int i = 0; i < route.stops().size(); i++) {
             int index = i;
@@ -150,7 +175,9 @@ public final class ItineraryRouteActivity extends Activity {
             Button directions = button("路线", v -> chooseDirections(stop));
             directions.setContentDescription("用高德规划到 " + stop.name + " 的路线");
             directions.setEnabled(!saving);
-            for (Button control : new Button[]{up, down, replace, directions}) {
+            Button[] actions = originalDraft == null
+                ? new Button[]{up, down, replace, directions} : new Button[]{up, down, replace};
+            for (Button control : actions) {
                 controls.addView(control, new LinearLayout.LayoutParams(0, -2, 1));
             }
             item.addView(controls);
@@ -235,7 +262,8 @@ public final class ItineraryRouteActivity extends Activity {
     }
 
     private boolean dirty() {
-        return route != null && entry != null && !entry.routeJson.equals(route.toJson());
+        String before = originalDraft != null ? originalDraft.toJson() : entry == null ? null : entry.routeJson;
+        return route != null && before != null && !before.equals(route.toJson());
     }
 
     private void change(ItineraryRoute next) {
@@ -278,6 +306,11 @@ public final class ItineraryRouteActivity extends Activity {
 
     private void save() {
         if (saving || !dirty()) return;
+        if (originalDraft != null) {
+            setResult(RESULT_OK, new Intent().putExtra(DRAFT, route.toJson()).putExtra(REVISION, revision));
+            finish();
+            return;
+        }
         saving = true;
         ItineraryRoute proposed = route;
         DeviceItineraryStore.Entry before = entry;
@@ -347,7 +380,10 @@ public final class ItineraryRouteActivity extends Activity {
         super.onStop();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
-        if (dirty()) { state.putString(ORIGINAL, entry.routeJson); state.putString(DRAFT, route.toJson()); }
+        if (dirty()) {
+            if (entry != null) state.putString(ORIGINAL, entry.routeJson);
+            state.putString(DRAFT, route.toJson());
+        }
         super.onSaveInstanceState(state);
     }
     @Override protected void onDestroy() {

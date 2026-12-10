@@ -35,7 +35,7 @@ public final class OvsaClient {
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_.:-]{1,96}");
     private static final Pattern CLOCK = Pattern.compile("(?:[01][0-9]|2[0-3]):[0-5][0-9]");
     private final URL endpoint;
-    private final boolean demo;
+    private final boolean demo, mapDraft;
     private final int connectMs, readMs, totalMs;
 
     public static OvsaClient forHttps(String fullUrl) {
@@ -48,21 +48,31 @@ public final class OvsaClient {
         return new OvsaClient(fullUrl, true, CONNECT_MS, READ_MS, TOTAL_MS);
     }
 
+    public static OvsaClient forMapDraft(String fullUrl, boolean debugBuild) {
+        boolean local = debugBuild && fullUrl.startsWith("http://");
+        return new OvsaClient(fullUrl, local, CONNECT_MS, READ_MS, TOTAL_MS, true);
+    }
+
     OvsaClient(String fullUrl, boolean demo, int connectMs, int readMs, int totalMs) {
-        this.endpoint = endpoint(fullUrl, demo);
+        this(fullUrl, demo, connectMs, readMs, totalMs, false);
+    }
+
+    private OvsaClient(String fullUrl, boolean demo, int connectMs, int readMs, int totalMs, boolean mapDraft) {
+        this.mapDraft = mapDraft;
+        this.endpoint = endpoint(fullUrl, demo, mapDraft ? "/api/plan-trip" : "/api/itinerary");
         this.demo = demo;
         this.connectMs = connectMs;
         this.readMs = readMs;
         this.totalMs = totalMs;
     }
 
-    private static URL endpoint(String url, boolean demo) {
+    private static URL endpoint(String url, boolean demo, String expectedPath) {
         try {
             URI uri = URI.create(url);
             String host = uri.getHost();
             if ((demo ? !"http".equalsIgnoreCase(uri.getScheme()) : !"https".equalsIgnoreCase(uri.getScheme()))
                 || host == null || uri.getRawUserInfo() != null || uri.getRawQuery() != null
-                || uri.getRawFragment() != null || !"/api/itinerary".equals(uri.getRawPath())
+                || uri.getRawFragment() != null || !expectedPath.equals(uri.getRawPath())
                 || uri.getPort() == 0 || uri.getPort() > 65535) {
                 throw new IllegalArgumentException();
             }
@@ -152,6 +162,7 @@ public final class OvsaClient {
      * and requires the accompanying optional-preferences bridge version. No automatic retries.
      */
     public Plan plan(List<Poi> places, String preferences) throws Failure {
+        if (mapDraft) throw new Failure(Problem.INVALID_REQUEST, 0);
         final byte[] request;
         final Set<String> originalIds = new HashSet<>();
         try {
@@ -170,6 +181,23 @@ public final class OvsaClient {
         } catch (JSONException invalid) {
             throw new Failure(Problem.INVALID_REQUEST, 0);
         }
+        return exchange(request, json -> parse(json, originalIds));
+    }
+
+    MapDraftWire.Reply planMapDraft(ItineraryRoute selected, String goal) throws Failure {
+        if (!mapDraft || selected == null || !text(goal, 240)) throw new Failure(Problem.INVALID_REQUEST, 0);
+        final byte[] request;
+        try {
+            request = MapDraftWire.request(selected, goal).getBytes(StandardCharsets.UTF_8);
+        } catch (JSONException invalid) {
+            throw new Failure(Problem.INVALID_REQUEST, 0);
+        }
+        return exchange(request, json -> MapDraftWire.parse(json, selected));
+    }
+
+    private interface Decoder<T> { T read(String json) throws JSONException, Failure; }
+
+    private <T> T exchange(byte[] request, Decoder<T> decoder) throws Failure {
         if (request.length > MAX_REQUEST) throw new Failure(Problem.INVALID_REQUEST, 0);
 
         HttpURLConnection connection = null;
@@ -199,7 +227,7 @@ public final class OvsaClient {
                 throw new Failure(Problem.INVALID_REPLY, status);
             }
             try (InputStream in = connection.getInputStream()) {
-                return parse(readResponse(in, connection, deadline), originalIds);
+                return decoder.read(readResponse(in, connection, deadline));
             }
         } catch (Failure failure) {
             throw failure;
@@ -299,12 +327,12 @@ public final class OvsaClient {
         return new Plan(stops, legs, tips);
     }
 
-    private static void fields(JSONObject value, String... keys) throws Failure {
+    static void fields(JSONObject value, String... keys) throws Failure {
         if (value.length() != keys.length) throw badPlan();
         for (String key : keys) if (!value.has(key)) throw badPlan();
     }
 
-    private static String string(Object value) throws Failure {
+    static String string(Object value) throws Failure {
         if (!(value instanceof String)) throw badPlan();
         return (String) value;
     }
@@ -314,7 +342,7 @@ public final class OvsaClient {
         return Integer.parseInt(value.substring(0, 2)) * 60 + Integer.parseInt(value.substring(3));
     }
 
-    private static boolean text(String value, int max) {
+    static boolean text(String value, int max) {
         if (value == null || value.length() > max || value.trim().isEmpty()) return false;
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
@@ -323,5 +351,5 @@ public final class OvsaClient {
         return true;
     }
 
-    private static Failure badPlan() { return new Failure(Problem.INVALID_REPLY, 200); }
+    static Failure badPlan() { return new Failure(Problem.INVALID_REPLY, 200); }
 }
