@@ -142,5 +142,11 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
             this.route = ItineraryRoute.parse(routeJson);
             this.routeEdited = routeEdited;
         }
+
+        /** Local view of a route updateRoute() already committed, for when reading it back fails. */
+        Entry withSavedRoute(ItineraryRoute saved) {
+            return new Entry(id, saved.title(), preferences, snapshot, demo, createdAt,
+                saved.toJson(), true);
+        }
     }
 }

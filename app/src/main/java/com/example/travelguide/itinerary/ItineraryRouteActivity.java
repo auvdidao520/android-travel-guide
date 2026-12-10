@@ -279,25 +279,41 @@ public final class ItineraryRouteActivity extends Activity {
         if (saving || !dirty()) return;
         saving = true;
         ItineraryRoute proposed = route;
+        DeviceItineraryStore.Entry before = entry;
         String expected = entry.routeJson;
         render();
         io.execute(() -> {
+            boolean committed = false;
             DeviceItineraryStore.Entry updated = null;
             Set<String> persisted = null;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                if (store.updateRoute(id, expected, proposed)) {
-                    updated = store.get(id);
-                    if (updated != null) persisted = store.visits(id);
+                committed = store.updateRoute(id, expected, proposed);
+                if (committed) {
+                    // The route is already saved; a failed read-back must not be
+                    // reported as a failed save, or a retry would CAS against the
+                    // stale routeJson and could never succeed. Fall back to the
+                    // proposed route locally and leave visited null (the existing
+                    // "暂时无法读取到访进度" degradation) instead.
+                    try {
+                        updated = store.get(id);
+                        if (updated != null && updated.route == null) updated = null;
+                    } catch (RuntimeException ignored) { updated = null; }
+                    if (updated != null) {
+                        try {
+                            persisted = store.visits(id);
+                        } catch (RuntimeException ignored) { persisted = null; }
+                    }
                 }
             } catch (RuntimeException ignored) { /* Keep the unsaved draft available. */ }
+            boolean saved = committed;
             DeviceItineraryStore.Entry result = updated;
             Set<String> progress = persisted;
             runOnUiThread(() -> {
                 if (!active()) return;
                 saving = false;
-                if (result != null) {
-                    entry = result;
-                    route = result.route;
+                if (saved) {
+                    entry = result != null ? result : before.withSavedRoute(proposed);
+                    route = entry.route;
                     visited = progress;
                     render();
                     status.setText("已保存。手动编辑后未重新计算时间。");
