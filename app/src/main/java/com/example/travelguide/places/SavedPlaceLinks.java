@@ -21,8 +21,14 @@ public final class SavedPlaceLinks {
         try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
             for (Place place : db.list()) {
                 if (!place.hasCoordinates()) continue;
-                pins.add(new NotesStore.Pin(place.id, place.name));
-                if (pins.size() >= 40) break;
+                // One non-conforming saved place must not hide the whole list:
+                // truncate an over-long name, skip only the invalid entry.
+                try {
+                    pins.add(new NotesStore.Pin(place.id, pinLabel(place.name)));
+                } catch (IllegalArgumentException ignored) {
+                    continue;
+                }
+                if (pins.size() >= 100) break;
             }
         }
         return pins;
@@ -37,6 +43,15 @@ public final class SavedPlaceLinks {
             }
         }
         return stops;
+
+    /** Pin labels are capped at 120 chars; a longer POI name is truncated, not dropped. */
+    static String pinLabel(String name) {
+        if (name == null) return null;
+        String label = name.trim();
+        if (label.length() <= 120) return label;
+        int end = 120;
+        if (Character.isHighSurrogate(label.charAt(end - 1))) end--;
+        return label.substring(0, end).trim();
     }
 
     public static Intent openMap(Context app, String id) throws JSONException {
@@ -50,7 +65,7 @@ public final class SavedPlaceLinks {
                     .putStringArrayListExtra("names", names)
                     .putStringArrayListExtra("labels", labels)
                     .putExtra("coordinates", new double[]{place.longitude, place.latitude})
-                    .putExtra("configured", AMapGate.hasConfiguredKey(app));
+                    .putExtra("configured", AmapGate.hasConfiguredKey(app));
             }
         }
         return null;

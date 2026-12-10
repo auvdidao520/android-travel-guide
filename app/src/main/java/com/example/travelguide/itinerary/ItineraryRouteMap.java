@@ -21,7 +21,7 @@ import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.LatLngBounds;
 import com.amap.api.maps.model.MarkerOptions;
 import com.amap.api.maps.model.PolylineOptions;
-import com.example.travelguide.places.AMapGate;
+import com.example.travelguide.places.AmapGate;
 import com.example.travelguide.ui.TravelUi;
 
 import java.util.ArrayList;
@@ -57,12 +57,12 @@ final class ItineraryRouteMap extends FrameLayout {
     }
 
     private void startMap() {
-        if (!AMapGate.hasConfiguredKey(host)) { stateText("高德底图未配置，仍可编辑下方站点。"); return; }
-        if (!AMapGate.supportsMapAbi()) {
+        if (!AmapGate.hasConfiguredKey(host)) { stateText("高德底图未配置，仍可编辑下方站点。"); return; }
+        if (!AmapGate.supportsMapAbi()) {
             stateText("此设备不支持当前地图 SDK，仍可编辑站点。");
             return;
         }
-        if (!AMapGate.hasConsent(host)) {
+        if (!AmapGate.hasConsent(host)) {
             stateText("请先在「出行」启用高德地图。你仍可编辑下方站点。");
             return;
         }

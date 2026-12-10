@@ -8,6 +8,7 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 
 import com.example.travelguide.notes.NotesStore;
+import com.example.travelguide.notes.NoteExchangePreviewChecks;
 
 import java.io.ByteArrayInputStream;
 import java.io.OutputStream;
@@ -55,6 +56,7 @@ public final class LocalTravelChecks {
                 notes.save(id, "西湖测试", "一次离线图文验收", new NotesStore.Pin(pinId, "西湖测试"),
                     Collections.singletonList(photoId));
             }
+            NoteExchangePreviewChecks.roundTrip(app, id);
             try (NotesStore notes = new NotesStore(app)) {
                 NotesStore.Note reopened = notes.find(id);
                 require(reopened != null && pinId.equals(reopened.pin.id), "note pin links by id");

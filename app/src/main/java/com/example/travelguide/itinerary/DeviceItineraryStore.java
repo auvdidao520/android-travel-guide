@@ -19,7 +19,7 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         this(context, "device_itineraries.db");
     }
 
-    DeviceItineraryStore(Context context, String databaseName) {
+    public DeviceItineraryStore(Context context, String databaseName) {
         super(context.getApplicationContext(), databaseName, null, 2);
     }
 
@@ -44,9 +44,7 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
     }
 
     void save(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
-        if (title == null || title.trim().isEmpty() || title.length() > 500
-                || preferences == null || preferences.length() > 500 || snapshot == null
-                || snapshot.trim().isEmpty() || snapshot.length() > 10_000) {
+        if (!ItineraryEntry.isValid(title, preferences, snapshot)) {
             throw new IllegalArgumentException("Invalid itinerary");
         }
         ContentValues row = new ContentValues();
