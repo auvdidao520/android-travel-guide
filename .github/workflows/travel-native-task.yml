@@ -1,0 +1,37 @@
+name: Travel native task contract
+
+on:
+  pull_request:
+    paths:
+      - 'server/check-ovsa-task.mjs'
+      - 'server/plan-trip-*.mjs'
+      - 'server/contract.mjs'
+      - '.github/workflows/travel-native-task.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-task-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: volcengine/OpenViking
+          ref: 20011d8db4f3ffba82ffe31d7f4657b3b5c63569
+          path: .ovsa-fixture
+          sparse-checkout: superagent
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install the fixed upstream daemon dependencies
+        working-directory: .ovsa-fixture/superagent
+        run: npm ci --ignore-scripts --no-audit --no-fund --workspace @ov-superagent/daemon
+      - name: Verify native task dispatch and return to the originating message
+        run: node server/check-ovsa-task.mjs "${GITHUB_WORKSPACE}/.ovsa-fixture"

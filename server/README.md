@@ -61,6 +61,15 @@ node --test
 node check-ovsa-interop.mjs C:/absolute/path/openviking
 ```
 
+### 原生 Worker 派工和文件回传探针（#39）
+
+`node server/check-ovsa-task.mjs /path/to/openviking` 使用固定上游提交
+[`20011d8`](https://github.com/volcengine/OpenViking/commit/20011d8db4f3ffba82ffe31d7f4657b3b5c63569)
+的 `ActionService`、`TaskManager` 和 SQLite：接受外部 Connector 形状的事件、创建原生 Task、拒绝重复占用和 Worker 直接发送、先运行结构化 `plan_trip`、用原生 Worker 权限报一个本地草案文件、再由 Router 沿原消息回同一会话并结清报告。
+探针只使用临时目录；模型、道路查询、最后一跳 Connector 接收端均为测试夹具，且报告没有道路几何。
+它不证明安装包已注册 Worker 工具，也不证明生产 Connector 已接文件或安卓已显示草案。
+CI 安装固定源码的依赖（禁用安装脚本），不会运行实际的 OVSA runtime、启动钉钉或读取部署配置。
+
 若要真实联调，使用一个有授权的**独立课程 OVSA 实例**，带独立数据目录、工作目录和模型配置；不要附加到日常聊天或生产实例。OVSA 对话状态归实例管理，本 HTTP adapter 不存用户会话，但不声称 OVSA 不记录请求。仅发送公开示例 POI，勿使用真实用户信息。HTTP 仅绑 `127.0.0.1`，没有面向多用户的认证，不要公网暴露。
 
 将以下配置对象中的对应字段合并到专用实例的配置中。 `connectors` 如有其它课程渠道，保留现有值并追加 `travel-planner`。保留专用实例原 `channel`；本实现只接收行程请求的回复，不支持主动通知。Ark / Volc runtime 按上游文档不支持外部 Connector。
