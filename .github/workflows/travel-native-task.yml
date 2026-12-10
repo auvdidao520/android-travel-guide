@@ -36,4 +36,6 @@ jobs:
         working-directory: .ovsa-fixture/superagent
         run: npm ci --ignore-scripts --no-audit --no-fund --workspace @ov-superagent/daemon
       - name: Verify native task dispatch and return to the originating message
-        run: node server/check-ovsa-task.mjs "${GITHUB_WORKSPACE}/.ovsa-fixture"
+        run: |
+          node server/check-ovsa-task.mjs "${GITHUB_WORKSPACE}/.ovsa-fixture"
+          node server/check-ovsa-task.mjs "${GITHUB_WORKSPACE}/.ovsa-fixture" --async

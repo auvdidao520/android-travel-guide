@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
@@ -8,6 +10,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { executePlanTrip } from './plan-trip-executor.mjs';
 
 const checkout = process.argv[2];
+const asynchronous = process.argv.includes('--async');
+const authorization = asynchronous ? 'Bearer ' + randomBytes(32).toString('base64url') : undefined;
 if (!checkout) throw new Error('Usage: node server/check-ovsa-task.mjs /path/to/openviking');
 const daemon = resolve(checkout, 'superagent/packages/daemon/src');
 const load = (name) => import(pathToFileURL(join(daemon, name)));
@@ -45,15 +49,33 @@ try {
   }, { projectDir: workspace, dataDir: folder, tempDir, maxEventBytes: 1_000_000, logLevel: 'error' }, registry, logger);
   const { manifest } = await processBridge.preflight();
   assert.ok(manifest.actions['message.reply'].content.includes('file'));
-  let saveEvent;
+  let saveEvent, eventCount = 0;
   const nextEvent = new Promise((accept) => { saveEvent = accept; });
-  await processBridge.startSubscription(saveEvent, () => {});
-  const response = fetch('http://127.0.0.1:' + port + '/api/plan-trip', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request),
-    signal: AbortSignal.timeout(5_000),
+  await processBridge.startSubscription((event) => { eventCount++; saveEvent(event); }, () => {});
+  const endpoint = 'http://127.0.0.1:' + port + '/api/plan-trip';
+  const submit = () => fetch(endpoint, {
+    method: 'POST', body: JSON.stringify(request), signal: AbortSignal.timeout(5_000),
+    headers: { 'content-type': 'application/json', ...(asynchronous && { authorization, prefer: 'respond-async' }) },
   });
-  const event = await Promise.race([nextEvent, response.then(() => null)]);
+  const poll = (auth = {}) => fetch(endpoint + '/status', { headers: auth, signal: AbortSignal.timeout(5_000) });
+  const response = submit();
+  const event = await Promise.race([
+    nextEvent,
+    asynchronous ? delay(5_000, null, { ref: false }) : response.then(() => null),
+  ]);
   assert.ok(event, 'the mobile HTTP route must produce an accepted Connector event first');
+  if (asynchronous) {
+    assert.ok(!JSON.stringify(event).includes(authorization.slice(7)));
+    const accepted = await response;
+    assert.equal(accepted.status, 202);
+    assert.deepEqual(await accepted.json(), { state: 'awaiting_reply' });
+    const duplicate = await submit();
+    assert.equal(duplicate.status, 202);
+    await duplicate.json();
+    const unknown = await poll();
+    assert.equal(unknown.status, 404);
+    await unknown.json();
+  }
   const message = event.message.id;
   const chat = event.conversation.id;
   const { request: received, revision } = JSON.parse(event.content.text.split('\n').at(-1));
@@ -135,13 +157,15 @@ try {
   // The Router invokes the real Core's file snapshot and original-message route.
   await call('reply_message', { source: connector, message_id: message, decision_id: row.eventId,
     file_path: file, task_ids: [id] });
-  const reply = await response;
+  const reply = asynchronous ? await poll({ authorization }) : await response;
   assert.equal(reply.status, 200);
   assert.deepEqual(await reply.json(), { draft: draft.draft });
   const settled = store.db.prepare('SELECT settled_by FROM task_report_deliveries').all();
   assert.equal(settled.length, 1);
   assert.equal(settled[0].settled_by, 'reply_message');
-  console.log('PASS: real mobile HTTP + Connector process, native task and file reply (no real model, map or app).');
+  assert.equal(eventCount, 1);
+  console.log('PASS: ' + (asynchronous ? 'asynchronous receipt' : 'blocking HTTP')
+    + ' + Connector process, native task and file reply (no real model, map or app).');
 } finally {
   tasks?.shutdown();
   inbox?.stop();
