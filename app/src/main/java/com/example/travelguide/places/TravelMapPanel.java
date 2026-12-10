@@ -3,54 +3,99 @@ package com.example.travelguide.places;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
-import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 
+import com.amap.api.maps.AMap;
 import com.amap.api.maps.CameraUpdateFactory;
 import com.amap.api.maps.MapView;
-import com.amap.api.maps.MapsInitializer;
 import com.amap.api.maps.model.LatLng;
+import com.amap.api.maps.model.Marker;
+import com.amap.api.maps.model.MarkerOptions;
 import com.example.travelguide.ui.TravelUi;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** Owns the live AMap surface and reports honest disabled states without creating a fake map. */
 public final class TravelMapPanel extends FrameLayout {
-    private static final String CONSENT_STORE = "travel_amap";
-    private static final String CONSENT_KEY = "sdk_consent";
     private static final String MAP_STATE = "home_native_map";
-    private static final String PRIVACY = "https://lbs.amap.com/api/compliance-center/protocols/privacy";
     private static final long LOAD_WAIT_MS = 12_000L;
+    private static final String PIN_OPEN = "home_travel_pins_open";
+    private static final String DEVICE_OWNER = "device-local";
+    private static final int OPEN_PIN_FILE = 7712;
 
     private final Activity host;
     private final Button state;
+    private final FrameLayout mapSurface;
+    private final LinearLayout pinPanel;
+    private final LinearLayout pinRows;
+    private final Button pinToggle;
+    private final Button importButton;
+    private final TextView pinStatus;
+    private final PlaceStore pinStore;
+    private final ExecutorService pinIo = Executors.newSingleThreadExecutor();
+    private final Map<String, Marker> markers = new HashMap<>();
+    private List<Place> pins = new ArrayList<>();
     private final Runnable loadTimeout = this::slowLoad;
     private MapView mapView;
+    private AlertDialog dialog;
     private boolean resumed, destroyed, ready;
 
     public TravelMapPanel(Activity host, Bundle savedState) {
         super(host);
         this.host = host;
         setBackgroundColor(0xffeaf0f4);
+        pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
+        LinearLayout body = TravelUi.column(host);
+        addView(body, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        mapSurface = new FrameLayout(host);
+        body.addView(mapSurface, new LinearLayout.LayoutParams(-1, 0, 1));
+        pinToggle = button("", v -> togglePins(pinPanelIsClosed()));
+        body.addView(pinToggle, new LinearLayout.LayoutParams(-1, -2));
+        pinPanel = TravelUi.column(host);
+        pinPanel.setBackgroundColor(TravelUi.WHITE);
+        pinPanel.setPadding(dp(8), 0, dp(8), dp(4));
+        body.addView(pinPanel, new LinearLayout.LayoutParams(-1, -2));
+        pinStatus = TravelUi.text(host, "正在读取本机标记点…", 13, TravelUi.INK, false);
+        pinPanel.addView(pinStatus);
+        importButton = button("导入标记 JSON", v -> choosePinFile());
+        pinPanel.addView(importButton);
+        ScrollView pinScroll = new ScrollView(host);
+        pinRows = TravelUi.column(host);
+        pinScroll.addView(pinRows);
+        pinPanel.addView(pinScroll, new LinearLayout.LayoutParams(-1, dp(128)));
+        togglePins(savedState != null && savedState.getBoolean(PIN_OPEN));
         state = new Button(host);
         TravelUi.soften(host, state, TravelUi.WHITE, TravelUi.INK, 20);
         LayoutParams center = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
             Gravity.CENTER);
-        addView(state, center);
-        if (!hasConfiguredKey()) {
+        mapSurface.addView(state, center);
+        if (!AmapGate.hasConfiguredKey(host)) {
             state("高德地图未配置", v -> details("高德地图未配置",
                 "此测试包没有高德 Android SDK Key。需用绑定应用包名和签名的 Key 重新构建。"));
-        } else if (!supportsMapAbi()) {
+        } else if (!AmapGate.supportsMapAbi()) {
             state("此设备不支持原生地图", v -> details("暂不能显示高德地图",
                 "当前地图 SDK 只随应用提供 ARM 原生库，请使用支持的安卓设备。"));
-        } else if (hasConsent()) {
+        } else if (AmapGate.hasConsent(host)) {
             startMap(savedState == null ? null : savedState.getBundle(MAP_STATE));
         } else {
             state("启用高德地图", v -> askConsent());
@@ -58,32 +103,30 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void askConsent() {
-        new AlertDialog.Builder(host)
+        showDialog(new AlertDialog.Builder(host)
             .setTitle("高德地图")
             .setMessage("本页使用高德地图 SDK 联网加载地图，不读取当前位置。请查看高德隐私政策后决定是否启用。")
             .setNeutralButton("隐私政策", (d, w) -> {
-                try { host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY))); }
+                try { host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AmapGate.PRIVACY_URL))); }
                 catch (ActivityNotFoundException e) {
                     Toast.makeText(host, "没有可打开政策的浏览器", Toast.LENGTH_SHORT).show();
                 }
             })
             .setNegativeButton("暂不启用", null)
             .setPositiveButton("同意并启用", (d, w) -> {
-                host.getSharedPreferences(CONSENT_STORE, Context.MODE_PRIVATE)
-                    .edit().putBoolean(CONSENT_KEY, true).apply();
+                AmapGate.grantConsent(host);
                 startMap(null);
-            }).show();
+            }));
     }
 
     private void startMap(Bundle restoredState) {
-        if (destroyed || mapView != null || !hasConfiguredKey() || !supportsMapAbi() || !hasConsent()) return;
+        if (destroyed || mapView != null || !AmapGate.hasConfiguredKey(host)
+                || !AmapGate.supportsMapAbi() || !AmapGate.hasConsent(host)) return;
         ready = false;
         state("地图加载中", v -> details("正在加载", "地图绘制需要网络。"));
         MapView candidate = null;
         try {
-            Context app = host.getApplicationContext();
-            MapsInitializer.updatePrivacyShow(app, true, true);
-            MapsInitializer.updatePrivacyAgree(app, true);
+            AmapGate.initMapPrivacy(host.getApplicationContext());
             candidate = new MapView(host);
             candidate.onCreate(restoredState);
             MapView current = candidate;
@@ -94,14 +137,19 @@ public final class TravelMapPanel extends FrameLayout {
             if (restoredState == null) {
                 map.moveCamera(CameraUpdateFactory.newLatLngZoom(new LatLng(30.2505, 120.1505), 12f));
             }
+            map.setOnMapLongClickListener(point -> host.runOnUiThread(() -> {
+                if (active() && ready && mapView == current) addPin(point);
+            }));
             map.setOnMapLoadedListener(() -> host.runOnUiThread(() -> {
                 if (!destroyed && mapView == current) {
                     ready = true;
                     removeCallbacks(loadTimeout);
                     state.setVisibility(View.GONE);
+                    updatePinStatus();
+                    renderMarkers();
                 }
             }));
-            addView(candidate, 0, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+            mapSurface.addView(candidate, 0, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
             if (resumed) {
                 candidate.onResume();
                 if (!ready) postDelayed(loadTimeout, LOAD_WAIT_MS);
@@ -128,6 +176,7 @@ public final class TravelMapPanel extends FrameLayout {
 
     public void resumeMap() {
         resumed = true;
+        refreshPins();
         if (mapView == null) return;
         mapView.onResume();
         if (!ready) {
@@ -143,14 +192,22 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     public void saveMap(Bundle state) {
+        state.putBoolean(PIN_OPEN, !pinPanelIsClosed());
         if (mapView == null) return;
         Bundle saved = new Bundle();
         mapView.onSaveInstanceState(saved);
         state.putBundle(MAP_STATE, saved);
     }
 
+    public void lowMemoryMap() {
+        if (mapView != null) mapView.onLowMemory();
+    }
+
     public void destroyMap() {
         destroyed = true;
+        dismissDialog();
+        pinIo.execute(pinStore::close);
+        pinIo.shutdown();
         removeCallbacks(loadTimeout);
         MapView old = mapView;
         mapView = null;
@@ -159,29 +216,237 @@ public final class TravelMapPanel extends FrameLayout {
 
     private void release(MapView view) {
         if (view == null) return;
-        removeView(view);
+        markers.clear();
+        mapSurface.removeView(view);
         try { view.onDestroy(); }
         catch (RuntimeException | LinkageError ignored) { /* A failed map initialization may not have a renderer. */ }
     }
 
-    private boolean hasConsent() {
-        return host.getSharedPreferences(CONSENT_STORE, Context.MODE_PRIVATE).getBoolean(CONSENT_KEY, false);
+    private Button button(String label, OnClickListener action) {
+        Button b = new Button(host);
+        b.setText(label);
+        b.setOnClickListener(action);
+        TravelUi.soften(host, b, TravelUi.WHITE, TravelUi.BLUE, 12);
+        return b;
     }
 
-    private boolean hasConfiguredKey() {
+    private int dp(int value) { return TravelUi.dp(host, value); }
+
+    private boolean active() { return !destroyed && !host.isFinishing() && !host.isDestroyed(); }
+
+    private boolean pinPanelIsClosed() { return pinPanel.getVisibility() != View.VISIBLE; }
+
+    private void togglePins(boolean open) {
+        pinPanel.setVisibility(open ? View.VISIBLE : View.GONE);
+        updateToggle();
+    }
+
+    private void updateToggle() {
+        pinToggle.setText((pinPanelIsClosed() ? "展开标记点" : "收起标记点") + "（" + pins.size() + "）");
+    }
+
+    private void updatePinStatus() {
+        pinStatus.setText(ready ? "长按地图可添加标记，也可导入 JSON。"
+                : "原生地图可用后才能长按添加；现在仍能导入和查看已保存标记。");
+    }
+
+    private void refreshPins() {
+        if (!active()) return;
+        pinIo.execute(() -> {
+            try {
+                List<Place> stored = pinStore.list();
+                host.runOnUiThread(() -> { if (active()) showPins(stored); });
+            } catch (Exception error) {
+                host.runOnUiThread(() -> { if (active()) pinStatus.setText("读取本机标记点失败。"); });
+            }
+        });
+    }
+
+    private void showPins(List<Place> stored) {
+        pins = stored;
+        updateToggle();
+        updatePinStatus();
+        pinRows.removeAllViews();
+        if (pins.isEmpty()) {
+            pinRows.addView(TravelUi.text(host, "本机还没有标记点。", 15, TravelUi.INK, false));
+        }
+        for (Place place : pins) {
+            String label = place.demo ? place.name + "（示例）" : place.name;
+            pinRows.addView(button(label, v -> focusPin(place)), new LinearLayout.LayoutParams(-1, -2));
+        }
+        renderMarkers();
+    }
+
+    private void renderMarkers() {
+        if (!ready || mapView == null) return;
         try {
-            ApplicationInfo info = host.getPackageManager().getApplicationInfo(host.getPackageName(),
-                PackageManager.GET_META_DATA);
-            String key = info.metaData == null ? null : info.metaData.getString("com.amap.api.v2.apikey");
-            return key != null && !key.trim().isEmpty();
-        } catch (PackageManager.NameNotFoundException ignored) {
-            return false;
+            AMap map = mapView.getMap();
+            for (Marker marker : markers.values()) marker.remove();
+            markers.clear();
+            for (Place place : pins) {
+                if (!place.hasCoordinates()) continue;
+                String subtitle = place.description.isEmpty() ? place.address : place.description;
+                if (place.demo) subtitle = "本地示例 · " + subtitle;
+                Marker marker = map.addMarker(new MarkerOptions().position(coordinates(place))
+                        .title(place.name).snippet(subtitle));
+                if (marker != null) markers.put(place.id, marker);
+            }
+        } catch (RuntimeException | LinkageError error) {
+            pinStatus.setText("地图标记暂时无法刷新，已保存内容仍在列表。");
         }
     }
 
-    private static boolean supportsMapAbi() {
-        String arch = System.getProperty("os.arch", "");
-        return arch.startsWith("arm") || arch.equals("aarch64");
+    private static LatLng coordinates(Place place) {
+        return new LatLng(place.latitude, place.longitude);
+    }
+
+    private void focusPin(Place place) {
+        if (ready && mapView != null && place.hasCoordinates()) {
+            try {
+                mapView.getMap().animateCamera(CameraUpdateFactory.newLatLngZoom(coordinates(place), 16f));
+                Marker marker = markers.get(place.id);
+                if (marker != null) {
+                    marker.showInfoWindow();
+                    return;
+                }
+            } catch (RuntimeException | LinkageError ignored) { /* Offline detail is still available. */ }
+        }
+        String content = place.description.isEmpty() ? place.address : place.description;
+        if (content.isEmpty()) content = "未提供备注。";
+        if (place.hasCoordinates()) content += "\n\n坐标（GCJ-02）："
+                + place.latitude + ", " + place.longitude;
+        AlertDialog.Builder dialog = new AlertDialog.Builder(host)
+                .setTitle(place.name).setMessage(content).setPositiveButton("关闭", null);
+        if (place.hasCoordinates()) dialog.setNeutralButton("用高德地图打开", (d, w) -> openPinExternally(place));
+        dialog.show();
+    }
+
+    private void openPinExternally(Place place) {
+        Uri uri = Uri.parse("https://uri.amap.com/marker").buildUpon()
+                .appendQueryParameter("position", place.longitude + "," + place.latitude)
+                .appendQueryParameter("name", place.name).appendQueryParameter("coordinate", "gaode")
+                .appendQueryParameter("callnative", "1").build();
+        try { host.startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
+        catch (ActivityNotFoundException error) { toast("没有可打开高德地图的应用"); }
+    }
+
+    private void addPin(LatLng position) {
+        LinearLayout form = TravelUi.column(host);
+        form.setPadding(dp(18), dp(6), dp(18), 0);
+        EditText name = new EditText(host);
+        name.setHint("名称（必填）");
+        name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        name.setSingleLine(true);
+        name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(MapPinCodec.MAX_NAME)});
+        form.addView(name);
+        EditText note = new EditText(host);
+        note.setHint("备注（选填）");
+        note.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        note.setMaxLines(4);
+        note.setFilters(new InputFilter[]{new InputFilter.LengthFilter(MapPinCodec.MAX_NOTE)});
+        form.addView(note);
+        AlertDialog editor = new AlertDialog.Builder(host).setTitle("添加标记点").setView(form)
+                .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
+        editor.setOnShowListener(d -> {
+            Button save = editor.getButton(AlertDialog.BUTTON_POSITIVE);
+            save.setOnClickListener(v -> {
+                Place point;
+                try {
+                    point = MapPinCodec.point(name.getText().toString(), note.getText().toString(),
+                            position.latitude, position.longitude);
+                } catch (IllegalArgumentException error) {
+                    name.setError(error.getMessage());
+                    return;
+                }
+                save.setEnabled(false);
+                pinIo.execute(() -> {
+                    try {
+                        boolean inserted = pinStore.save(point);
+                        host.runOnUiThread(() -> {
+                            if (!active()) return;
+                            editor.dismiss();
+                            toast(inserted ? "标记点已保存" : "相同标记已存在");
+                            togglePins(true);
+                            refreshPins();
+                        });
+                    } catch (Exception error) {
+                        host.runOnUiThread(() -> {
+                            if (!active() || !editor.isShowing()) return;
+                            save.setEnabled(true);
+                            toast("保存失败，请重试");
+                        });
+                    }
+                });
+            });
+        });
+        editor.show();
+    }
+
+    private void choosePinFile() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        // Some document providers label JSON as text or a generic byte stream. The parser validates content.
+        picker.setType("*/*");
+        try { host.startActivityForResult(picker, OPEN_PIN_FILE); }
+        catch (ActivityNotFoundException error) { toast("设备未提供文件选择器"); }
+    }
+
+    /** MainActivity forwards results here; no other Activity or storage permission is required. */
+    public boolean handleActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != OPEN_PIN_FILE) return false;
+        if (resultCode != Activity.RESULT_OK || data == null || !active()) return true;
+        Uri uri = data.getData();
+        if (uri == null || !"content".equals(uri.getScheme())) {
+            toast("请选择一个标记 JSON 文件");
+            return true;
+        }
+        importButton.setEnabled(false);
+        pinIo.execute(() -> importPins(uri));
+        return true;
+    }
+
+    private void importPins(Uri uri) {
+        List<Place> incoming;
+        try {
+            try (InputStream in = host.getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("无法打开文件");
+                incoming = MapPinCodec.read(in);
+            }
+        } catch (MapPinCodec.InvalidFile error) {
+            host.runOnUiThread(() -> {
+                if (!active()) return;
+                importButton.setEnabled(true);
+                toast("未导入：" + error.getMessage());
+            });
+            return;
+        } catch (IOException | RuntimeException error) {
+            host.runOnUiThread(() -> {
+                if (!active()) return;
+                importButton.setEnabled(true);
+                toast("未导入：无法访问文件");
+            });
+            return;
+        }
+        try {
+            int count = pinStore.saveAll(incoming);
+            host.runOnUiThread(() -> {
+                if (!active()) return;
+                importButton.setEnabled(true);
+                togglePins(true);
+                toast("新增 " + count + " 个，已存在 " + (incoming.size() - count) + " 个");
+                refreshPins();
+            });
+        } catch (Exception error) {
+            host.runOnUiThread(() -> {
+                if (!active()) return;
+                importButton.setEnabled(true);
+                toast("未导入：保存标记失败");
+            });
+        }
+    }
+
+    private void toast(String text) {
+        Toast.makeText(host, text, Toast.LENGTH_LONG).show();
     }
 
     private void state(String title, OnClickListener click) {
@@ -191,6 +456,22 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void details(String title, String content) {
-        new AlertDialog.Builder(host).setTitle(title).setMessage(content).setPositiveButton("关闭", null).show();
+        showDialog(new AlertDialog.Builder(host).setTitle(title).setMessage(content)
+            .setPositiveButton("关闭", null));
+    }
+
+    /** Keeps a reference so destroyMap() can dismiss instead of leaking the window on rotation. */
+    private void showDialog(AlertDialog.Builder builder) {
+        dismissDialog();
+        AlertDialog shown = builder.create();
+        dialog = shown;
+        shown.setOnDismissListener(d -> { if (dialog == shown) dialog = null; });
+        shown.show();
+    }
+
+    private void dismissDialog() {
+        AlertDialog open = dialog;
+        dialog = null;
+        if (open != null && open.isShowing()) open.dismiss();
     }
 }

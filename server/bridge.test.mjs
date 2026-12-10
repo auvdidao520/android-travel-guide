@@ -189,3 +189,39 @@ test('accept a case-insensitive localhost Host header', async (t) => {
   });
   assert.equal(status, 200);
 });
+
+test('oversized protocol line settles the pending request with 502 instead of hanging', async (t) => {
+  const { itinerary, event, bridge } = await start(t);
+  const result = itinerary();
+  const sent = await event();
+  const huge = JSON.stringify(answer(sent.message.id, 'x'.repeat(64_001)));
+  assert.ok(huge.length > 64_000);
+  const res = bridge.handleOversizedLine(huge);
+  assert.equal(res.type, 'RESULT');
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'request_too_large');
+  await checkError(await result, 502, 'ovsa_reply_too_large');
+  // The slot is free again: a fresh trip is accepted and can be answered.
+  const retry = itinerary();
+  const resent = await event();
+  await bridge.handle(answer(resent.message.id, JSON.stringify(fixture)));
+  assert.equal((await retry).status, 200);
+});
+
+test('oversized stdin line gets an error RESULT, not silence', async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  const flow = runConnector({ input, output, port: 0 });
+  const lines = createInterface({ input: output })[Symbol.asyncIterator]();
+  const huge = JSON.stringify({ ...req('action'), payload: { blob: 'x'.repeat(64_001) } });
+  input.write(huge + '\n');
+  const res = JSON.parse((await lines.next()).value);
+  assert.equal(res.type, 'RESULT');
+  assert.equal(res.request_id, 'action');
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'request_too_large');
+  input.write(JSON.stringify(req('stop')) + '\n');
+  assert.equal(JSON.parse((await lines.next()).value).ok, true);
+  await flow;
+  output.end();
+  await lines.return();
+});
