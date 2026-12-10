@@ -31,6 +31,9 @@ final class ItineraryRoads {
 
     int legCount() { return adjacent.size(); }
 
+    /** Drop every queried road; the route itself stays so a new explicit query can redraw. */
+    void clear() { results.clear(); }
+
     boolean reset(RouteEstimate.Segment segment, RouteEstimate.Mode visibleMode) {
         var previous = results.remove(Leg.of(segment));
         return previous != null && previous.containsKey(visibleMode);

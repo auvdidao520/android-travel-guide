@@ -33,6 +33,7 @@ final class ItineraryEstimatePanel {
     interface RoadListener {
         void onRouteQuery(RouteEstimate.Segment segment);
         void onRoadResult(RouteEstimate.Segment segment, RouteEstimate.Mode mode, RouteEstimate.Result result);
+        void onInvalidate();
     }
 
     private static final long TIMEOUT_MS = 12_000;
@@ -62,13 +63,20 @@ final class ItineraryEstimatePanel {
     }
 
     void show(ItineraryRoute next, boolean enabled) {
-        if (route != next) invalidate();
+        // Editing keeps roads for surviving directed legs; only the single-segment estimate goes.
+        if (route != next) clearEstimate();
         route = next;
         button.setVisibility(next.stops().size() > 1 ? View.VISIBLE : View.GONE);
         button.setEnabled(enabled);
     }
 
+    /** Leaving the screen drops the estimate and the drawn roads together. */
     void invalidate() {
+        clearEstimate();
+        roads.onInvalidate();
+    }
+
+    private void clearEstimate() {
         if (picker != null) picker.dismiss();
         stopTimer();
         estimate.clear();
@@ -101,7 +109,7 @@ final class ItineraryEstimatePanel {
 
     private void request(RouteEstimate.Segment segment) {
         if (segment.samePoint()) {
-            invalidate();
+            clearEstimate();
             setStatus(segment.label() + "\n起点和终点坐标相同，无法查询用时。");
             return;
         }

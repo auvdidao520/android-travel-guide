@@ -111,6 +111,14 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         if (roads.receive(segment, resultMode, result) && ready && resultMode == mode) draw(first);
     }
 
+    @Override public void onInvalidate() {
+        if (closed) return;
+        roads.clear();
+        // Roads were only ever drawn once the map was ready, so an unready map has
+        // no stale overlay or "已绘制" status to retract; draw() reports 未绘制 on load.
+        if (ready) draw(false);
+    }
+
     private void startMap() {
         if (!hasKey(host)) { stateText("高德底图未配置，仍可编辑下方站点。"); return; }
         String arch = System.getProperty("os.arch", "");

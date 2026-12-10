@@ -72,6 +72,11 @@ final class ItineraryRoadsHostTest {
         if (estimates.finish(active, DRIVE, droveAB)) roads.receive(ab, DRIVE, droveAB);
         check(roads.visible(DRIVE).equals(List.of(droveAB)),
             "late callback after request switch never adds geometry to other leg");
+        roads.clear();
+        check(roads.legCount() == 2 && roads.visible(WALK).isEmpty() && roads.visible(DRIVE).isEmpty(),
+            "departure invalidation clears every leg and mode but keeps the route");
+        check(roads.receive(ab, WALK, walkedAB) && roads.visible(WALK).equals(List.of(walkedAB)),
+            "an explicit query after invalidation can draw again");
         roads.show(ItineraryRoute.ordered(List.of(a), List.of("A")));
         check(roads.legCount() == 0 && roads.visible(WALK).isEmpty() && roads.visible(DRIVE).isEmpty(),
             "single stop has no road overlays");
