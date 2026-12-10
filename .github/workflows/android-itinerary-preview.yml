@@ -84,6 +84,7 @@ jobs:
           grep -F PASS_ITINERARY_VISITS /tmp/history-test.txt
           grep -F PASS_NOTE_EXCHANGE /tmp/history-test.txt
           grep -F PASS_ROUTE_MIGRATION /tmp/history-test.txt
+          grep -F PASS_ITINERARY_FILE_COPY /tmp/history-test.txt
           # The isolation check cleans up after itself and leaves no login behind,
           # so establish the UI flow's signed-in account explicitly (throwaway emulator only).
           adb shell am instrument -w -e seed_username ci_preview -e seed_password CiPreview2026 com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/seed-login.txt
