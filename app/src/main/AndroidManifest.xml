@@ -16,6 +16,7 @@
         <activity android:name=".notes.TravelNotesActivity" android:exported="false" />
         <activity android:name=".DeviceProfileActivity" android:exported="false" />
         <activity android:name=".itinerary.ItineraryRouteActivity" android:exported="false" />
+        <activity android:name=".itinerary.ItineraryDaysActivity" android:exported="false" />
         <activity android:name=".itinerary.ItineraryHistoryActivity" android:exported="false" />
         <activity android:name=".places.PlacesActivity" android:exported="false" />
         <activity android:name=".places.PlacesMapActivity" android:exported="false" />

@@ -42,7 +42,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 report.putString("result", "PASS_SEED_LOGIN");
             } else {
                 checkIsolation();
-                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY");
+                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT");
             }
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
@@ -115,6 +115,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             LocalTravelChecks.run(context);
             checkRouteMigration(context);
             ItineraryVisitStoreCheck.run(context);
+            checkDayLayout(context);
             checkFileCopy(context);
         } finally {
             Arrays.fill(password, '\0');
@@ -163,6 +164,50 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     "reopen reads edits without overwriting original times");
             }
         } finally { target.deleteDatabase(database); }
+    }
+
+    private static void checkDayLayout(Context context) {
+        String database = "multi-day-" + System.nanoTime() + ".db";
+        try {
+            long id;
+            try (DeviceItineraryStore store = new DeviceItineraryStore(context, database)) {
+                var a = new ItineraryRoute.Stop("A", "地点甲", 120.12, 30.25);
+                var b = new ItineraryRoute.Stop("B", "地点乙", 120.17, 30.26);
+                var route = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+                store.save("old", "偏好", "09:00 原计划", false, route);
+                id = store.list().get(0).id;
+                var before = ItineraryDayStore.load(store, id);
+                require(before.days.days.size() == 1 && before.stored == null, "old route defaults to one day");
+                require(!ItineraryDayStore.hasSchedule(store, id), "export gate open before day layout");
+                var multi = before.days.add("第二天", java.time.LocalDate.of(2030, 1, 2), route)
+                    .move("B", 1, route);
+                require(ItineraryDayStore.save(store, before, multi) == ItineraryDayStore.Result.SAVED, "save");
+                require(ItineraryDayStore.hasSchedule(store, id),
+                    "export gate refuses day-scheduled trip instead of dropping its layout");
+                require(ItineraryDayStore.save(store, before, before.days) == ItineraryDayStore.Result.CHANGED,
+                    "stale editor cannot overwrite");
+                try {
+                    store.updateRoute(id, before.entry.routeJson, route.move(1, 0));
+                    throw new AssertionError("old editor cannot change frozen route");
+                } catch (android.database.sqlite.SQLiteConstraintException expected) { }
+            }
+            try (DeviceItineraryStore store = new DeviceItineraryStore(context, database)) {
+                var state = ItineraryDayStore.load(store, id);
+                require(state.days.dayOf("B") == 1 && state.days.days.get(1).date.toString().equals("2030-01-02"),
+                    "date and moved stop survive reopening");
+                require(state.entry.snapshot.equals("09:00 原计划") && state.entry.preferences.equals("偏好")
+                    && state.entry.route.stops().get(1).id.equals("B"), "original history/order unchanged");
+                // Populated by separate #34 in production; use its additive table contract here.
+                SQLiteDatabase db = store.getWritableDatabase();
+                db.execSQL("CREATE TABLE trip_visits (trip_id INTEGER NOT NULL, stop_id TEXT NOT NULL, "
+                    + "PRIMARY KEY(trip_id, stop_id))");
+                db.execSQL("INSERT INTO trip_visits VALUES (?, 'B')", new Object[]{id});
+                var movedBack = state.days.move("B", 0, state.entry.route);
+                require(ItineraryDayStore.save(store, state, movedBack) == ItineraryDayStore.Result.VISITED,
+                    "a new visit between load and save protects its day");
+                require(ItineraryDayStore.load(store, id).visited.contains("B"), "visit remains intact");
+            }
+        } finally { context.deleteDatabase(database); }
     }
 
     private static void checkFileCopy(Context target) throws Exception {
