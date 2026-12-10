@@ -7,7 +7,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import com.example.travelguide.places.PlacesActivity;
 import com.example.travelguide.itinerary.DeviceItineraryStore;
@@ -23,20 +22,22 @@ public final class MainActivity extends Activity {
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         LinearLayout controls = TravelUi.column(this);
-        controls.setBackground(TravelUi.glass(this, 23));
-        controls.setElevation(dp(5));
-        controls.setPadding(dp(12), dp(8), dp(12), dp(4));
-        TextView title = TravelUi.heading(this, "出行", 22);
-        title.setPadding(dp(4), 0, 0, 0);
-        controls.addView(title);
-        Button search = button("搜索地点", 0x80ffffff, TravelUi.BLUE, v -> openPlaces(null));
+        controls.setClipChildren(false);
+        Button search = button("搜索地点", 0x00ffffff, TravelUi.INK, v -> openPlaces(null));
         search.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        put(controls, search, 3);
+        search.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ico_search, 0, 0, 0);
+        search.setCompoundDrawablePadding(dp(10));
+        TravelUi.glassControl(this, search, 28);
+
         LinearLayout categories = new LinearLayout(this);
+        categories.setBackground(TravelUi.chrome(this, 25));
+        categories.setElevation(dp(3));
+        categories.setPadding(dp(5), 0, dp(5), 0);
         addCategory(categories, "景点", "SIGHT");
         addCategory(categories, "美食", "FOOD");
         addCategory(categories, "住宿", "HOTEL");
-        put(controls, categories, 1);
+        put(controls, search, 0);
+        put(controls, categories, 8);
 
         mapPanel = new TravelMapPanel(this, savedInstanceState);
         mapPanel.setChrome(controls, TravelUi.tabs(this, TravelUi.Tab.TRAVEL));

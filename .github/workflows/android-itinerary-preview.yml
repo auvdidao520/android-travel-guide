@@ -186,6 +186,25 @@ jobs:
           find_text '历史行程'
           find_text '游记'
           adb exec-out screencap -p > preview/10-small-me.png
+          # Tabs and search still respond when system property animations are off.
+          original_scale="$(adb shell settings get global animator_duration_scale | tr -d '\r')"
+          restore_preview_settings() {
+            if [ "$original_scale" = null ]; then
+              adb shell settings delete global animator_duration_scale
+            else
+              adb shell settings put global animator_duration_scale "$original_scale"
+            fi
+            adb shell wm size reset
+            adb shell wm density reset
+          }
+          trap restore_preview_settings EXIT
+          adb shell settings put global animator_duration_scale 0
+          tap_text '地图'
+          find_text '搜索地点'
+          tap_text '搜索地点'
+          find_text '旅行地点'
+          adb shell input keyevent 4
+          find_text '高德地图未配置'
           adb shell pkill -INT -x screenrecord || true
           wait "$recorder" || true
           adb pull /sdcard/travel-navigation.mp4 preview/06-navigation.mp4 || true
