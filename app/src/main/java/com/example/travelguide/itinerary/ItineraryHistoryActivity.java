@@ -43,7 +43,9 @@ public final class ItineraryHistoryActivity extends Activity {
             try {
                 if (getIntent().getBooleanExtra(LEGACY_ACCOUNT, false)) {
                     try (AccountStore account = new AccountStore(this)) {
-                        values = account.listItineraries();
+                        values = new java.util.ArrayList<>();
+                        for (ItineraryEntry e : account.listItineraries())
+                            values.add(new DeviceItineraryStore.Entry(e.title, e.preferences, e.snapshot, e.demo, e.createdAt));
                         message = "这个旧账号还没有历史行程。";
                     }
                 } else {
