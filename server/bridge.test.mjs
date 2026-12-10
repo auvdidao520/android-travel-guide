@@ -31,8 +31,8 @@ const start = async (t, opts = {}) => {
   t.after(() => bridge.close());
   assert.equal((await bridge.handle(req('start'))).ok, true);
   const url = 'http://127.0.0.1:' + bridge.server.address().port;
-  const itinerary = (body = { places }) => fetch(url + '/api/itinerary', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+  const itinerary = (body = { places }, signal) => fetch(url + '/api/itinerary', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal
   });
   const event = async () => {
     for (let i = 0; i < 200 && !events.length; i++) await sleep(5);
@@ -47,6 +47,19 @@ const checkError = async (response, status, error) => {
   assert.equal(response.status, status);
   assert.deepEqual(await response.json(), { error });
 };
+
+async function disconnectAfterDispatch({ bridge, itinerary, event }) {
+  const closed = new Promise((resolve) => {
+    bridge.server.once('request', (_, response) => response.once('close', resolve));
+  });
+  const controller = new AbortController();
+  const aborted = assert.rejects(itinerary({ places }, controller.signal), { name: 'AbortError' });
+  const sent = await event();
+  assert.ok(sent?.message.id, 'request reached the connector before the client disconnected');
+  controller.abort();
+  await Promise.all([aborted, closed]);
+  return sent.message.id;
+}
 
 test('OVSA-facing stdin/stdout negotiates v0.2 without forwarding secrets', async () => {
   const input = new PassThrough(), output = new PassThrough();
@@ -156,6 +169,38 @@ test('timeout; late reply is refused and pause does not accept new trips', async
   assert.equal((await bridge.handle(answer(sent.message.id, JSON.stringify(fixture)))).error, 'unknown_itinerary_request');
   assert.equal((await bridge.handle(req('pause'))).ok, true);
   await checkError(await itinerary(), 503, 'connector_not_accepting');
+});
+
+test('HTTP disconnect keeps the OVSA slot occupied until the matching reply', async (t) => {
+  const harness = await start(t);
+  const { itinerary, event, bridge } = harness;
+  const abandoned = await disconnectAfterDispatch(harness);
+  await checkError(await itinerary(), 429, 'itinerary_busy');
+  assert.equal((await bridge.handle(answer('other-id', JSON.stringify(fixture)))).error, 'unknown_itinerary_request');
+  await checkError(await itinerary(), 429, 'itinerary_busy');
+  assert.equal((await bridge.handle(answer(abandoned, JSON.stringify(fixture)))).ok, true);
+  const next = itinerary();
+  const sent = await event();
+  assert.notEqual(sent.message.id, abandoned);
+  // A repeated delivery for the abandoned request cannot settle the new one.
+  assert.equal((await bridge.handle(answer(abandoned, JSON.stringify(fixture)))).ok, true);
+  assert.equal((await bridge.handle(answer(sent.message.id, JSON.stringify(fixture)))).ok, true);
+  assert.deepEqual(await (await next).json(), fixture);
+});
+
+test('abandoned request releases its slot when the original timeout expires', async (t) => {
+  const timeoutMs = 500;
+  const harness = await start(t, { timeoutMs });
+  const { itinerary, event, bridge } = harness;
+  const abandoned = await disconnectAfterDispatch(harness);
+  await checkError(await itinerary(), 429, 'itinerary_busy');
+  await sleep(timeoutMs);
+  const next = itinerary();
+  const sent = await event();
+  assert.notEqual(sent.message.id, abandoned);
+  assert.equal((await bridge.handle(answer(abandoned, JSON.stringify(fixture)))).error, 'unknown_itinerary_request');
+  await bridge.handle(answer(sent.message.id, JSON.stringify(fixture)));
+  assert.deepEqual(await (await next).json(), fixture);
 });
 
 test('pipe write failure is explicit', async (t) => {
