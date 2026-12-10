@@ -3,6 +3,7 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
+import { request as httpRequest } from 'node:http';
 import { createBridge, runConnector } from './bridge.mjs';
 import { validateReply } from './contract.mjs';
 
@@ -157,6 +158,38 @@ test('timeout; late reply is refused and pause does not accept new trips', async
   await checkError(await itinerary(), 503, 'connector_not_accepting');
 });
 
+test('pipe write failure is explicit', async (t) => {
+  const { itinerary } = await start(t, { emit: () => { throw new Error('test: broken pipe'); } });
+  await checkError(await itinerary(), 502, 'connector_pipe_failed');
+});
+
+test('optional preferences are validated and forwarded alongside the original POI ids', async (t) => {
+  const { itinerary, event, bridge } = await start(t);
+  for (const preferences of [' ', 'look\nnow', 'x'.repeat(121), null, 42, {}]) {
+    await checkError(await itinerary({ places, preferences }), 400, 'invalid_preferences');
+  }
+  const preferences = '下午出发，少走路';
+  const result = itinerary({ places, preferences });
+  const sent = await event();
+  assert.ok(sent.content.text.includes(JSON.stringify({ places, preferences })));
+  await bridge.handle(answer(sent.message.id, JSON.stringify(fixture)));
+  assert.deepEqual(await (await result).json(), fixture);
+});
+
+test('accept a case-insensitive localhost Host header', async (t) => {
+  const { bridge } = await start(t);
+  const port = bridge.server.address().port;
+  const status = await new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: '127.0.0.1', port, path: '/health', headers: { host: `LOCALHOST:${port}` } },
+      (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }
+    );
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(status, 200);
+});
+
 test('oversized protocol line settles the pending request with 502 instead of hanging', async (t) => {
   const { itinerary, event, bridge } = await start(t);
   const result = itinerary();
@@ -191,9 +224,4 @@ test('oversized stdin line gets an error RESULT, not silence', async () => {
   await flow;
   output.end();
   await lines.return();
-});
-
-test('pipe write failure is explicit', async (t) => {
-  const { itinerary } = await start(t, { emit: () => { throw new Error('test: broken pipe'); } });
-  await checkError(await itinerary(), 502, 'connector_pipe_failed');
 });

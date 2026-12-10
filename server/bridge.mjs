@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { itineraryPrompt, RequestFault, validatePlaces, validateReply } from './contract.mjs';
+import { itineraryPrompt, RequestFault, validateItineraryRequest, validateReply } from './contract.mjs';
 
 const name = 'travel-planner';
 const version = '0.2';
@@ -45,7 +45,7 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, async (req, res) => {
     try {
       const host = req.headers.host ?? '';
-      if (!/^(127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d{1,5})?$/.test(host) || req.headers.origin) {
+      if (!/^(127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d{1,5})?$/i.test(host) || req.headers.origin) {
         throw new RequestFault(403, 'local_clients_only');
       }
       if (req.method === 'GET' && req.url === '/health') {
@@ -54,7 +54,7 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
       if (req.url !== '/api/itinerary') throw new RequestFault(404, 'not_found');
       if (req.method !== 'POST') throw new RequestFault(405, 'method_not_allowed');
       req.setTimeout(8_000, () => req.destroy());
-      const places = validatePlaces(await bodyJson(req));
+      const itinerary = validateItineraryRequest(await bodyJson(req));
       req.setTimeout(0);
       if (!accepting) throw new RequestFault(503, 'connector_not_accepting');
       // OVSA's session is shared per instance; one request at a time prevents competing turns.
@@ -63,7 +63,7 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
       const id = randomUUID();
       const conversationId = 'trip:' + id;
       const timer = setTimeout(() => settle(504, { error: 'ovsa_timeout' }), timeoutMs);
-      pending = { id, res, timer, places };
+      pending = { id, res, timer, places: itinerary.places };
       res.once('close', () => {
         if (pending?.id === id) {
           clearTimeout(timer);
@@ -77,7 +77,7 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
           kind: 'message.created', occurred_at: Date.now(),
           subject: { type: 'conversation', id: conversationId },
           actor: { type: 'user', id: owner },
-          content: { text: itineraryPrompt(places) },
+          content: { text: itineraryPrompt(itinerary) },
           conversation: { id: conversationId, type: 'p2p' },
           message: { id, type: 'text' },
           reply_route: { action: 'message.reply', input: { message_id: id } }

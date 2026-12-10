@@ -27,13 +27,14 @@ public final class PlacesMapActivity extends Activity {
     private TextView status;
     private FrameLayout mapSurface;
     private boolean resumed;
-    private ArrayList<String> names, labels;
+    private ArrayList<String> names, labels, ids;
     private double[] coords;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         names = getIntent().getStringArrayListExtra("names");
         labels = getIntent().getStringArrayListExtra("labels");
+        ids = getIntent().getStringArrayListExtra("ids");
         coords = getIntent().getDoubleArrayExtra("coordinates");
         if (names == null || names.isEmpty() || labels == null || labels.size() != names.size()
                 || coords == null || coords.length != names.size() * 2) {
@@ -60,7 +61,7 @@ public final class PlacesMapActivity extends Activity {
         Button itinerary = new Button(this);
         itinerary.setText("AI 行程");
         itinerary.setAllCaps(false);
-        itinerary.setOnClickListener(v -> ItineraryActivity.chooseFrom(this, names));
+        itinerary.setOnClickListener(v -> ItineraryActivity.chooseFrom(this, names, ids));
         FrameLayout.LayoutParams floating = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.BOTTOM);
         floating.setMargins(dp(16), dp(16), dp(16), dp(32));
         mapSurface.addView(itinerary, floating);

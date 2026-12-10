@@ -1,0 +1,186 @@
+package com.example.travelguide.itinerary;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+public final class ContractCheck {
+    private static final List<OvsaClient.Poi> SAMPLE = List.of(
+        new OvsaClient.Poi("B0-AZS:8", "西湖"),
+        new OvsaClient.Poi("B0_Al-08", "灵隐寺"),
+        new OvsaClient.Poi("poi:longjing.village", "龙井村")
+    );
+    private static final String PREF = "下午出发，少走路";
+    private static final String VALID_RESPONSE = """
+        {"stops":[{"placeId":"B0_Al-08","arrival":"09:00","departure":"10:00"},
+                  {"placeId":"B0-AZS:8","arrival":"10:30","departure":"11:00"},
+                  {"placeId":"poi:longjing.village","arrival":"11:30","departure":"12:30"}],
+         "legs":[{"fromPlaceId":"B0_Al-08","toPlaceId":"B0-AZS:8","mode":"publicTransit","minutes":25},
+                 {"fromPlaceId":"B0-AZS:8","toPlaceId":"poi:longjing.village","mode":"walk","minutes":25}],
+         "tips":["现场确认景点开放时间"]}
+        """;
+
+    public static void main(String[] args) throws Exception {
+        // For cross-checking the Node bridge using the same native client contract.
+        if (args.length == 1 || args.length == 2) {
+            OvsaClient client = OvsaClient.forDemo(args[0], true);
+            checkPlan(args.length == 1 ? client.plan(SAMPLE) : client.plan(SAMPLE, PREF));
+            System.out.println("Native Java client -> Node bridge contract OK (fixture reply)");
+            return;
+        }
+
+        expectArgument(() -> OvsaClient.forDemo("http://127.0.0.1:8789/api/itinerary", false));
+        for (String url : List.of("http://example.org/api/itinerary", "http://127.0.0.1.example.org/api/itinerary",
+                "http://someone@localhost/api/itinerary", "http://localhost/api/itinerary?next=anything",
+                "http://localhost/api/itinerary#frag", "http://localhost:70000/api/itinerary",
+                "http://localhost:0/api/itinerary", "http://localhost/path")) {
+            expectArgument(() -> OvsaClient.forDemo(url, true));
+        }
+        expectArgument(() -> OvsaClient.forHttps("http://localhost/api/itinerary"));
+        OvsaClient.forHttps("https://planner.example.org/api/itinerary");
+        OvsaClient.forDemo("http://10.0.2.2:8789/api/itinerary", true);
+        expectArgument(() -> new OvsaClient.Poi(" B0-unchanged", "bad id"));
+        expectArgument(() -> new OvsaClient.Poi("poi:x", "line\nbreak"));
+
+        AtomicReference<String> body = new AtomicReference<>();
+        AtomicReference<String> contentType = new AtomicReference<>("application/json; charset=utf-8");
+        AtomicReference<byte[]> response = new AtomicReference<>(VALID_RESPONSE.getBytes(StandardCharsets.UTF_8));
+        AtomicInteger status = new AtomicInteger(200);
+        AtomicInteger requests = new AtomicInteger();
+        AtomicInteger redirects = new AtomicInteger();
+        AtomicReference<CountDownLatch> stall = new AtomicReference<>();
+        AtomicReference<Boolean> chunked = new AtomicReference<>(false);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/itinerary", exchange -> {
+            requests.incrementAndGet();
+            try {
+                require("POST".equals(exchange.getRequestMethod()), "must POST");
+                require(exchange.getRequestHeaders().getFirst("Content-Type").startsWith("application/json"), "JSON request");
+                body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                CountDownLatch hold = stall.get();
+                if (hold != null) hold.await(2, TimeUnit.SECONDS);
+                if (status.get() == 307) exchange.getResponseHeaders().set("Location", "/must-not-follow");
+                send(exchange, status.get(), contentType.get(), response.get(), chunked.get());
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                exchange.close();
+            }
+        });
+        server.createContext("/must-not-follow", exchange -> {
+            redirects.incrementAndGet();
+            send(exchange, 200, "application/json", response.get(), false);
+        });
+        server.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/api/itinerary";
+            OvsaClient client = OvsaClient.forDemo(endpoint, true);
+            checkPlan(client.plan(SAMPLE));
+            JSONObject sent = new JSONObject(body.get());
+            require(sent.length() == 1 && !sent.has("preferences"), "unchanged legacy envelope");
+            require(SAMPLE.get(0).id.equals(sent.getJSONArray("places").getJSONObject(0).getString("id")), "preserve raw POI id");
+            require("西湖".equals(sent.getJSONArray("places").getJSONObject(0).getString("name")), "UTF-8 name");
+            checkPlan(client.plan(SAMPLE, PREF));
+            require(PREF.equals(new JSONObject(body.get()).getString("preferences")), "preserve preference");
+            expectFailure(OvsaClient.Problem.INVALID_REQUEST, 0, () -> client.plan(List.of(SAMPLE.get(0), SAMPLE.get(0), SAMPLE.get(2))));
+            expectFailure(OvsaClient.Problem.INVALID_REQUEST, 0, () -> client.plan(SAMPLE, "长".repeat(121)));
+            require(requests.get() == 2, "invalid requests did not dispatch");
+
+            for (int code : new int[]{400, 413, 415, 429, 502, 503, 504, 307}) {
+                status.set(code);
+                OvsaClient.Problem expected = code < 400 ? OvsaClient.Problem.HTTP_ERROR
+                    : code == 429 ? OvsaClient.Problem.BUSY
+                    : code == 502 ? OvsaClient.Problem.INVALID_REPLY
+                    : code == 503 ? OvsaClient.Problem.UNAVAILABLE
+                    : code == 504 ? OvsaClient.Problem.TIMED_OUT : OvsaClient.Problem.INVALID_REQUEST;
+                expectFailure(expected, code, () -> client.plan(SAMPLE));
+            }
+            require(redirects.get() == 0, "never follow redirects");
+            require(requests.get() == 10, "never retry automatically");
+
+            status.set(200);
+            contentType.set("text/plain");
+            expectFailure(OvsaClient.Problem.INVALID_REPLY, 200, () -> client.plan(SAMPLE));
+            contentType.set("application/json");
+
+            for (String bad : List.of(
+                VALID_RESPONSE.replace("\"B0-AZS:8\"", "\"unselected\""),
+                VALID_RESPONSE.replace("\"minutes\":25", "\"minutes\":31"),
+                VALID_RESPONSE.replace("\"minutes\":25", "\"minutes\":\"25\""),
+                VALID_RESPONSE.replace("\"09:00\"", "\"24:00\""),
+                VALID_RESPONSE.replace("\"walk\"", "\"jet\""),
+                VALID_RESPONSE + "trailing",
+                "{",
+                "[".repeat(8000) + "]".repeat(8000))) {
+                response.set(bad.getBytes(StandardCharsets.UTF_8));
+                expectFailure(OvsaClient.Problem.INVALID_REPLY, 200, () -> client.plan(SAMPLE));
+            }
+            response.set(new byte[]{(byte) 0xc3, (byte) 0x28});
+            expectFailure(OvsaClient.Problem.INVALID_REPLY, 200, () -> client.plan(SAMPLE));
+            byte[] huge = new byte[16_385];
+            Arrays.fill(huge, (byte) ' ');
+            response.set(huge);
+            expectFailure(OvsaClient.Problem.INVALID_REPLY, 200, () -> client.plan(SAMPLE));
+            chunked.set(true);
+            expectFailure(OvsaClient.Problem.INVALID_REPLY, 200, () -> client.plan(SAMPLE));
+
+            CountDownLatch hold = new CountDownLatch(1);
+            stall.set(hold);
+            OvsaClient fastTimeout = new OvsaClient(endpoint, true, 500, 100, 500);
+            try {
+                expectFailure(OvsaClient.Problem.TIMED_OUT, 0, () -> fastTimeout.plan(SAMPLE));
+            } finally {
+                hold.countDown();
+            }
+        } finally {
+            server.stop(0);
+        }
+        System.out.println("PASS: endpoints, POI and preference, response validation, max size, timeout, status and redirect");
+    }
+
+    private static void checkPlan(OvsaClient.Plan plan) {
+        require(plan.stops.size() == 3 && plan.legs.size() == 2 && plan.tips.size() == 1, "plan shape");
+        require(SAMPLE.get(1).id.equals(plan.stops.get(0).placeId), "read response order, not input order");
+        require(plan.legs.get(0).mode == OvsaClient.Transport.PUBLIC_TRANSIT, "read transit");
+        require("现场确认景点开放时间".equals(plan.tips.get(0)), "decode UTF-8 tips");
+    }
+
+    private static void send(HttpExchange exchange, int status, String contentType, byte[] value, boolean chunked) throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", contentType);
+        exchange.sendResponseHeaders(status, chunked ? 0 : value.length);
+        try (var out = exchange.getResponseBody()) { out.write(value); }
+    }
+
+    private static void expectFailure(OvsaClient.Problem problem, int status, Task test) throws Exception {
+        try {
+            test.run();
+            throw new AssertionError("expected " + problem);
+        } catch (OvsaClient.Failure failure) {
+            require(failure.problem == problem && failure.status == status, "observed " + failure.problem + "/" + failure.status);
+        }
+    }
+
+    private static void expectArgument(Task test) throws Exception {
+        try {
+            test.run();
+            throw new AssertionError("expected invalid argument");
+        } catch (IllegalArgumentException expected) {
+            // expected by contract
+        }
+    }
+
+    private static void require(boolean pass, String why) {
+        if (!pass) throw new AssertionError(why);
+    }
+
+    private interface Task { void run() throws Exception; }
+}
