@@ -6,6 +6,7 @@ import android.content.Context;
 import android.os.Bundle;
 
 import com.example.travelguide.accounts.AccountStore;
+import com.example.travelguide.places.LocalTravelChecks;
 
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -40,7 +41,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 report.putString("result", "PASS_SEED_LOGIN");
             } else {
                 checkIsolation();
-                report.putString("result", "PASS_HISTORY_ISOLATION");
+                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE");
             }
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
@@ -110,6 +111,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             } finally {
                 context.deleteDatabase(GUEST_TEST_DATABASE);
             }
+            LocalTravelChecks.run(context);
         } finally {
             Arrays.fill(password, '\0');
             context.deleteDatabase(TEST_DATABASE);

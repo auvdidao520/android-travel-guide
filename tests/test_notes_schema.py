@@ -16,7 +16,7 @@ SCHEMA = [
 
 class NotesSchema(unittest.TestCase):
     def setUp(self):
-        self.assertEqual(3, len(SCHEMA))
+        self.assertEqual(5, len(SCHEMA))
         self.db = sqlite3.connect(':memory:')
         self.db.execute('PRAGMA foreign_keys=ON')
         for command in SCHEMA:
@@ -29,7 +29,7 @@ class NotesSchema(unittest.TestCase):
         self.db.close()
 
     def add_note(self, ident, *, pin=(None, None), updated=1):
-        self.db.execute('INSERT INTO notes VALUES (?, ?, ?, ?, ?, ?, ?)',
+        self.db.execute('INSERT INTO notes(id, title, body, pin_id, pin_label, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
                         (ident, "title", "body", *pin, 1, updated))
 
     def add_photo(self, ident, note, pos):
@@ -75,6 +75,36 @@ class NotesSchema(unittest.TestCase):
         self.db.execute('DELETE FROM notes WHERE id=?', ('note-a',))
         self.assertEqual([], self.query_photo_ids('note-a'))
         self.assertEqual([('b-old',)], self.query_photo_ids('note-b'))
+
+    def test_imported_notes_cannot_have_local_map_pins(self):
+        self.db.execute(
+            'INSERT INTO notes(id,title,body,created_at,updated_at,imported,received_place) '
+            'VALUES(?,?,?,?,?,1,?)', ('received', '游记', '正文', 1, 1, '西湖'))
+        self.assertEqual((1, '西湖', None), self.db.execute(
+            'SELECT imported,received_place,pin_id FROM notes WHERE id=?', ('received',)).fetchone())
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE notes SET pin_id='other',pin_label='place' WHERE id='received'")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE notes SET received_place='place' WHERE id='note-a'")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE notes SET imported=2 WHERE id='note-a'")
+        changed = self.db.execute("UPDATE notes SET title='edited' WHERE id=? AND imported=0", ('received',))
+        self.assertEqual(0, changed.rowcount)
+
+    def test_v1_upgrade_preserves_notes_pins_and_photos(self):
+        with sqlite3.connect(':memory:') as old:
+            old.execute('PRAGMA foreign_keys=ON')
+            for ddl in SCHEMA[:3]:
+                old.execute(ddl)
+            old.execute('INSERT INTO notes VALUES (?,?,?,?,?,?,?)',
+                        ('legacy', '原笔记', '正文', 'prior-pin', '灵隐', 1, 2))
+            old.execute('INSERT INTO note_photos VALUES (?,?,?)', ('legacy-photo', 'legacy', 0))
+            for ddl in SCHEMA[3:]:
+                old.execute(ddl)
+            self.assertEqual(('原笔记', '正文', 'prior-pin', '灵隐', 0, None), old.execute(
+                'SELECT title,body,pin_id,pin_label,imported,received_place FROM notes').fetchone())
+            self.assertEqual(('legacy-photo', 'legacy', 0),
+                             old.execute('SELECT * FROM note_photos').fetchone())
 
     def test_list_sorted_by_update(self):
         self.assertEqual([('note-b',), ('note-a',)], self.db.execute(
