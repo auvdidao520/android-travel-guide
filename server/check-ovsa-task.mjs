@@ -20,8 +20,10 @@ const useMilestones = asynchronous && useWorkerTool;
 const roadFixture = process.argv.includes('--road-fixture');
 const cancelFixture = process.argv.includes('--cancel-fixture');
 const failureFixture = process.argv.includes('--failure-fixture');
+const stoppedFixture = process.argv.includes('--stopped-fixture');
 if (cancelFixture && (!useMilestones || roadFixture)) throw new Error('--cancel-fixture requires only the async Worker tool mode');
-if (failureFixture && (!useMilestones || roadFixture || cancelFixture)) throw new Error('--failure-fixture requires only the async Worker tool mode');
+if (failureFixture && (!useMilestones || roadFixture || cancelFixture || stoppedFixture)) throw new Error('--failure-fixture requires only the async Worker tool mode');
+if (stoppedFixture && (!useMilestones || roadFixture || cancelFixture)) throw new Error('--stopped-fixture requires only the async Worker tool mode');
 if (roadFixture && !useMilestones) throw new Error('--road-fixture requires --async and a Worker tool mode');
 const authorization = asynchronous ? 'Bearer ' + randomBytes(32).toString('base64url') : undefined;
 if (!checkout) throw new Error('Usage: node server/check-ovsa-task.mjs /path/to/openviking');
@@ -178,7 +180,7 @@ try {
   tasks = new TaskManager({
     db: store.db, config: { workspace }, executor, inbox,
     ...(useMilestones && { slots: 1, reservedSlots: 0, recordActivity(kind, info) {
-      if (kind === 'task.created' || kind === 'task.turn_started' || kind === 'task.reported') {
+      if (kind === 'task.created' || kind === 'task.turn_started' || kind === 'task.reported' || kind === 'task.ended') {
         notices.push({ kind, id: info.metadata.task, sent: publishMilestone(kind, info) });
       }
     } }),
@@ -298,6 +300,26 @@ try {
     assert.equal(next.status, 202, 'the next request must enter after the final failure');
     assert.deepEqual(await next.json(), { state: 'awaiting_reply' });
     console.log('PASS_NATIVE_FINAL_FAILURE_RECEIPT');
+  } else if (stoppedFixture) {
+    // The owner stops the running native task from the Vika side. Only that
+    // task's receipt ends and frees the dispatch slot; stopping the unrelated
+    // task earlier must not have touched this receipt.
+    const busy = await submit('Bearer ' + randomBytes(32).toString('base64url'));
+    assert.equal(busy.status, 429);
+    assert.deepEqual(await busy.json(), { error: 'itinerary_busy' });
+    assert.equal(await sentMilestone(occupied, 'task.ended'), false);
+    await assertMilestone(id + ' started');
+    await call('task_stop', { task_id: id, reason: 'fixture owner stop' });
+    assert.equal(tasks.get(id).status, 'stopped');
+    assert.equal(await sentMilestone(id, 'task.ended'), true);
+    const stopped = await poll({ authorization });
+    assert.equal(stopped.status, 502);
+    assert.equal(stopped.headers.get(TRIP_PROGRESS_HEADER), null);
+    assert.deepEqual(await stopped.json(), { error: 'plan_trip_unavailable' });
+    const next = await submit('Bearer ' + randomBytes(32).toString('base64url'));
+    assert.equal(next.status, 202, 'the next request must enter after the native stop');
+    assert.deepEqual(await next.json(), { state: 'awaiting_reply' });
+    console.log('PASS_NATIVE_STOPPED_RECEIPT');
   } else {
   const turn = turns.get(id);
   assert.equal(turn.task.id, id);

@@ -2,7 +2,7 @@
 
 Android 课程作业，使用 Java 原生界面。高德底图与 POI 搜索使用 Android SDK，行程规划可选择接入 Vika。
 
-要自动绘制真实工单线路，构建时通过 Gradle 属性 ovsaPlanTripUrl 指向受信任的 /api/plan-trip 完整地址。正式构建只接受 HTTPS；调试版可用既有回环地址。服务端须支持异步回执和 amap-v5-parts，并在后端配置 Web 服务 Key。没有配置新地址时，既有 ovsaItineraryUrl 仍走原文字计划接口；两者均未配置时不提供示例行程或虚构路线。
+要自动绘制真实工单线路，构建时通过 Gradle 属性 ovsaPlanTripUrl 指向受信任的 /api/plan-trip 完整地址。正式构建只接受 HTTPS；调试版可用既有回环地址。服务端须支持异步回执和 amap-v5-parts，并在后端配置 Web 服务 Key。入口优先级明确：只要配置了 ovsaPlanTripUrl，会话就走新版自动绘图入口（带道路请求头、结果自动交给出行地图），即使构建里还保留旧的 ovsaMapDraftUrl + ovsaAsyncMapDraft=true 回执配置也一样，旧配置此时不生效；只有未配置 ovsaPlanTripUrl 时才按旧配置走回执或同步草案。没有配置新地址时，既有 ovsaItineraryUrl 仍走原文字计划接口；两者均未配置时不提供示例行程或虚构路线。
 
 ## 本地构建
 
@@ -56,8 +56,15 @@ road data; the map only shows roads returned by the existing AMap integration.
 Preview CI uses a pinned Connector on loopback and injects the Worker result.
 It is not a live Vika model or AMap test.
 
+Entry priority: whenever `ovsaPlanTripUrl` is configured, the chat uses the
+new automatic-drawing entry (road-evidence header, draft handed to the travel
+map), even if the legacy `ovsaMapDraftUrl` + `ovsaAsyncMapDraft=true`
+configuration is still present; the legacy entries below apply only when
+`ovsaPlanTripUrl` is unset.
+
 To exercise asynchronous drafts locally, build with `-PovsaAsyncMapDraft=true`
-in addition to `ovsaMapDraftUrl`, against the receipt-capable Connector (PR #54).
+in addition to `ovsaMapDraftUrl` (and without `ovsaPlanTripUrl`), against the
+receipt-capable Connector (PR #54).
 The chat waits on the same receipt across a connection interruption or Activity
 recreation. It does not post again when a receipt disappears. Process death
 does not restore the receipt, which is never persisted. Waiting means the

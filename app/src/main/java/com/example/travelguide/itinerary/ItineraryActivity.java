@@ -50,7 +50,7 @@ public final class ItineraryActivity extends Activity {
 
     private final ExecutorService historyIo = Executors.newSingleThreadExecutor();
     private final ExecutorService planIo = Executors.newSingleThreadExecutor();
-    private ArrayList<String> rows;
+    private ArrayList<PlanRow> rows;
     private ArrayList<String> originalIds;
     private boolean loading;
     private String error;
@@ -225,7 +225,7 @@ public final class ItineraryActivity extends Activity {
         if (state != null) {
             if (!state.getBoolean(DEMO) && !state.getBoolean(SAMPLE_PLACES)) {
                 lastRequest = state.getString(REQUEST);
-                rows = state.getStringArrayList(PLAN);
+                rows = decodeRows(state.getStringArrayList(PLAN));
                 plannedRoute = ItineraryRoute.parse(state.getString(PLANNED_ROUTE));
                 if (plannedRoute != null) draftRevision = state.getString(REVISION);
                 error = state.getString(ERROR);
@@ -289,7 +289,7 @@ public final class ItineraryActivity extends Activity {
         state.putString(SAVED, savedFingerprint);
         state.putString(PENDING_SAVE, pendingSaveFingerprint);
         state.putString(SAVE_OPERATION, saveOperationId);
-        state.putStringArrayList(PLAN, rows);
+        state.putStringArrayList(PLAN, encodeRows(rows));
         if (plannedRoute != null) state.putString(PLANNED_ROUTE, plannedRoute.toJson());
         state.putString(ERROR, asyncDraft != null ? "此设备已无法继续查询上次回执，未重新发送。"
             : loading ? "请求已中断，请重试。" : error);
@@ -340,14 +340,16 @@ public final class ItineraryActivity extends Activity {
 
     private void requestPlan(String text) {
         if (loading) return;
-        boolean async = !draftEndpoint.isEmpty();
-        boolean nativeDraft = async || !mapDraftEndpoint.isEmpty();
+        PlannerEntry entry = PlannerEntry.decide(
+            draftEndpoint, mapDraftEndpoint, BuildConfig.OVSA_ASYNC_MAP_DRAFT);
+        boolean async = entry == PlannerEntry.PLAN_TRIP;
+        boolean nativeDraft = entry != PlannerEntry.TEXT;
         ItineraryRoute selected = selectedRoute;
         if (nativeDraft && selected == null) {
             composer.setError("先从出行页选择带坐标的地图地点");
             return;
         }
-        if (!mapDraftEndpoint.isEmpty() && BuildConfig.OVSA_ASYNC_MAP_DRAFT) {
+        if (entry == PlannerEntry.ASYNC_MAP_DRAFT) {
             begin(text);
             resumeDraftReceipt(new AsyncMapDraft(selected, text));
             return;
@@ -378,7 +380,7 @@ public final class ItineraryActivity extends Activity {
         showBottom();
         planJob = planIo.submit(() -> {
             if (generation != requestGeneration) return; // Do not send plans already replaced while queued.
-            ArrayList<String> formatted = null;
+            ArrayList<PlanRow> formatted = null;
             ItineraryRoute route = null;
             PlanTripClient.Draft draft = null;
             String revision = null, failure = null;
@@ -395,7 +397,7 @@ public final class ItineraryActivity extends Activity {
                     route = reply.route;
                     revision = reply.revision;
                     formatted = draftRows(reply);
-                    for (String note : reply.notes) formatted.add("提示：" + note);
+                    for (String note : reply.notes) formatted.add(PlanRow.tip("提示：" + note));
                 } else {
                     OvsaClient client = endpoint.regionMatches(true, 0, "http://", 0, 7)
                         ? OvsaClient.forDemo(endpoint, BuildConfig.DEBUG) : OvsaClient.forHttps(endpoint);
@@ -444,8 +446,8 @@ public final class ItineraryActivity extends Activity {
                         showBottom();
                     }));
                 if (draft == null) return;
-                ArrayList<String> formatted = draftRows(draft);
-                for (String note : draft.notes) formatted.add("提示：" + note);
+                ArrayList<PlanRow> formatted = draftRows(draft);
+                for (String note : draft.notes) formatted.add(PlanRow.tip("提示：" + note));
                 finishPlan(generation, request.goal, formatted, draft.route, draft.revision, null);
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
@@ -461,12 +463,12 @@ public final class ItineraryActivity extends Activity {
         return !isFinishing() && !isDestroyed() && generation == requestGeneration;
     }
 
-    private void finishPlan(long generation, String text, ArrayList<String> formatted, ItineraryRoute route,
+    private void finishPlan(long generation, String text, ArrayList<PlanRow> formatted, ItineraryRoute route,
             String revision, String failure) {
         finishPlan(generation, text, formatted, route, revision, failure, null);
     }
 
-    private void finishPlan(long generation, String text, ArrayList<String> formatted, ItineraryRoute route,
+    private void finishPlan(long generation, String text, ArrayList<PlanRow> formatted, ItineraryRoute route,
             String revision, String failure, PlanTripClient.Draft completedDraft) {
         runOnUiThread(() -> {
             if (!current(generation)) return;
@@ -517,21 +519,45 @@ public final class ItineraryActivity extends Activity {
         return "正在提交行程请求…";
     }
 
-    private static ArrayList<String> draftRows(ItineraryRoute route) {
-        ArrayList<String> result = new ArrayList<>();
-        for (ItineraryRoute.Stop stop : route.stops()) result.add(stop.name);
+    private static ArrayList<PlanRow> draftRows(ItineraryRoute route) {
+        ArrayList<PlanRow> result = new ArrayList<>();
+        for (ItineraryRoute.Stop stop : route.stops()) result.add(PlanRow.stop(stop.name));
         return result;
     }
 
+    private static ArrayList<String> encodeRows(ArrayList<PlanRow> rows) {
+        if (rows == null) return null;
+        ArrayList<String> encoded = new ArrayList<>(rows.size());
+        for (PlanRow row : rows) encoded.add(row.encode());
+        return encoded;
+    }
+
+    private static ArrayList<PlanRow> decodeRows(ArrayList<String> stored) {
+        if (stored == null) return null;
+        ArrayList<PlanRow> decoded = new ArrayList<>(stored.size());
+        for (String row : stored) decoded.add(PlanRow.decode(row));
+        return decoded;
+    }
+
+    /** Plain plan text for saving/fingerprinting: row texts only, no kind markers. */
+    private String planText() {
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < rows.size(); i++) {
+            if (i > 0) text.append('\n');
+            text.append(rows.get(i).text());
+        }
+        return text.toString();
+    }
+
     /** Stop names with each stop's note and the recommended mode for the leg that follows it. */
-    private static ArrayList<String> draftRows(MapDraftWire.Reply draft) {
-        ArrayList<String> result = new ArrayList<>();
+    private static ArrayList<PlanRow> draftRows(MapDraftWire.Reply draft) {
+        ArrayList<PlanRow> result = new ArrayList<>();
         List<ItineraryRoute.Stop> stops = draft.route.stops();
         for (int i = 0; i < stops.size(); i++) {
-            result.add(stops.get(i).name);
+            result.add(PlanRow.stop(stops.get(i).name));
             String note = draft.stopNotes.get(i);
-            if (note != null) result.add("提示：" + note);
-            if (i < draft.legs.size()) result.add(legLine(draft.legs.get(i)));
+            if (note != null) result.add(PlanRow.tip("提示：" + note));
+            if (i < draft.legs.size()) result.add(PlanRow.transport(legLine(draft.legs.get(i))));
         }
         return result;
     }
@@ -557,21 +583,21 @@ public final class ItineraryActivity extends Activity {
         showBottom();
     }
 
-    private static ArrayList<String> planRows(OvsaClient.Plan plan, List<OvsaClient.Poi> source) {
+    private static ArrayList<PlanRow> planRows(OvsaClient.Plan plan, List<OvsaClient.Poi> source) {
         java.util.Map<String,String> names = new java.util.HashMap<>();
         for (OvsaClient.Poi p : source) names.put(p.id, p.name);
-        ArrayList<String> output = new ArrayList<>();
+        ArrayList<PlanRow> output = new ArrayList<>();
         for (int i = 0; i < plan.stops.size(); i++) {
             OvsaClient.Stop stop = plan.stops.get(i);
-            output.add(stop.arrival + "–" + stop.departure + "   " + names.get(stop.placeId));
+            output.add(PlanRow.stop(stop.arrival + "–" + stop.departure + "   " + names.get(stop.placeId)));
             if (i < plan.legs.size()) {
                 OvsaClient.Leg leg = plan.legs.get(i);
                 String mode = leg.mode == OvsaClient.Transport.WALK ? "步行"
                     : leg.mode == OvsaClient.Transport.PUBLIC_TRANSIT ? "公共交通" : "打车";
-                output.add("建议" + mode + " · 约 " + leg.minutes + " 分钟");
+                output.add(PlanRow.transport("建议" + mode + " · 约 " + leg.minutes + " 分钟"));
             }
         }
-        for (String tip : plan.tips) output.add("提示：" + tip);
+        for (String tip : plan.tips) output.add(PlanRow.tip("提示：" + tip));
         return output;
     }
 
@@ -642,10 +668,11 @@ public final class ItineraryActivity extends Activity {
         // Vertical stop chain: numbered node, connector line, time badge.
         int stopNumber = 0;
         int stopTotal = 0;
-        for (String line : rows)
-            if (!line.startsWith("建议") && !line.startsWith("提示：")) stopTotal++;
-        for (String line : rows) {
-            if (line.startsWith("建议") || line.startsWith("提示：")) {
+        for (PlanRow row : rows)
+            if (row.numbered()) stopTotal++;
+        for (PlanRow row : rows) {
+            String line = row.text();
+            if (!row.numbered()) {
                 LinearLayout detailRow = new LinearLayout(this);
                 detailRow.addView(connector(), railSpace());
                 TextView detail = label(line, 13, MUTED, false);
@@ -790,7 +817,7 @@ public final class ItineraryActivity extends Activity {
     }
 
     private String currentFingerprint() {
-        return currentTitle() + "\n" + lastRequest + "\n" + String.join("\n", rows)
+        return currentTitle() + "\n" + lastRequest + "\n" + planText()
             + (plannedRoute == null ? "" : "\n" + plannedRoute.toJson());
     }
 
@@ -835,7 +862,7 @@ public final class ItineraryActivity extends Activity {
         long generation = requestGeneration;
         String request = lastRequest;
         String title = currentTitle();
-        String plan = String.join("\n", rows);
+        String plan = planText();
         ItineraryRoute route = plannedRoute;
         String fingerprint = currentFingerprint();
         // Plans restored without an ID (older saved state) mint one here and
