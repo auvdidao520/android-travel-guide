@@ -86,7 +86,7 @@ const proxy = createServer(async (req, res) => {
       authorizationFor.set(req.headers.authorization, goal);
     }
     const upstream = httpRequest({ host: '127.0.0.1', port, path: req.url, method: req.method, headers: req.headers }, (reply) => {
-      if (goal !== '坐标异常' || reply.statusCode !== 200 || req.url !== '/api/plan-trip/status') {
+      if (!['坐标异常', '道路已返回'].includes(goal) || reply.statusCode !== 200 || req.url !== '/api/plan-trip/status') {
         res.writeHead(reply.statusCode, reply.headers);
         reply.pipe(res);
         return;
@@ -95,7 +95,21 @@ const proxy = createServer(async (req, res) => {
       reply.on('data', (chunk) => chunks.push(chunk));
       reply.on('end', () => {
         const output = JSON.parse(Buffer.concat(chunks));
-        output.draft.stops[0].longitude += 0.01;
+        if (goal === '坐标异常') {
+          output.draft.stops[0].longitude += 0.01;
+        } else {
+          // The pinned Connector cannot authenticate road evidence in a draft
+          // file, so inject the ready leg at this HTTP layer, as the earlier
+          // sync fixture did: trusted evidence for the first leg plus the
+          // per-stop note, exercising the client's ready-leg rendering.
+          const [from, to] = output.draft.stops;
+          from.note = '先看湖边日落';
+          Object.assign(output.draft.legs[0], {
+            status: 'ready',
+            geometry: [[from.longitude, from.latitude], [to.longitude, to.latitude]],
+            durationSeconds: 1500,
+          });
+        }
         respond(res, 200, output);
       });
     });
