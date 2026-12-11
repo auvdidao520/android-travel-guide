@@ -44,7 +44,8 @@ final class PlanTripClient {
         }
     }
 
-    record Draft(ItineraryRoute route, List<String> stopNotes, List<Leg> legs, List<String> notes) {
+    record Draft(String revision, ItineraryRoute route, List<String> stopNotes, List<Leg> legs,
+            List<String> notes) {
         ArrayList<String> rows() {
             ArrayList<String> result = new ArrayList<>();
             for (int i=0;i<route.stops().size();i++) {
@@ -139,8 +140,9 @@ final class PlanTripClient {
         OvsaClient.fields(response,"draft");
         JSONObject d=response.getJSONObject("draft");
         OvsaClient.fields(d,"status","revision","coordinateSystem","stops","legs","notes");
+        String revision=OvsaClient.string(d.get("revision"));
         if(!"draft".equals(d.opt("status"))||!"GCJ-02".equals(d.opt("coordinateSystem"))
-                ||!OvsaClient.string(d.get("revision")).matches("[0-9a-f-]{36}")) throw new JSONException("Invalid draft");
+                ||!revision.matches("[0-9a-f-]{36}")) throw new JSONException("Invalid draft");
         Map<String,ItineraryRoute.Stop> selected=new LinkedHashMap<>();
         for(var stop:original.stops()) selected.put(stop.id,stop);
         JSONArray stops=d.getJSONArray("stops"), legs=d.getJSONArray("legs"), notes=d.getJSONArray("notes");
@@ -187,7 +189,7 @@ final class PlanTripClient {
             roads.add(new Leg(mode,state,road));
         }
         for(int i=0;i<notes.length();i++)tips.add(note(notes.get(i)));
-        return new Draft(route,List.copyOf(stopNotes),List.copyOf(roads),List.copyOf(tips));
+        return new Draft(revision,route,List.copyOf(stopNotes),List.copyOf(roads),List.copyOf(tips));
     }
 
     private static String note(Object input) throws JSONException, OvsaClient.Failure {

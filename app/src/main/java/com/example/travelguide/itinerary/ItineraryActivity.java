@@ -381,6 +381,7 @@ public final class ItineraryActivity extends Activity {
                     draft = client.plan(selection, text, stage -> runOnUiThread(() -> showStage(requestId, stage)));
                     formatted = draft.rows();
                     route = draft.route();
+                    revision = draft.revision();
                 } else if (nativeDraft) {
                     MapDraftWire.Reply reply = OvsaClient.forMapDraft(mapDraftEndpoint, BuildConfig.DEBUG)
                         .planMapDraft(selected, text);
