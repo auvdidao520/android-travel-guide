@@ -19,7 +19,9 @@ const useWorkerTool = useNativeSocket || process.argv.includes('--worker-tool-lo
 const useMilestones = asynchronous && useWorkerTool;
 const roadFixture = process.argv.includes('--road-fixture');
 const cancelFixture = process.argv.includes('--cancel-fixture');
+const failureFixture = process.argv.includes('--failure-fixture');
 if (cancelFixture && (!useMilestones || roadFixture)) throw new Error('--cancel-fixture requires only the async Worker tool mode');
+if (failureFixture && (!useMilestones || roadFixture || cancelFixture)) throw new Error('--failure-fixture requires only the async Worker tool mode');
 if (roadFixture && !useMilestones) throw new Error('--road-fixture requires --async and a Worker tool mode');
 const authorization = asynchronous ? 'Bearer ' + randomBytes(32).toString('base64url') : undefined;
 if (!checkout) throw new Error('Usage: node server/check-ovsa-task.mjs /path/to/openviking');
@@ -176,7 +178,7 @@ try {
   tasks = new TaskManager({
     db: store.db, config: { workspace }, executor, inbox,
     ...(useMilestones && { slots: 1, reservedSlots: 0, recordActivity(kind, info) {
-      if (kind === 'task.created' || kind === 'task.turn_started') {
+      if (kind === 'task.created' || kind === 'task.turn_started' || kind === 'task.reported') {
         notices.push({ kind, id: info.metadata.task, sent: publishMilestone(kind, info) });
       }
     } }),
@@ -260,6 +262,43 @@ try {
     assert.equal(second.status, 429, 'cancel must not release a slot before the native reply');
     assert.deepEqual(await second.json(), { error: 'itinerary_busy' });
   }
+  if (failureFixture) {
+    // No draft and no final reply: a transient turn failure retries inside
+    // TaskManager and must not end the receipt; the later permanent failure
+    // ends it at once and frees the dispatch slot.
+    const busy = async () => {
+      const second = await submit('Bearer ' + randomBytes(32).toString('base64url'));
+      assert.equal(second.status, 429);
+      assert.deepEqual(await second.json(), { error: 'itinerary_busy' });
+    };
+    await busy();
+    const firstTurn = turns.get(id);
+    firstTurn.finish({ text: '', error: 'temporary fixture hiccup', transient: true });
+    for (let i = 0; i < 100 && (turns.get(id) === firstTurn || tasks.get(id).status !== 'running'); i++) await delay(10);
+    assert.notEqual(turns.get(id), firstTurn, 'the transient failure must start a retry turn');
+    assert.equal(tasks.get(id).turns, 2);
+    await assertMilestone(id + ' started');
+    await busy();
+    turns.get(id).finish({ text: '', error: 'permanent fixture detail must not leak' });
+    let failed = await poll({ authorization });
+    for (let i = 0; i < 100 && failed.status === 202; i++) {
+      await failed.json();
+      await delay(10);
+      failed = await poll({ authorization });
+    }
+    assert.equal(tasks.get(id).status, 'failed');
+    assert.deepEqual(
+      store.db.prepare('SELECT state, structured FROM task_reports WHERE task_id = ? ORDER BY id DESC LIMIT 1').get(id),
+      { state: 'failed', structured: 0 });
+    assert.equal(await sentMilestone(id, 'task.reported'), true);
+    assert.equal(failed.status, 502);
+    assert.equal(failed.headers.get(TRIP_PROGRESS_HEADER), null);
+    assert.deepEqual(await failed.json(), { error: 'plan_trip_unavailable' });
+    const next = await submit('Bearer ' + randomBytes(32).toString('base64url'));
+    assert.equal(next.status, 202, 'the next request must enter after the final failure');
+    assert.deepEqual(await next.json(), { state: 'awaiting_reply' });
+    console.log('PASS_NATIVE_FINAL_FAILURE_RECEIPT');
+  } else {
   const turn = turns.get(id);
   assert.equal(turn.task.id, id);
   assert.equal(turn.task.origin_chat, chat);
@@ -357,6 +396,7 @@ try {
   console.log('PASS: ' + (asynchronous ? 'asynchronous receipt' : 'blocking HTTP')
     + ' + Connector process, native task' + (useNativeSocket ? ', Worker MCP subprocess' : useWorkerTool ? ', Worker tool (direct)' : '')
     + (useMilestones ? ', authorized created/started milestones' : '') + ' and file reply (no real model, map or app).');
+  }
 } finally {
   tasks?.shutdown();
   inbox?.stop();
