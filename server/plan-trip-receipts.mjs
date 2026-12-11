@@ -39,15 +39,16 @@ export function createPlanTripReceipts({ now = () => performance.now() } = {}) {
       records.set(key, row);
       return row;
     },
-    settle(row, status, body) {
+    settle(row, status, body, delivered = status === 200) {
       row.status = status;
       row.body = body;
+      row.delivered = delivered;
       row.expiresAt = now() + RETAIN_MS;
       // After expiry the polling client must not assume the upstream task was cancelled.
     },
     delivered(id) {
       prune();
-      return !!id && [...records.values()].some((row) => row.id === id && row.status === 200);
+      return !!id && [...records.values()].some((row) => row.id === id && row.delivered === true);
     },
   };
 }

@@ -380,3 +380,26 @@ test('multipart road negotiation stays bound to the original receipt, without ch
   }
   assert.deepEqual(seen,[false,false,true,true]);
 });
+
+
+test('explicit native trip refusal ends only its original receipt immediately', async (t) => {
+  const s = await scenario(t);
+  const original = key(), another = key();
+  await expect(s.start(original), 202, waiting);
+  const [event] = s.events;
+  const reply = (message_id, text) => s.bridge.handle(envelope('action', {
+    name: 'message.reply', input: { message_id, content: { type: 'markdown', text } },
+  }));
+  assert.equal((await reply('another-message', 'TRIP_PLAN_UNAVAILABLE')).ok, false);
+  assert.equal((await reply(event.message.id, 'Still planning')).ok, false);
+  await expect(s.status(original), 202, waiting);
+  const refusal = await reply(event.message.id, 'TRIP_PLAN_UNAVAILABLE');
+  assert.equal(refusal.ok, true, refusal.error);
+  await expect(s.status(original), 502, { error: 'plan_trip_unavailable' });
+  await expect(s.start(another), 202, waiting);
+  const second = await s.complete(s.events[1]);
+  await expect(s.status(another), 200, { draft: second.draft });
+  assert.deepEqual(await reply(event.message.id, 'TRIP_PLAN_UNAVAILABLE'), refusal);
+  await expect(s.status(original), 502, { error: 'plan_trip_unavailable' });
+  await expect(s.status(another), 200, { draft: second.draft });
+});
