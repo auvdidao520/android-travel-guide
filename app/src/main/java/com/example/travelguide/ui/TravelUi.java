@@ -21,6 +21,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -179,6 +180,30 @@ public final class TravelUi {
         params.topMargin = dp(host, 3);
         params.bottomMargin = dp(host, 8);
         root.addView(tabs, params);
+    }
+
+    public static ImageButton iconButton(Activity host, int icon, String label, int bg, int fg) {
+        ImageButton button = new ImageButton(host);
+        int radius = dp(host, 24);
+        button.setMinimumHeight(dp(host, 48));
+        button.setMinimumWidth(dp(host, 48));
+        int padding = dp(host, 10);
+        button.setPadding(padding, padding, padding, padding);
+        button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        button.setImageResource(icon);
+        button.setImageTintList(new ColorStateList(
+            new int[][] {new int[] {-android.R.attr.state_enabled}, new int[0]},
+            new int[] {0xff7c8799, fg}));
+        button.setStateListAnimator(null);
+        button.setBackground(new RippleDrawable(
+            ColorStateList.valueOf(0x3391b9ff), fill(bg, radius), fill(WHITE, radius)));
+        describeAction(button, label);
+        return button;
+    }
+
+    public static void describeAction(View action, String name) {
+        action.setContentDescription(name);
+        action.setTooltipText(name);
     }
 
     public static ImageView accountAvatar(Activity host, int sizeDp) {

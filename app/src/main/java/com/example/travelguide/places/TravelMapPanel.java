@@ -13,6 +13,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.ImageButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -26,6 +27,7 @@ import com.amap.api.maps.TextureMapView;
 import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.Marker;
 import com.amap.api.maps.model.MarkerOptions;
+import com.example.travelguide.R;
 import com.example.travelguide.ui.TravelUi;
 import com.qmdeve.liquidglass.widget.LiquidGlassView;
 
@@ -51,7 +53,8 @@ public final class TravelMapPanel extends FrameLayout {
     private final FrameLayout mapSurface;
     private final LinearLayout pinPanel;
     private final LinearLayout pinRows;
-    private final Button pinToggle;
+    private final ImageButton pinToggle;
+    private final TextView pinCount;
     private final Button importButton;
     private final TextView pinStatus;
     private final PlaceStore pinStore;
@@ -81,13 +84,25 @@ public final class TravelMapPanel extends FrameLayout {
         addView(dock, lower);
         dock.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> positionChrome());
 
-        pinToggle = button("", v -> togglePins(pinPanelIsClosed()));
-        pinToggle.setBackground(TravelUi.glass(host, 18));
-        pinToggle.setElevation(dp(4));
-        LinearLayout.LayoutParams pinAction = new LinearLayout.LayoutParams(-2, -2);
+        FrameLayout pinChip = new FrameLayout(host);
+        pinChip.setBackground(TravelUi.glass(host, 24));
+        pinChip.setElevation(dp(4));
+        pinToggle = TravelUi.iconButton(host, R.drawable.ico_pins, "展开标记点", 0, TravelUi.BLUE);
+        pinToggle.setOnClickListener(v -> togglePins(pinPanelIsClosed()));
+        pinChip.addView(pinToggle, new LayoutParams(-1, -1));
+        pinCount = TravelUi.text(host, "", 9, TravelUi.ON_ACTION, true);
+        pinCount.setBackground(TravelUi.fill(TravelUi.BLUE, dp(8)));
+        pinCount.setGravity(Gravity.CENTER);
+        pinCount.setPadding(dp(3), 0, dp(3), 0);
+        pinCount.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LayoutParams badge = new LayoutParams(-2, dp(14), Gravity.TOP | Gravity.END);
+        badge.setMarginEnd(dp(3));
+        badge.topMargin = dp(2);
+        pinChip.addView(pinCount, badge);
+        LinearLayout.LayoutParams pinAction = new LinearLayout.LayoutParams(dp(48), dp(48));
         pinAction.gravity = Gravity.END;
         pinAction.bottomMargin = dp(7);
-        dock.addView(pinToggle, pinAction);
+        dock.addView(pinChip, pinAction);
         pinPanel = TravelUi.column(host);
         pinPanel.setBackground(TravelUi.glass(host, 17));
         pinPanel.setPadding(dp(8), dp(3), dp(8), dp(4));
@@ -124,10 +139,12 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     /** Sample only the map sibling, never the dock or the glass itself. */
-    public View glassSearch(Button search) {
+    public View glassSearch(View search) {
         if (Build.VERSION.SDK_INT < 33) {
-            search.setBackground(TravelUi.glass(host, 24));
-            return search;
+            FrameLayout fallback = new FrameLayout(host);
+            fallback.setBackground(TravelUi.glass(host, 24));
+            fallback.addView(search, new LayoutParams(-1, -1));
+            return fallback;
         }
         LiquidGlassView lens = new LiquidGlassView(host);
         // Some renderers do not expose map texture pixels to a View capture.
@@ -302,7 +319,11 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void updateToggle() {
-        pinToggle.setText((pinPanelIsClosed() ? "展开标记点" : "收起标记点") + "（" + pins.size() + "）");
+        boolean open = !pinPanelIsClosed();
+        pinToggle.setSelected(open);
+        TravelUi.describeAction(pinToggle, (open ? "收起标记点" : "展开标记点") + "（" + pins.size() + "）");
+        pinCount.setText(pins.size() > 99 ? "99+" : Integer.toString(pins.size()));
+        pinCount.setVisibility(pins.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     private void updatePinStatus() {

@@ -183,6 +183,25 @@ jobs:
           PY
           }
           assert_icon_dock '地图'
+          assert_icon_actions() {
+            python - "$@" <<'PY'
+          import re, sys
+          from xml.etree import ElementTree as ET
+          min_px = int(sys.argv[1])
+          nodes = list(ET.parse('/tmp/ui.xml').iter('node'))
+          for label in sys.argv[2:]:
+              matches = [n for n in nodes if n.get('content-desc') == label]
+              assert len(matches) == 1, (label, len(matches))
+              item = matches[0]
+              assert item.get('class') == 'android.widget.ImageButton' and not item.get('text'), label
+              x1, y1, x2, y2 = map(int, re.findall(r'\d+', item.get('bounds')))
+              assert x2-x1 >= min_px and y2-y1 >= min_px, label
+          PY
+          }
+          assert_icon_actions 1 '搜索地点' '景点' '美食' '住宿' '展开标记点（0）'
+          tap_text '展开标记点（0）'
+          find_text '导入标记 JSON'
+          tap_text '收起标记点（0）'
           tap_text '高德地图未配置'
           find_text '此测试包没有高德 Android SDK Key。需用绑定应用包名和签名的 Key 重新构建。'
           tap_text '关闭'
@@ -196,6 +215,9 @@ jobs:
           find_text '景点'
           find_text '美食'
           find_text '住宿'
+          tap_text '美食'
+          find_text '示例：餐饮（杭州固定数据，不是实时结果）'
+          adb shell input keyevent 4
           tap_text '对话'
           find_text '今天想怎么逛？'
           # Baseline: the tab dock is present before the keyboard opens, so its
@@ -233,6 +255,7 @@ jobs:
           find_text 'CI 预览'
           find_text '账户头像'
           find_text '账户资料'
+          assert_icon_actions 1 '账户资料' '历史行程' '收藏地点' '游记'
           adb exec-out screencap -p > preview/04-me.png
           tap_text '收藏地点'
           find_text '我的地图标记点'
@@ -265,17 +288,20 @@ jobs:
           find_text '搜索地点'
           find_text '高德地图未配置'
           assert_icon_dock '地图' 320
+          assert_icon_actions 108 '搜索地点' '景点' '美食' '住宿' '展开标记点（0）'
           adb exec-out screencap -p > preview/08-small-travel.png
           tap_text '对话'
           find_text '发送'
           find_text '今天想怎么逛？'
           assert_icon_dock '对话' 320
+          assert_icon_actions 108 '发送'
           adb exec-out screencap -p > preview/09-small-chat.png
           tap_text '我的'
           find_text '历史行程'
           find_text '游记'
           find_text 'CI 预览'
           assert_icon_dock '我的' 320
+          assert_icon_actions 108 '账户资料' '历史行程' '收藏地点' '游记'
           adb exec-out screencap -p > preview/10-small-me.png
           tap_text '账户资料'
           find_text '选择头像'

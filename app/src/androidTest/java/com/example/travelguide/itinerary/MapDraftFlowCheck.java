@@ -74,7 +74,7 @@ final class MapDraftFlowCheck {
             require(entries(app).isEmpty(), "the reply must not save any trip");
 
             Instrumentation.ActivityMonitor monitor = test.addMonitor(ItineraryRouteActivity.class.getName(), null, false);
-            click(waitFor(chat, "在地图上编辑", false));
+            click(waitFor(chat, "在地图上编辑", true));
             Activity editor = test.waitForMonitorWithTimeout(monitor, 7000);
             test.removeMonitor(monitor);
             require(editor != null, "open the existing map editor");
@@ -93,7 +93,7 @@ final class MapDraftFlowCheck {
             require(ItineraryRouteActivity.readDraftResult(wrong, "new") == null,
                 "an older editor result must not apply to a newer draft");
 
-            click(waitFor(chat, "保存行程", false));
+            click(waitFor(chat, "保存行程", true));
             waitFor(chat, "已保存", false);
             List<DeviceItineraryStore.Entry> saved = entries(app);
             require(saved.size() == 1 && saved.get(0).route != null
@@ -156,7 +156,7 @@ final class MapDraftFlowCheck {
         View composer = find(activity, v -> v instanceof EditText);
         require(composer != null, "chat composer");
         test.runOnMainSync(() -> ((EditText) composer).setText(goal));
-        click(waitFor(activity, "发送", false));
+        click(waitFor(activity, "发送", true));
     }
 
     private List<DeviceItineraryStore.Entry> entries(Context context) {

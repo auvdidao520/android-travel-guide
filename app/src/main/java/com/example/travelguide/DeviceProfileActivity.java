@@ -5,7 +5,7 @@ import android.graphics.Bitmap;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
-import android.widget.Button;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.LinearLayout;
@@ -32,7 +32,7 @@ public final class DeviceProfileActivity extends Activity {
     private ImageView avatar;
     private TextView accountName;
     private TextView accountStatus;
-    private Button accountAction;
+    private ImageButton accountAction;
     private int accountGeneration;
 
     @Override protected void onCreate(Bundle state) {
@@ -46,14 +46,12 @@ public final class DeviceProfileActivity extends Activity {
         TextView sectionLabel = TravelUi.text(this, "旅行资料", 13, TravelUi.SECONDARY, true);
         sectionLabel.setPadding(dp(4), 0, 0, dp(7));
         section(body, sectionLabel, 20);
-        LinearLayout local = TravelUi.column(this);
+        LinearLayout local = new LinearLayout(this);
         local.setBackground(TravelUi.outline(this, TravelUi.PANEL, 19));
         local.setPadding(dp(5), dp(3), dp(5), dp(3));
-        add(local, "历史行程", v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)));
-        TravelUi.separator(this, local);
-        add(local, "收藏地点", v -> startActivity(PlacesActivity.forSavedPlaces(this)));
-        TravelUi.separator(this, local);
-        add(local, "游记", this::openNotes);
+        add(local, R.drawable.ico_history, "历史行程", v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)));
+        add(local, R.drawable.ico_bookmark, "收藏地点", v -> startActivity(PlacesActivity.forSavedPlaces(this)));
+        add(local, R.drawable.ico_journal, "游记", this::openNotes);
         body.addView(local);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -86,10 +84,12 @@ public final class DeviceProfileActivity extends Activity {
         LinearLayout.LayoutParams text = new LinearLayout.LayoutParams(0, -2, 1);
         text.setMarginStart(dp(13));
         header.addView(detail, text);
-        card.addView(header);
-        accountAction = TravelUi.button(this, "账户资料", false);
+        accountAction = TravelUi.iconButton(this, R.drawable.ico_profile_edit, "账户资料", TravelUi.PALE_BLUE, TravelUi.BLUE);
         accountAction.setOnClickListener(v -> openAccount());
-        section(card, accountAction, 12);
+        LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(dp(48), dp(48));
+        action.setMarginStart(dp(8));
+        header.addView(accountAction, action);
+        card.addView(header);
         return card;
     }
 
@@ -98,7 +98,7 @@ public final class DeviceProfileActivity extends Activity {
         int generation = ++accountGeneration;
         accountName.setText("本机账户");
         accountStatus.setText("正在读取…");
-        accountAction.setText("账户资料");
+        updateAccountAction(false);
         TravelUi.setAccountAvatar(avatar, null);
         links.execute(() -> {
             AccountStore.Account account = null;
@@ -121,7 +121,7 @@ public final class DeviceProfileActivity extends Activity {
                 accountName.setText(active != null ? active.nickname : unavailable ? "账户暂不可用" : "未登录");
                 accountStatus.setText(active != null ? "本机账号 · " + active.username
                     : unavailable ? "可打开账户页重试" : "无需登录也可使用旅行功能");
-                accountAction.setText(active != null || unavailable ? "账户资料" : "登录 / 注册");
+                updateAccountAction(active == null && !unavailable);
                 TravelUi.setAccountAvatar(avatar, active == null ? null : loaded);
                 if (active == null && loaded != null) loaded.recycle();
             });
@@ -137,14 +137,15 @@ public final class DeviceProfileActivity extends Activity {
         startActivity(new Intent(this, AccountActivity.class));
     }
 
-    private void add(LinearLayout body, String name, View.OnClickListener action) {
-        Button button = new Button(this);
-        button.setText(name);
-        TravelUi.soften(this, button, TravelUi.PANEL, TravelUi.INK, 12);
-        button.setTextSize(16);
-        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+    private void updateAccountAction(boolean guest) {
+        accountAction.setImageResource(guest ? R.drawable.ico_sign_in : R.drawable.ico_profile_edit);
+        TravelUi.describeAction(accountAction, guest ? "登录 / 注册" : "账户资料");
+    }
+
+    private void add(LinearLayout body, int icon, String name, View.OnClickListener action) {
+        var button = TravelUi.iconButton(this, icon, name, 0, TravelUi.BLUE);
         button.setOnClickListener(action);
-        body.addView(button, new LinearLayout.LayoutParams(-1, -2));
+        body.addView(button, new LinearLayout.LayoutParams(0, dp(56), 1));
     }
 
     private void openNotes(View entry) {

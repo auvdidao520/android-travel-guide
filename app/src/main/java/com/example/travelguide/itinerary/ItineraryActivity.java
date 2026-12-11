@@ -13,12 +13,14 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.example.travelguide.ui.TravelUi;
 import com.example.travelguide.BuildConfig;
+import com.example.travelguide.R;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -67,7 +69,7 @@ public final class ItineraryActivity extends Activity {
     private LinearLayout replies;
     private ScrollView conversation;
     private EditText composer;
-    private Button send;
+    private ImageButton send;
     private List<String> places;
     private boolean samplePlaces;
     private String lastRequest;
@@ -185,9 +187,9 @@ public final class ItineraryActivity extends Activity {
         composer.setBackground(TravelUi.outline(this, PANEL, 24));
         composer.setMinimumHeight(dp(48));
         controls.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
-        send = button("发送", true);
-        LinearLayout.LayoutParams sendSpace = new LinearLayout.LayoutParams(-2, -2);
-        sendSpace.leftMargin = dp(8);
+        send = TravelUi.iconButton(this, R.drawable.ico_send, "发送", ACCENT, TravelUi.ON_ACTION);
+        LinearLayout.LayoutParams sendSpace = new LinearLayout.LayoutParams(dp(48), dp(48));
+        sendSpace.setMarginStart(dp(8));
         controls.addView(send, sendSpace);
         bottom.addView(controls);
         page.addView(bottom);
@@ -565,18 +567,27 @@ public final class ItineraryActivity extends Activity {
             }
         }
         boolean alreadySaved = currentFingerprint().equals(savedFingerprint);
-        Button edit = null;
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        TextView savedHint = label("已保存", 13, MUTED, false);
+        savedHint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        savedHint.setVisibility(alreadySaved ? View.VISIBLE : View.GONE);
+        actions.addView(savedHint);
+
+        ImageButton edit = null;
         if (draftRevision != null && !alreadySaved) {
-            edit = button("在地图上编辑", true);
+            edit = TravelUi.iconButton(this, R.drawable.ico_edit_map, "在地图上编辑", 0, ACCENT);
             edit.setOnClickListener(v -> startActivityForResult(
                 ItineraryRouteActivity.editDraft(this, plannedRoute, draftRevision), EDIT_DRAFT));
-            add(plan, edit, 12);
+            actions.addView(edit, new LinearLayout.LayoutParams(dp(48), dp(48)));
         }
-        Button save = button(alreadySaved ? "已保存" : "保存行程", false);
+        ImageButton save = TravelUi.iconButton(this, alreadySaved ? R.drawable.ico_done : R.drawable.ico_bookmark,
+            alreadySaved ? "行程已保存" : "保存行程", 0, ACCENT);
         save.setEnabled(!alreadySaved);
-        Button editControl = edit;
-        save.setOnClickListener(v -> saveCurrent(save, editControl));
-        add(plan, save, 12);
+        ImageButton editControl = edit;
+        save.setOnClickListener(v -> saveCurrent(save, editControl, savedHint));
+        actions.addView(save, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        add(plan, actions, 5);
         add(replies, plan, 13);
     }
 
@@ -585,7 +596,7 @@ public final class ItineraryActivity extends Activity {
             + (plannedRoute == null ? "" : "\n" + plannedRoute.toJson());
     }
 
-    private void saveCurrent(Button entry, Button edit) {
+    private void saveCurrent(ImageButton entry, ImageButton edit, TextView savedHint) {
         entry.setEnabled(false);
         if (edit != null) edit.setEnabled(false);
         long generation = requestGeneration;
@@ -610,7 +621,9 @@ public final class ItineraryActivity extends Activity {
                 if (isFinishing() || isDestroyed() || generation != requestGeneration) return;
                 if (saved) {
                     savedFingerprint = fingerprint;
-                    entry.setText("已保存");
+                    entry.setImageResource(R.drawable.ico_done);
+                    TravelUi.describeAction(entry, "行程已保存");
+                    savedHint.setVisibility(View.VISIBLE);
                     entry.setEnabled(false);
                     if (edit != null) edit.setVisibility(View.GONE);
                 } else {
@@ -651,10 +664,6 @@ public final class ItineraryActivity extends Activity {
     }
 
 
-
-    private Button button(String text, boolean filled) {
-        return TravelUi.button(this, text, filled);
-    }
 
     private GradientDrawable round(int color, int radius) {
         return TravelUi.fill(color, dp(radius));
