@@ -26,7 +26,7 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.animation.TimeInterpolator;
+import android.animation.TimeInterpolator;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.FrameLayout;
@@ -585,7 +585,7 @@ public final class TravelUi {
      * stays readable. Content keeps its own layout params via MATCH_PARENT.
      */
     public static View glassWrap(Activity host, View backdrop, View content, int radius) {
-        if (backdrop == null || Build.VERSION.SDK_INT < 33) {
+        if (!(backdrop instanceof ViewGroup) || Build.VERSION.SDK_INT < 33) {
             content.setBackground(glass(host, radius));
             content.setElevation(dp(host, 5));
             return content;
@@ -598,7 +598,7 @@ public final class TravelUi {
         lens.setBlurRadius(dp(host, 4));
         lens.setDispersion(.08f);
         lens.setTintAlpha(.45f);
-        lens.bind(backdrop);
+        lens.bind((ViewGroup) backdrop);
         lens.setElevation(dp(host, 5));
         lens.addView(content, new FrameLayout.LayoutParams(-1, -1));
         return lens;
