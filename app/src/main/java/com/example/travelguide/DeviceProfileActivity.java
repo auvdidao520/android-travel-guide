@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.widget.ImageButton;
 import android.widget.ImageView;
+import android.text.TextUtils;
 import android.widget.TextView;
 import android.widget.LinearLayout;
 import android.widget.Toast;
@@ -32,7 +33,6 @@ public final class DeviceProfileActivity extends Activity {
     private final ExecutorService links = Executors.newSingleThreadExecutor();
     private ImageView avatar;
     private TextView accountName;
-    private TextView accountStatus;
     private ImageButton accountAction;
     private int accountGeneration;
     private TravelLibraryPreview library;
@@ -42,12 +42,11 @@ public final class DeviceProfileActivity extends Activity {
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         LinearLayout body = TravelUi.column(this);
-        body.setPadding(dp(18), dp(15), dp(18), dp(24));
-        body.addView(TravelUi.heading(this, "我的", 26));
-        section(body, accountCard(), 14);
-        TextView sectionLabel = TravelUi.heading(this, "旅行资料", 17);
-        sectionLabel.setPadding(dp(4), 0, 0, dp(7));
-        section(body, sectionLabel, 20);
+        body.setPadding(dp(16), dp(12), dp(16), dp(18));
+        body.addView(accountRow());
+        TextView sectionLabel = TravelUi.heading(this, "旅行资料", 16);
+        sectionLabel.setPadding(dp(3), dp(12), 0, dp(7));
+        body.addView(sectionLabel);
         library = new TravelLibraryPreview(this, links,
             v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)),
             v -> startActivity(PlacesActivity.forSavedPlaces(this)), this::openNotes);
@@ -60,43 +59,29 @@ public final class DeviceProfileActivity extends Activity {
         setContentView(root);
     }
 
-    private void section(LinearLayout parent, View child, int gap) {
-        LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(-1, -2);
-        row.topMargin = dp(gap);
-        parent.addView(child, row);
-    }
-
-    private LinearLayout accountCard() {
-        LinearLayout card = TravelUi.column(this);
-        card.setBackground(TravelUi.outline(this, TravelUi.PANEL, 22));
-        card.setPadding(dp(15), dp(15), dp(15), dp(12));
+    private LinearLayout accountRow() {
         LinearLayout header = new LinearLayout(this);
+        header.setPadding(dp(3), 0, 0, 0);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        avatar = TravelUi.accountAvatar(this, 60);
+        avatar = TravelUi.accountAvatar(this, 48);
         avatar.setOnClickListener(v -> openAccount());
-        header.addView(avatar, new LinearLayout.LayoutParams(dp(60), dp(60)));
-        LinearLayout detail = TravelUi.column(this);
-        accountName = TravelUi.text(this, "", 21, TravelUi.INK, true);
-        detail.addView(accountName);
-        accountStatus = TravelUi.text(this, "", 13, TravelUi.SECONDARY, false);
-        detail.addView(accountStatus);
+        header.addView(avatar, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        accountName = TravelUi.text(this, "", 16, TravelUi.INK, true);
+        accountName.setSingleLine(true);
+        accountName.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams text = new LinearLayout.LayoutParams(0, -2, 1);
-        text.setMarginStart(dp(13));
-        header.addView(detail, text);
-        accountAction = TravelUi.iconButton(this, R.drawable.ico_profile_edit, "账户资料", TravelUi.PALE_BLUE, TravelUi.BLUE);
+        text.setMarginStart(dp(11));
+        header.addView(accountName, text);
+        accountAction = TravelUi.iconButton(this, R.drawable.ico_profile_edit, "账户资料", 0, TravelUi.BLUE);
         accountAction.setOnClickListener(v -> openAccount());
-        LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(dp(48), dp(48));
-        action.setMarginStart(dp(8));
-        header.addView(accountAction, action);
-        card.addView(header);
-        return card;
+        header.addView(accountAction, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        return header;
     }
 
     @Override protected void onResume() {
         super.onResume();
         int generation = ++accountGeneration;
         accountName.setText("本机账户");
-        accountStatus.setText("正在读取…");
         updateAccountAction(false);
         TravelUi.setAccountAvatar(avatar, null);
         links.execute(() -> {
@@ -118,8 +103,6 @@ public final class DeviceProfileActivity extends Activity {
                     return;
                 }
                 accountName.setText(active != null ? active.nickname : unavailable ? "账户暂不可用" : "未登录");
-                accountStatus.setText(active != null ? "本机账号 · " + active.username
-                    : unavailable ? "可打开账户页重试" : "无需登录也可使用旅行功能");
                 updateAccountAction(active == null && !unavailable);
                 TravelUi.setAccountAvatar(avatar, active == null ? null : loaded);
                 if (active == null && loaded != null) loaded.recycle();

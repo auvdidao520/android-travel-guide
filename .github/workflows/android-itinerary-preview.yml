@@ -101,6 +101,8 @@ jobs:
               query = sys.argv[1]
               if query.startswith("@class:"):
                   matched = node.attrib.get("class") == query[7:]
+              elif query.startswith("@text:"):
+                  matched = node.attrib.get("text") == query[6:]
               elif query.startswith("@contains:"):
                   matched = query[10:] in node.attrib.get('text', '')
               elif query.startswith("@prefix:"):
@@ -310,6 +312,10 @@ jobs:
           tap_text '新建'
           tap_text '标题'
           adb shell input text 'Lake_walk_demo'
+          tap_text '记录此刻…'
+          adb shell input text 'West_lake_walk'
+          adb shell input keyevent KEYCODE_ENTER
+          adb shell input text 'Lotus_at_dusk'
           tap_text '保存'
           find_text 'Lake_walk_demo'
           tap_text '新建'
@@ -356,6 +362,8 @@ jobs:
           find_text '未登录'
           find_text '账户头像'
           find_text '登录 / 注册'
+          wait_absent '@text:我的'
+          wait_absent '无需登录也可使用旅行功能'
           adb exec-out screencap -p > preview/11-small-me-guest.png
           # Save a real local bookmark through Places, not a pre-rendered home fixture.
           tap_text '地图'
@@ -377,10 +385,15 @@ jobs:
           adb exec-out screencap -p > preview/12-small-library.png
           tap_scrolled '西湖 · 示例' up
           wait_absent '@prefix:西湖景区演示条目。'
+          wait_absent '@contains:Lotus_at_dusk'
           tap_scrolled 'Lake_walk_demo'
-          scroll_to_text '@contains:无文字内容。照片可在游记中查看。'
+          scroll_to_text '@contains:Lotus_at_dusk'
+          # Frame the expanded entry above the floating dock, not just inside the accessibility tree.
+          adb shell input swipe 360 920 360 735 350
+          scroll_to_text '@contains:Lotus_at_dusk'
           adb exec-out screencap -p > preview/13-small-library-note.png
           echo PASS_TRAVEL_LIBRARY_PREVIEW
+          echo PASS_PROFILE_COMPACT_ROWS
 
           adb shell pkill -INT -x screenrecord || true
           wait "$recorder" || true

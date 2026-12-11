@@ -43,6 +43,8 @@ public final class TravelLibraryPreview extends LinearLayout {
         this.host = host;
         this.io = io;
         setOrientation(VERTICAL);
+        setBackground(TravelUi.fill(TravelUi.PANEL, dp(17)));
+        setPadding(dp(4), dp(2), dp(4), dp(2));
         section("历史行程", "全部历史行程", R.drawable.ico_history, "还没有保存行程", this::trips, history);
         section("收藏地点", "全部收藏地点", R.drawable.ico_bookmark, "还没有收藏地点", this::places, places);
         section("游记", "全部游记", R.drawable.ico_journal, "还没有游记", this::notes, journal);
@@ -50,23 +52,20 @@ public final class TravelLibraryPreview extends LinearLayout {
 
     private void section(String label, String all, int icon, String empty, Loader loader, OnClickListener open) {
         LinearLayout box = TravelUi.column(host);
-        box.setBackground(TravelUi.outline(host, TravelUi.PANEL, 18));
-        box.setPadding(dp(5), 0, dp(5), dp(5));
+        if (!sections.isEmpty()) TravelUi.separator(host, this);
         LinearLayout header = new LinearLayout(host);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(10), 0, dp(3), 0);
-        header.addView(TravelUi.heading(host, label, 15), new LayoutParams(0, -2, 1));
-        var action = TravelUi.iconButton(host, icon, all, 0, TravelUi.BLUE);
+        header.setPadding(dp(12), 0, 0, 0);
+        header.addView(TravelUi.heading(host, label, 14), new LayoutParams(0, -2, 1));
+        var action = TravelUi.iconButton(host, R.drawable.ico_next, all, 0, TravelUi.SECONDARY);
         action.setOnClickListener(open);
         header.addView(action, new LayoutParams(dp(48), dp(48)));
         box.addView(header);
         LinearLayout rows = TravelUi.column(host);
         box.addView(rows);
         rows.addView(status("正在读取…"));
-        sections.add(new Section(rows, empty, loader));
-        LayoutParams params = new LayoutParams(-1, -2);
-        if (sections.size() > 1) params.topMargin = dp(10);
-        addView(box, params);
+        sections.add(new Section(rows, icon, empty, loader));
+        addView(box, new LayoutParams(-1, -2));
     }
 
     public void refresh() {
@@ -93,7 +92,7 @@ public final class TravelLibraryPreview extends LinearLayout {
                     } else if (result.isEmpty()) {
                         section.rows.addView(status(section.empty));
                     } else {
-                        for (Entry entry : result) section.rows.addView(new Disclosure(entry));
+                        for (Entry entry : result) section.rows.addView(new Disclosure(entry, section.icon));
                     }
                 });
             });
@@ -105,8 +104,8 @@ public final class TravelLibraryPreview extends LinearLayout {
     private TextView status(String value) {
         TextView view = TravelUi.text(host, value, 13, TravelUi.SECONDARY, false);
         view.setGravity(Gravity.CENTER_VERTICAL);
-        view.setMinHeight(dp(48));
-        view.setPadding(dp(10), 0, dp(10), 0);
+        view.setMinHeight(dp(36));
+        view.setPadding(dp(12), 0, dp(12), dp(6));
         return view;
     }
 
@@ -135,8 +134,11 @@ public final class TravelLibraryPreview extends LinearLayout {
         for (var place : SavedPlaceLinks.recent(app, LIMIT)) {
             String meta = place.category() + " · " + value(place.address(), "地址未提供");
             if (place.demo()) meta = "本地示例 · " + meta;
-            String detail = value(place.description(), "暂无地点简介");
-            if (!place.hours().trim().isEmpty()) detail += "\n开放时间：" + place.hours();
+            String detail = place.description().trim();
+            if (!place.hours().trim().isEmpty()) {
+                if (!detail.isEmpty()) detail += "\n";
+                detail += "开放时间：" + place.hours();
+            }
             entries.add(new Entry(place.name(), meta, detail));
         }
         return entries;
@@ -149,9 +151,10 @@ public final class TravelLibraryPreview extends LinearLayout {
                 String date = when(note.updatedAt);
                 if (note.imported) date = "收到的游记 · " + date;
                 String place = note.pin != null ? note.pin.label : note.receivedPlace;
-                String meta = note.body.trim().isEmpty() ? date : note.body;
-                String detail = date + (place == null ? "" : "\n" + place)
-                    + "\n\n" + value(note.body, "无文字内容。照片可在游记中查看。");
+                String body = note.body.trim();
+                String meta = body.isEmpty() ? date : body.split("\n", 2)[0];
+                String detail = body.isEmpty() ? value(place == null ? "" : place, "")
+                    : date + (place == null ? "" : "\n" + place) + "\n\n" + body;
                 entries.add(new Entry(value(note.title, "未命名游记"), meta, detail));
             }
             return entries;
@@ -163,7 +166,7 @@ public final class TravelLibraryPreview extends LinearLayout {
     private int dp(int n) { return TravelUi.dp(host, n); }
 
     private interface Loader { List<Entry> read(Context app) throws JSONException; }
-    private record Section(LinearLayout rows, String empty, Loader loader) {}
+    private record Section(LinearLayout rows, int icon, String empty, Loader loader) {}
     private record Entry(String title, String summary, String detail) {}
 
     private final class Disclosure extends LinearLayout {
@@ -171,46 +174,58 @@ public final class TravelLibraryPreview extends LinearLayout {
         private final TextView text;
         private final ImageView arrow;
 
-        Disclosure(Entry entry) {
+        Disclosure(Entry entry, int icon) {
             super(host);
             setOrientation(VERTICAL);
             TravelUi.separator(host, this);
             button = new LinearLayout(host);
             button.setGravity(Gravity.CENTER_VERTICAL);
             button.setMinimumHeight(dp(56));
-            button.setPadding(dp(10), dp(9), dp(10), dp(9));
+            button.setPadding(dp(12), dp(8), dp(12), dp(8));
             button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x3391b9ff),
                 null, TravelUi.fill(TravelUi.WHITE, dp(12))));
-            button.setFocusable(true);
-            if (Build.VERSION.SDK_INT >= 28) button.setScreenReaderFocusable(true);
-            button.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-                @Override public void onInitializeAccessibilityNodeInfo(View view, AccessibilityNodeInfo info) {
-                    super.onInitializeAccessibilityNodeInfo(view, info);
-                    info.setClassName(Button.class.getName());
-                }
-            });
-            button.setOnClickListener(v -> {
-                boolean open = expanded != this;
-                if (expanded != null) expanded.setExpanded(false);
-                expanded = open ? this : null;
-                if (open) setExpanded(true);
-            });
+            if (!entry.detail.isEmpty()) {
+                button.setFocusable(true);
+                if (Build.VERSION.SDK_INT >= 28) button.setScreenReaderFocusable(true);
+                button.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                    @Override public void onInitializeAccessibilityNodeInfo(View view, AccessibilityNodeInfo info) {
+                        super.onInitializeAccessibilityNodeInfo(view, info);
+                        info.setClassName(Button.class.getName());
+                    }
+                });
+                button.setOnClickListener(v -> {
+                    boolean open = expanded != this;
+                    if (expanded != null) expanded.setExpanded(false);
+                    expanded = open ? this : null;
+                    if (open) setExpanded(true);
+                });
+            }
+            ImageView leading = decoration(icon, TravelUi.INK);
+            LayoutParams leadingParams = new LayoutParams(dp(19), dp(19));
+            leadingParams.setMarginEnd(dp(11));
+            button.addView(leading, leadingParams);
             LinearLayout labels = TravelUi.column(host);
             labels.addView(label(entry.title, 15, TravelUi.INK, true));
             labels.addView(label(entry.summary, 13, TravelUi.SECONDARY, false));
             button.addView(labels, new LayoutParams(0, -2, 1));
-            arrow = new ImageView(host);
-            arrow.setImageResource(R.drawable.ico_disclosure);
-            arrow.setColorFilter(TravelUi.SECONDARY);
-            arrow.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            arrow = decoration(R.drawable.ico_disclosure, TravelUi.SECONDARY);
+            if (entry.detail.isEmpty()) arrow.setVisibility(INVISIBLE);
             LayoutParams arrowParams = new LayoutParams(dp(16), dp(16));
             arrowParams.setMarginStart(dp(10));
             button.addView(arrow, arrowParams);
             addView(button);
             text = TravelUi.text(host, entry.detail, 14, TravelUi.INK, false);
-            text.setPadding(dp(10), dp(3), dp(10), dp(12));
+            text.setPaddingRelative(dp(42), dp(1), dp(12), dp(10));
             addView(text);
             setExpanded(false);
+        }
+
+        private ImageView decoration(int icon, int color) {
+            ImageView image = new ImageView(host);
+            image.setImageResource(icon);
+            image.setColorFilter(color);
+            image.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            return image;
         }
 
         private TextView label(String label, int size, int color, boolean bold) {
@@ -223,7 +238,9 @@ public final class TravelLibraryPreview extends LinearLayout {
         private void setExpanded(boolean open) {
             text.setVisibility(open ? VISIBLE : GONE);
             arrow.setRotation(open ? 180 : 0);
-            if (Build.VERSION.SDK_INT >= 30) button.setStateDescription(open ? "已展开" : "已收起");
+            if (Build.VERSION.SDK_INT >= 30 && button.isClickable()) {
+                button.setStateDescription(open ? "已展开" : "已收起");
+            }
         }
     }
 }
