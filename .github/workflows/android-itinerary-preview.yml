@@ -89,6 +89,7 @@ jobs:
           grep -F PASS_ITINERARY_FILE_COPY /tmp/history-test.txt
           grep -F PASS_MULTI_DAY_LAYOUT /tmp/history-test.txt
           grep -F PASS_SAVE_OPERATION_DEDUPE /tmp/history-test.txt
+          grep -F PASS_SECONDARY_BACK /tmp/history-test.txt
           # The isolation check cleans up after itself and leaves no login behind,
           # so establish the UI flow's signed-in account explicitly (throwaway emulator only).
           adb shell am instrument -w -e seed_username ci_preview -e seed_password CiPreview2026 com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/seed-login.txt
@@ -183,7 +184,9 @@ jobs:
           tap_text '关闭'
           tap_text '搜索地点'
           find_text '旅行地点'
-          adb shell input keyevent 4
+          # #137: place search is a secondary page with its own top-left
+          # back arrow; leaving must not need the system BACK key.
+          tap_text '返回'
           find_text '高德地图未配置'
           tap_text '搜索地点'
           find_text '旅行地点'
@@ -208,19 +211,44 @@ jobs:
           # never opened: '发送' exists beforehand and '对话' is a tab name
           # shared with the travel page).
           wait_ime_state true
-          # With the IME visible, TravelUi.inset(..., hideWithKeyboard) must
-          # hide the dock. The chat-only heading is asserted in the same dump
-          # wait_absent succeeded on, proving the app window is still in the
-          # hierarchy and the dock node is genuinely gone, not just unscanned.
-          wait_absent '对话'
-          python /tmp/find_ui.py 'AI 行程' >/dev/null
+          adb shell input text 'Draft137'
+          find_text 'Draft137'
+          # #137: with the IME visible the glass dock stays above the
+          # keyboard (all three tabs present), and the composer/send row is
+          # stacked above the dock instead of sliding underneath it.
+          python - <<'PY'
+          import re
+          from xml.etree import ElementTree as ET
+          nodes = list(ET.parse('/tmp/ui.xml').iter('node'))
+          def bounds(node):
+              return list(map(int, re.findall(r"\d+", node.attrib["bounds"])))
+          tabs = {}
+          for label in ('地图', '对话', '我的'):
+              found = [n for n in nodes if n.get('content-desc') == label]
+              assert len(found) == 1, (label, len(found))
+              tabs[label] = bounds(found[0])
+              assert tabs[label][3] > tabs[label][1], (label, tabs[label])
+          send = [n for n in nodes if n.get('text') == '发送']
+          edit = [n for n in nodes if n.get('class') == 'android.widget.EditText']
+          assert len(send) == 1 and len(edit) == 1, (len(send), len(edit))
+          dock_top = min(b[1] for b in tabs.values())
+          assert bounds(send[0])[3] <= dock_top + 4, (bounds(send[0]), dock_top)
+          assert bounds(edit[0])[3] <= dock_top + 4, (bounds(edit[0]), dock_top)
+          PY
           find_text '发送'
-          adb shell input keyevent 4
-          wait_ime_state false
-          # BACK must only dismiss the keyboard: still on the chat page (its
-          # unique heading, not a shared tab name) and the dock is restored.
+          # The dock is clickable while the keyboard is up, and switching
+          # tabs must not drop the unsubmitted chat draft.
+          tap_text '我的'
+          find_text '旧版账号资料'
+          tap_text '对话'
           find_text '今天想怎么逛？'
+          find_text 'Draft137'
           find_text '对话'
+          if adb shell dumpsys input_method | grep -Fq 'mInputShown=true'; then
+            adb shell input keyevent 4
+            wait_ime_state false
+          fi
+          find_text 'Draft137'
           adb exec-out screencap -p > preview/02-chat.png
           wait_absent '试试半日游示例'
           find_text '未连接行程服务'
@@ -229,6 +257,12 @@ jobs:
           tap_text '我的'
           find_text '旧版账号资料'
           adb exec-out screencap -p > preview/04-me.png
+          # #137: the account page is entered from 我的 and needs its own
+          # top-left back arrow, not only the system BACK key.
+          tap_text '旧版账号资料'
+          find_text '旧版账号行程'
+          tap_text '返回'
+          find_text '旧版账号资料'
           tap_text '历史行程'
           find_text '还没有保存过行程。'
           adb exec-out screencap -p > preview/05-history.png
