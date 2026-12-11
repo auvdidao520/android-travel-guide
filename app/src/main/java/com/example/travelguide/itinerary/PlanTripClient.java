@@ -81,7 +81,22 @@ final class PlanTripClient {
             while (true) {
                 if (Thread.interrupted()) throw new InterruptedException();
                 Thread.sleep(Math.min(2_000, OvsaClient.remaining(deadline)));
-                JSONObject result=call(status,authorization,null,deadline,progress);
+                JSONObject result;
+                try {
+                    result=call(status,authorization,null,deadline,progress);
+                } catch (OvsaClient.Failure terminal) {
+                    // A received HTTP status is the receipt's real outcome
+                    // (cancelled, failed, invalid reply): never retry it.
+                    throw terminal;
+                } catch (IOException transientFault) {
+                    // No status was received (one poll stalled past its read
+                    // timeout, connection reset, ...). The accepted task may
+                    // still finish, so keep polling the same receipt until
+                    // the whole-request deadline; the loop's sleep paces the
+                    // retry and remaining() ends it once the budget is spent.
+                    if (System.nanoTime()>=deadline) throw new SocketTimeoutException();
+                    continue;
+                }
                 if(result!=null) return parse(result,route);
             }
         } catch (SocketTimeoutException e) {
