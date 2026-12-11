@@ -227,7 +227,8 @@ public final class DeviceProfileActivity extends Activity {
         links.execute(() -> {
             String history = count(() -> {
                 try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                    return store.list().size();
+                    // Exact total; list() is only the newest page (issue #98).
+                    return store.count();
                 }
             });
             String places = count(() -> SavedPlaceLinks.forNotebook(this).size());

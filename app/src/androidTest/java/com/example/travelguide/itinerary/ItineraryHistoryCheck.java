@@ -45,7 +45,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 report.putString("result", "PASS_SEED_LOGIN");
             } else {
                 checkIsolation();
-                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT");
+                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT PASS_HISTORY_PAGING");
             }
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
@@ -115,6 +115,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             } finally {
                 context.deleteDatabase(GUEST_TEST_DATABASE);
             }
+            checkHistoryPaging(context);
             LocalTravelChecks.run(context);
             checkRouteMigration(context);
             ItineraryVisitStoreCheck.run(context);
@@ -123,6 +124,37 @@ public final class ItineraryHistoryCheck extends Instrumentation {
         } finally {
             Arrays.fill(password, '\0');
             context.deleteDatabase(TEST_DATABASE);
+        }
+    }
+
+    /**
+     * Issue #98: past the 60-row first page the oldest trips must stay reachable
+     * (count exact, older page loadable, oldest still openable/exportable).
+     */
+    private static void checkHistoryPaging(Context context) throws Exception {
+        String database = "history-paging-" + System.nanoTime() + ".db";
+        try (DeviceItineraryStore store = new DeviceItineraryStore(context, database)) {
+            for (int i = 1; i <= 62; i++) {
+                store.save("trip " + i, "", "snapshot " + i, true);
+                if (i >= 59)
+                    require(store.count() == i, "count must stay exact past one page: " + i);
+            }
+            List<DeviceItineraryStore.Entry> firstPage = store.list();
+            require(firstPage.size() == 60 && firstPage.get(0).id == 62
+                    && firstPage.get(59).id == 3,
+                "first page keeps the newest 60");
+            List<DeviceItineraryStore.Entry> older = store.listBefore(firstPage.get(59).id);
+            require(older.size() == 2 && older.get(0).id == 2 && older.get(1).id == 1
+                    && older.get(1).title.equals("trip 1"),
+                "older page reaches the first trip saved");
+            require(store.listBefore(1).isEmpty(), "no page before the oldest trip");
+            DeviceItineraryStore.Entry oldest = store.get(1);
+            require(oldest != null && oldest.snapshot.equals("snapshot 1")
+                    && ItineraryExchange.decode(ItineraryExchange.encode(oldest.forExchange()))
+                        .title.equals("trip 1"),
+                "oldest trip still opens and exports past one page");
+        } finally {
+            context.deleteDatabase(database);
         }
     }
 
