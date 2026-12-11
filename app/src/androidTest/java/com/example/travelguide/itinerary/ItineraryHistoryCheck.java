@@ -238,8 +238,8 @@ public final class ItineraryHistoryCheck extends Instrumentation {
      */
     private void checkReadOnlyRoute(Context context) {
         String suffix = Long.toString(System.nanoTime(), 36).replace("-", "a");
-        long scheduledId = seedRoute(context, "只读" + suffix, true);
-        long ordinaryId = seedRoute(context, "普通" + suffix, false);
+        long scheduledId = seedRoute(context, "只读" + suffix, "ro" + suffix, true);
+        long ordinaryId = seedRoute(context, "普通" + suffix, "ord" + suffix, false);
         Activity page = null;
         try {
             page = startActivitySync(new Intent(context, ItineraryRouteActivity.class)
@@ -293,9 +293,9 @@ public final class ItineraryHistoryCheck extends Instrumentation {
         }
     }
 
-    private static long seedRoute(Context context, String label, boolean dayScheduled) {
-        var a = new ItineraryRoute.Stop(label + "A", label + "甲", 120.12, 30.25);
-        var b = new ItineraryRoute.Stop(label + "B", label + "乙", 120.17, 30.26);
+    private static long seedRoute(Context context, String label, String idPrefix, boolean dayScheduled) {
+        var a = new ItineraryRoute.Stop(idPrefix + "A", label + "甲", 120.12, 30.25);
+        var b = new ItineraryRoute.Stop(idPrefix + "B", label + "乙", 120.17, 30.26);
         var route = ItineraryRoute.ordered(List.of(a, b), List.of(a.id, b.id));
         try (DeviceItineraryStore store = new DeviceItineraryStore(context)) {
             store.save(label, "", "09:00 原计划", false, route);
