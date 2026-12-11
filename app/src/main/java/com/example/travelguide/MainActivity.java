@@ -46,7 +46,7 @@ public final class MainActivity extends Activity {
     private void addCategory(LinearLayout row, String label, String category) {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
         p.setMarginEnd(dp(6));
-        Button chip = button(label, 0xe8ffffff, TravelUi.INK, v -> openPlaces(category));
+        Button chip = button(label, TravelUi.PANEL, TravelUi.INK, v -> openPlaces(category));
         chip.setTextSize(13);
         chip.setMinimumWidth(dp(64));
         row.addView(chip, p);

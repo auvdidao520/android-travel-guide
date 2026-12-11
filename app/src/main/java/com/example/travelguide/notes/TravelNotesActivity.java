@@ -29,6 +29,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.example.travelguide.ui.TravelUi;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -51,12 +53,12 @@ public final class TravelNotesActivity extends Activity {
     private static final int CHOOSE_PHOTOS = 808;
     private static final int IMPORT_NOTE = 809;
     private static final int EXPORT_NOTE = 810;
-    private static final int BACKGROUND = 0xfff2f2f7;
-    private static final int INK = 0xff17171c;
-    private static final int MUTED = 0xff62626e;
-    private static final int ACCENT = 0xff0063ca;
-    private static final int PALE_BLUE = 0xffe7f1ff;
-    private static final int DESTRUCTIVE = 0xffb3262e;
+    private static final int BACKGROUND = TravelUi.BACKGROUND;
+    private static final int INK = TravelUi.INK;
+    private static final int MUTED = TravelUi.SECONDARY;
+    private static final int ACCENT = TravelUi.BLUE;
+    private static final int PALE_BLUE = TravelUi.PALE_BLUE;
+    private static final int DESTRUCTIVE = TravelUi.WARNING;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
 
     private final ArrayList<NotesStore.Pin> knownPins = new ArrayList<>();
@@ -100,8 +102,6 @@ public final class TravelNotesActivity extends Activity {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         getWindow().setStatusBarColor(BACKGROUND);
         getWindow().setNavigationBarColor(BACKGROUND);
-        getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         unpackPins();
 
         frame = new LinearLayout(this);
@@ -204,7 +204,7 @@ public final class TravelNotesActivity extends Activity {
     private void addEmptyRow() {
         TextView empty = label("还没有笔记", 16, MUTED, false);
         empty.setGravity(Gravity.CENTER);
-        empty.setBackground(paper(Color.WHITE, 19));
+        empty.setBackground(paper(TravelUi.PANEL, 19));
         add(empty, dp(96), 0);
     }
 
@@ -212,7 +212,7 @@ public final class TravelNotesActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(16), dp(14), dp(16), dp(14));
-        card.setBackground(tappable(Color.WHITE, 19));
+        card.setBackground(tappable(TravelUi.PANEL, 19));
         card.setClickable(true);
         card.setFocusable(true);
         card.setOnClickListener(v -> openNote(note.id));
@@ -294,7 +294,7 @@ public final class TravelNotesActivity extends Activity {
         add(label(current.existing ? "编辑笔记" : "新建笔记", 32, INK, true), -2, 14);
         LinearLayout editor = new LinearLayout(this);
         editor.setOrientation(LinearLayout.VERTICAL);
-        editor.setBackground(paper(Color.WHITE, 21));
+        editor.setBackground(paper(TravelUi.PANEL, 21));
         editor.setPadding(dp(16), dp(9), dp(16), dp(12));
         titleField = field("标题", current.title, false);
         titleField.setTextSize(22);
@@ -302,7 +302,7 @@ public final class TravelNotesActivity extends Activity {
         editor.addView(titleField, new LinearLayout.LayoutParams(-1, dp(52)));
 
         View rule = new View(this);
-        rule.setBackgroundColor(0xffe5e5ea);
+        rule.setBackgroundColor(TravelUi.LINE);
         editor.addView(rule, new LinearLayout.LayoutParams(-1, dp(1)));
 
         bodyField = field("记录此刻…", current.body, true);
@@ -346,7 +346,7 @@ public final class TravelNotesActivity extends Activity {
             TextView text = label(current.body, 17, INK, false);
             text.setTextIsSelectable(true);
             text.setPadding(dp(16), dp(14), dp(16), dp(14));
-            text.setBackground(paper(Color.WHITE, 18));
+            text.setBackground(paper(TravelUi.PANEL, 18));
             add(text, -2, 16);
         }
         drawPhotos(current);
@@ -424,7 +424,7 @@ public final class TravelNotesActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(11), dp(8), dp(8), dp(8));
-            row.setBackground(paper(Color.WHITE, 15));
+            row.setBackground(paper(TravelUi.PANEL, 15));
             ImageView picture = new ImageView(this);
             picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
             picture.setBackground(paper(BACKGROUND, 9));
@@ -812,7 +812,7 @@ public final class TravelNotesActivity extends Activity {
 
     private RippleDrawable tappable(int color, int radiusDp) {
         return new RippleDrawable(ColorStateList.valueOf(PALE_BLUE), paper(color, radiusDp),
-                paper(Color.WHITE, radiusDp));
+                paper(TravelUi.PANEL, radiusDp));
     }
 
     private int dp(int dp) { return Math.round(dp * getResources().getDisplayMetrics().density); }

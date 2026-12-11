@@ -115,7 +115,7 @@ public final class ItineraryHistoryActivity extends Activity {
             String time = DateFormat.format("M月d日 HH:mm", item.createdAt).toString();
             LinearLayout card = TravelUi.column(this);
             card.setPadding(dp(16), dp(13), dp(16), dp(13));
-            card.setBackground(TravelUi.fill(TravelUi.WHITE, dp(18)));
+            card.setBackground(TravelUi.fill(TravelUi.PANEL, dp(18)));
             card.addView(TravelUi.text(this, item.title, 18, TravelUi.INK, true));
             card.addView(TravelUi.text(this, time + (item.demo ? "  ·  本地示例" : ""),
                 13, TravelUi.SECONDARY, false));

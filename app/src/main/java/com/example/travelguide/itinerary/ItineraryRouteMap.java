@@ -150,6 +150,7 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
                 return false;
             });
             addView(view, 0, new LayoutParams(-1, -1));
+            AmapGate.useNightMap(view.getMap());
             view.getMap().getUiSettings().setZoomControlsEnabled(false);
             view.getMap().setOnMapLoadedListener(() -> host.runOnUiThread(() -> {
                 if (closed || view != mapView) return;
@@ -182,7 +183,7 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
                 map.addMarker(new MarkerOptions().position(point).title((++number) + ". " + stop.name)
                     .anchor(0.5f, 0.5f).icon(BitmapDescriptorFactory.fromBitmap(marker(number))));
             }
-            int color = mode == RouteEstimate.Mode.WALK ? Color.rgb(0, 124, 111) : TravelUi.BLUE;
+            int color = mode == RouteEstimate.Mode.WALK ? Color.rgb(101, 210, 187) : TravelUi.BLUE;
             List<RouteEstimate.Result> visible = roads.visible(mode);
             boolean distinct = points.stream().distinct().count() > 1;
             LatLng first = points.get(0);
@@ -228,7 +229,7 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         canvas.drawCircle(center, center, center, paint);
         paint.setColor(TravelUi.BLUE);
         canvas.drawCircle(center, center, center - dp(2), paint);
-        paint.setColor(Color.WHITE);
+        paint.setColor(TravelUi.ON_ACTION);
         paint.setTextSize(dp(16));
         paint.setTypeface(Typeface.DEFAULT_BOLD);
         paint.setTextAlign(Paint.Align.CENTER);

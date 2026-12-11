@@ -7,6 +7,7 @@ import android.app.Activity;
 import android.app.ActivityOptions;
 import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -20,22 +21,26 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.example.travelguide.MainActivity;
+import com.example.travelguide.R;
 import com.example.travelguide.DeviceProfileActivity;
 import com.example.travelguide.itinerary.ItineraryActivity;
 
 public final class TravelUi {
-    public static final int BACKGROUND = 0xfff7f7f9;
+    public static final int BACKGROUND = 0xff101319;
+    public static final int PANEL = 0xff1c222e;
+    public static final int ON_ACTION = 0xff0d203c;
     public static final int WHITE = 0xffffffff;
-    public static final int INK = 0xff191c25;
-    public static final int SECONDARY = 0xff515966;
-    public static final int BLUE = 0xff184dbe;
-    public static final int PALE_BLUE = 0xffedf2ff;
-    public static final int LINE = 0xffe3e5ea;
-    public static final int WARNING = 0xff8c4023;
+    public static final int INK = 0xffeff2f9;
+    public static final int SECONDARY = 0xffaeb9cb;
+    public static final int BLUE = 0xffa4c6ff;
+    public static final int PALE_BLUE = 0xff263852;
+    public static final int LINE = 0xff333d4e;
+    public static final int WARNING = 0xffffba9a;
     public enum Tab { TRAVEL, CHAT, ME }
     private TravelUi() {}
 
@@ -82,8 +87,6 @@ public final class TravelUi {
                 return insets;
             });
         } else root.setFitsSystemWindows(true);
-        host.getWindow().getDecorView().setSystemUiVisibility(
-            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
     }
 
     public static void soften(Activity host, Button button, int bg, int fg, int radius) {
@@ -95,7 +98,7 @@ public final class TravelUi {
         button.setStateListAnimator(null);
         button.setBackgroundTintList(null);
         button.setBackground(new RippleDrawable(
-            ColorStateList.valueOf(0x223261a6), fill(bg, px), fill(WHITE, px)));
+            ColorStateList.valueOf(0x3391b9ff), fill(bg, px), fill(WHITE, px)));
         button.setPadding(dp(host, 12), dp(host, 4), dp(host, 12), dp(host, 4));
     }
 
@@ -120,9 +123,9 @@ public final class TravelUi {
 
     public static GradientDrawable glass(Activity host, int radius) {
         GradientDrawable material = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[] {0xe5ffffff, 0xa9f4f5fa, 0xe5ffffff});
+            new int[] {0xf527303f, 0xf0171d27, 0xf5222a38});
         material.setCornerRadius(dp(host, radius));
-        material.setStroke(dp(host, 1), 0xd9ffffff);
+        material.setStroke(dp(host, 1), 0x55aac2e8);
         return material;
     }
 
@@ -139,12 +142,12 @@ public final class TravelUi {
             item.setSelected(selected);
             item.setFocusable(true);
             int radius = dp(host, 21);
-            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x19184dbe),
+            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x4091b9ff),
                 null, fill(WHITE, radius)));
             if (selected) {
                 View indicator = new View(host);
                 indicator.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                indicator.setBackground(fill(0xffe4ebfa, dp(host, 18)));
+                indicator.setBackground(fill(PALE_BLUE, dp(host, 18)));
                 item.addView(indicator, new FrameLayout.LayoutParams(dp(host, 42), dp(host, 36), Gravity.CENTER));
             }
             String name = target == Tab.TRAVEL ? "地图" : target == Tab.CHAT ? "对话" : "我的";
@@ -178,6 +181,21 @@ public final class TravelUi {
         root.addView(tabs, params);
     }
 
+    public static ImageView accountAvatar(Activity host, int sizeDp) {
+        ImageView image = new ImageView(host);
+        image.setBackground(fill(PALE_BLUE, dp(host, sizeDp / 2)));
+        image.setClipToOutline(true);
+        image.setContentDescription("账户头像");
+        setAccountAvatar(image, null);
+        return image;
+    }
+
+    public static void setAccountAvatar(ImageView image, Bitmap bitmap) {
+        image.setScaleType(bitmap == null ? ImageView.ScaleType.CENTER : ImageView.ScaleType.CENTER_CROP);
+        if (bitmap == null) image.setImageResource(R.drawable.ico_account);
+        else image.setImageBitmap(bitmap);
+    }
+
     private static ObjectAnimator scaleTo(View icon, float scale, int durationMs) {
         return ObjectAnimator.ofPropertyValuesHolder(icon,
             PropertyValuesHolder.ofFloat(View.SCALE_X, scale),
@@ -193,7 +211,7 @@ public final class TravelUi {
     public static Button button(Activity host, String label, boolean filled) {
         Button button = new Button(host);
         button.setText(label);
-        soften(host, button, filled ? BLUE : PALE_BLUE, filled ? WHITE : BLUE, 16);
+        soften(host, button, filled ? BLUE : PALE_BLUE, filled ? ON_ACTION : BLUE, 16);
         return button;
     }
 

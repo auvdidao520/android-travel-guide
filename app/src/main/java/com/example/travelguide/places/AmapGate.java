@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 
+import com.amap.api.maps.AMap;
 import com.amap.api.maps.MapsInitializer;
 
 /**
@@ -50,6 +51,11 @@ public final class AmapGate {
 
     public static boolean hasConfiguredKey(Context context) {
         return !apiKey(context).isEmpty();
+    }
+
+    /** Use the SDK's native dark basemap, not an overlay on top of roads or attribution. */
+    public static void useNightMap(AMap map) {
+        map.setMapType(AMap.MAP_TYPE_NIGHT);
     }
 
     /** Must run after consent and before any MapView is created. */

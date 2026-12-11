@@ -28,18 +28,27 @@ import java.util.concurrent.Future;
 import javax.net.ssl.HttpsURLConnection;
 
 import com.example.travelguide.itinerary.ItineraryActivity;
+import com.example.travelguide.itinerary.DeviceItineraryStore;
 import com.example.travelguide.itinerary.ItineraryRoute;
 
 public final class PlacesActivity extends Activity {
     public static final String EXTRA_ACCOUNT_ID = "account_id";
     public static final String EXTRA_START_CATEGORY = "start_category";
+    private static final String EXTRA_SAVED = "saved_places";
+
+    public static Intent forSavedPlaces(Activity host) {
+        return new Intent(host, PlacesActivity.class)
+            .putExtra(EXTRA_ACCOUNT_ID, DeviceItineraryStore.PLACE_OWNER)
+            .putExtra(EXTRA_SAVED, true);
+    }
+
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final ExecutorService database = Executors.newSingleThreadExecutor();
     private PoiSearch.Category category = PoiSearch.Category.SIGHT;
     private final List<Place> displayed = new ArrayList<>();
     private int revision;
     private Future<?> query;
-    private boolean live, saved;
+    private boolean live, saved, deviceLibrary;
     private PlaceStore store;
     private String mapKey;
     private LinearLayout controls, results;
@@ -62,6 +71,7 @@ public final class PlacesActivity extends Activity {
             try { category = PoiSearch.Category.valueOf(startCategory); }
             catch (IllegalArgumentException ignored) { category = PoiSearch.Category.SIGHT; }
         }
+        deviceLibrary = DeviceItineraryStore.PLACE_OWNER.equals(account);
         store = new PlaceStore(getApplicationContext(), account);
         mapKey = AmapGate.apiKey(this);
         live = !mapKey.isEmpty() && sdkConsent();
@@ -129,7 +139,14 @@ public final class PlacesActivity extends Activity {
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(page);
         setMode();
-        search();
+        if (state != null ? state.getBoolean(EXTRA_SAVED) : getIntent().getBooleanExtra(EXTRA_SAVED, false)) {
+            loadSaved();
+        } else search();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean(EXTRA_SAVED, saved);
+        super.onSaveInstanceState(out);
     }
 
     private boolean sdkConsent() {
@@ -209,13 +226,13 @@ public final class PlacesActivity extends Activity {
     private void loadSaved() {
         selectScreen(true);
         int token = newRevision();
-        status.setText("正在读取本账号标记点…");
+        status.setText(deviceLibrary ? "正在读取本机收藏…" : "正在读取本账号标记点…");
         database.submit(() -> {
             try {
                 List<Place> marks = store.list();
-                deliver(token, () -> render(marks, "我的地图标记点 · 本账号"));
+                deliver(token, () -> render(marks, deviceLibrary ? "本机收藏地点" : "我的地图标记点 · 本账号"));
             } catch (Exception e) {
-                deliver(token, () -> status.setText("无法读取本账号标记点。"));
+                deliver(token, () -> status.setText(deviceLibrary ? "无法读取本机收藏。" : "无法读取本账号标记点。"));
             }
         });
     }

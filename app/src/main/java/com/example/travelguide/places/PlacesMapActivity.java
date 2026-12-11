@@ -11,6 +11,7 @@ import android.widget.FrameLayout;
 import android.view.Gravity;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import com.example.travelguide.ui.TravelUi;
 import android.widget.Toast;
 import com.amap.api.maps.CameraUpdateFactory;
 import com.amap.api.maps.MapView;
@@ -58,7 +59,7 @@ public final class PlacesMapActivity extends Activity {
         external.setOnClickListener(v -> openExternal(0));
         page.addView(external);
         mapSurface = new FrameLayout(this);
-        mapSurface.setBackgroundColor(0xffeef2f6);
+        mapSurface.setBackgroundColor(TravelUi.BACKGROUND);
         page.addView(mapSurface, new LinearLayout.LayoutParams(-1, 0, 1));
         Button itinerary = new Button(this);
         itinerary.setText("AI 行程");
@@ -133,6 +134,7 @@ public final class PlacesMapActivity extends Activity {
             mapView.onCreate(state);
             if (resumed) mapView.onResume();
             var map = mapView.getMap();
+            AmapGate.useNightMap(map);
             android.view.View consent = page.findViewWithTag("amapConsent");
             if (consent != null) page.removeView(consent);
             status.setText("正在加载应用内高德地图 · " + names.size() + " 个点");

@@ -61,7 +61,6 @@ public final class AccountActivity extends Activity {
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        root.addView(TravelUi.tabs(this, TravelUi.Tab.ME));
         setContentView(root);
         setTitle("我的账户");
         addText("我的账户", 24);
@@ -83,6 +82,7 @@ public final class AccountActivity extends Activity {
     private void showGuest(boolean registration) {
         showingGuest = true;
         page.removeAllViews();
+        addButton("返回我的", v -> finish());
         addText(registration ? "注册本机账号" : "登录本机账号", 24);
         EditText username = field("账号（字母或数字开头）",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 32);
@@ -119,21 +119,11 @@ public final class AccountActivity extends Activity {
     private void showProfile(AccountStore.Account account, Bitmap avatar) {
         showingGuest = false;
         page.removeAllViews();
-        addText("我的", 31);
-        addButton("旧版账号行程", v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)
-            .putExtra(ItineraryHistoryActivity.LEGACY_ACCOUNT, true)));
-        addButton("旧版地图标记", v -> startActivity(new Intent(this, PlacesActivity.class)
-            .putExtra(PlacesActivity.EXTRA_ACCOUNT_ID, Long.toString(account.id))));
-        addText("个人资料", 20);
-        if (avatar != null) {
-            ImageView image = new ImageView(this);
-            image.setContentDescription("账号头像");
-            image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            image.setImageBitmap(avatar);
-            page.addView(image, new LinearLayout.LayoutParams(dp(104), dp(104)));
-        } else {
-            addText("尚未设置头像", 16);
-        }
+        addButton("返回我的", v -> finish());
+        addText("账户资料", 25);
+        ImageView image = TravelUi.accountAvatar(this, 76);
+        TravelUi.setAccountAvatar(image, avatar);
+        page.addView(image, new LinearLayout.LayoutParams(dp(76), dp(76)));
         addButton("选择头像", v -> pickAvatar(account.id));
         addText("账号：" + account.username, 16);
         EditText nickname = field("昵称", InputType.TYPE_CLASS_TEXT, 48);
@@ -143,6 +133,11 @@ public final class AccountActivity extends Activity {
             submit(() -> store.updateNickname(account.id, input), "昵称已保存。");
         });
         addButton("退出登录", v -> submit(() -> store.logout(account.id), "已退出登录。"));
+        addText("旧版账户数据", 16);
+        addButton("旧版账号行程", v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)
+            .putExtra(ItineraryHistoryActivity.LEGACY_ACCOUNT, true)));
+        addButton("旧版地图标记", v -> startActivity(new Intent(this, PlacesActivity.class)
+            .putExtra(PlacesActivity.EXTRA_ACCOUNT_ID, Long.toString(account.id))));
     }
 
     private void pickAvatar(long accountId) {
@@ -252,7 +247,7 @@ public final class AccountActivity extends Activity {
     private void addButton(String label, View.OnClickListener handler) {
         Button button = new Button(this);
         button.setText(label);
-        TravelUi.soften(this, button, TravelUi.WHITE, TravelUi.BLUE, 14);
+        TravelUi.soften(this, button, TravelUi.PANEL, TravelUi.BLUE, 14);
         button.setOnClickListener(handler);
         page.addView(button, row());
     }

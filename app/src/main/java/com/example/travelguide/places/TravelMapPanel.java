@@ -70,7 +70,7 @@ public final class TravelMapPanel extends FrameLayout {
         this.host = host;
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
         mapSurface = new FrameLayout(host);
-        mapSurface.setBackgroundColor(0xffeceef1);
+        mapSurface.setBackgroundColor(TravelUi.BACKGROUND);
         addView(mapSurface, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         dock = TravelUi.column(host);
@@ -190,6 +190,7 @@ public final class TravelMapPanel extends FrameLayout {
             TextureMapView current = candidate;
             mapView = candidate;
             var map = candidate.getMap();
+            AmapGate.useNightMap(map);
             map.getUiSettings().setZoomControlsEnabled(false);
             map.getUiSettings().setMyLocationButtonEnabled(false);
             positionChrome();
@@ -285,7 +286,7 @@ public final class TravelMapPanel extends FrameLayout {
         Button b = new Button(host);
         b.setText(label);
         b.setOnClickListener(action);
-        TravelUi.soften(host, b, TravelUi.WHITE, TravelUi.BLUE, 12);
+        TravelUi.soften(host, b, TravelUi.PANEL, TravelUi.BLUE, 12);
         return b;
     }
 

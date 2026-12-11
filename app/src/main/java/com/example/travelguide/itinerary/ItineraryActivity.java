@@ -48,7 +48,7 @@ public final class ItineraryActivity extends Activity {
     private static final int MUTED = TravelUi.SECONDARY;
     private static final int ACCENT = TravelUi.BLUE;
     private static final int TINT = TravelUi.PALE_BLUE;
-    private static final int WHITE = TravelUi.WHITE;
+    private static final int PANEL = TravelUi.PANEL;
 
     private static final String[] SLOTS = {"09:00", "10:30", "12:00"};
     private final ExecutorService historyIo = Executors.newSingleThreadExecutor();
@@ -154,7 +154,7 @@ public final class ItineraryActivity extends Activity {
         selectedRoute = ItineraryRoute.parse(getIntent().getStringExtra(SELECTED_ROUTE));
         LinearLayout page = column();
         LinearLayout bar = column();
-        bar.setBackgroundColor(WHITE);
+        bar.setBackgroundColor(TravelUi.BACKGROUND);
         bar.setPadding(dp(18), dp(8), dp(18), dp(8));
         bar.addView(TravelUi.heading(this, "AI 行程", 22));
         if (usesOfflineExample()) bar.addView(label("离线示例", 12, MUTED, false));
@@ -182,7 +182,7 @@ public final class ItineraryActivity extends Activity {
         composer.setImeOptions(EditorInfo.IME_ACTION_SEND);
         composer.setFilters(new InputFilter[]{new InputFilter.LengthFilter(120)});
         composer.setPadding(dp(14), dp(10), dp(14), dp(10));
-        composer.setBackground(TravelUi.outline(this, WHITE, 24));
+        composer.setBackground(TravelUi.outline(this, PANEL, 24));
         composer.setMinimumHeight(dp(48));
         controls.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
         send = button("发送", true);
@@ -485,7 +485,7 @@ public final class ItineraryActivity extends Activity {
     private void showOpening() {
         TextView greeting = label("今天想怎么逛？", 16, INK, true);
         greeting.setPadding(dp(13), dp(11), dp(13), dp(11));
-        greeting.setBackground(round(WHITE, 15));
+        greeting.setBackground(round(PANEL, 15));
         LinearLayout.LayoutParams opening = new LinearLayout.LayoutParams(-2, -2);
         opening.topMargin = dp(8);
         replies.addView(greeting, opening);
@@ -517,8 +517,8 @@ public final class ItineraryActivity extends Activity {
             return;
         }
 
-        TextView mine = TravelUi.text(this, lastRequest, 15, TravelUi.WHITE, false);
-        mine.setBackground(TravelUi.fill(TravelUi.BLUE, TravelUi.dp(this, 16)));
+        TextView mine = TravelUi.text(this, lastRequest, 15, INK, false);
+        mine.setBackground(TravelUi.fill(TravelUi.PALE_BLUE, TravelUi.dp(this, 16)));
         mine.setPadding(TravelUi.dp(this, 14), TravelUi.dp(this, 12), TravelUi.dp(this, 14), TravelUi.dp(this, 12));
         LinearLayout.LayoutParams bubble = new LinearLayout.LayoutParams(-2, -2);
         bubble.topMargin = TravelUi.dp(this, 14);
@@ -526,7 +526,7 @@ public final class ItineraryActivity extends Activity {
         mine.setMaxWidth(TravelUi.dp(this, 280));
         replies.addView(mine, bubble);
 
-        LinearLayout plan = panel(TravelUi.WHITE);
+        LinearLayout plan = panel(PANEL);
         if (loading || error != null || rows == null) {
             TextView status = label(loading ? loadingLabel() : (error == null ? "没有可显示的行程" : error),
                 16, error == null ? INK : TravelUi.WARNING, true);
