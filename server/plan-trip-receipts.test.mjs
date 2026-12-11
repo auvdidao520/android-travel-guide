@@ -335,7 +335,7 @@ test('oversized geometry is omitted per leg, without stripping the other road or
   ] } });
 });
 
-test('a timed-out receipt aborts provider requests and an old result cannot settle a newer receipt', async (t) => {
+test('the deadline during road lookup aborts provider requests and an old result cannot settle a newer receipt', async (t) => {
   let notify;
   const started = new Promise((resolve) => { notify = resolve; });
   const s = await scenario(t, { asyncTimeoutMs: 500, roadLookup(binding, { signal }) {
@@ -351,14 +351,50 @@ test('a timed-out receipt aborts provider requests and an old result cannot sett
   const { resume, binding, signal } = await started;
   const duplicate = await s.complete(event, opts);
   assert.equal(duplicate.received.ok, true);
+  const { received, draft } = await completing;
+  assert.equal(received.ok, true, received.error);
   await sleep(530);
   assert.equal(signal.aborted, true);
-  await expect(s.status(original), 504, { error: 'ovsa_timeout' });
+  // The draft was confirmed before the deadline, so expiry degrades its
+  // legs instead of reporting a model timeout and dropping the stops.
+  const degraded = { draft: { ...draft, legs: draft.legs.map((leg) => ({ ...leg, status: 'unavailable' })) } };
+  await expect(s.status(original), 200, degraded);
   await expect(s.start(latest, roadRequest, undefined, optIn), 202, waiting);
   resume(success(binding));
-  assert.equal((await completing).received.ok, true);
   await sleep(15);
   await expect(s.status(latest), 202, waiting);
+});
+
+test('a draft confirmed before the deadline survives road lookup crossing it, legs degraded', async (t) => {
+  let notify;
+  const started = new Promise((resolve) => { notify = resolve; });
+  const s = await scenario(t, { asyncTimeoutMs: 400, roadLookup(binding, { signal }) {
+    if (binding.mode !== 'walk') return null;
+    return new Promise((resume) => notify({ resume, binding, signal }));
+  } });
+  const original = key(), latest = key();
+  await expect(s.start(original, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  const completing = s.complete(event, { proposal: proposedRoute });
+  const { resume, binding, signal } = await started;
+  const { received, draft } = await completing;
+  assert.equal(received.ok, true, received.error);
+  // The validated draft is confirmed; only the optional road lookup is
+  // still running when the overall deadline passes.
+  await sleep(450);
+  assert.equal(signal.aborted, true);
+  const degraded = { draft: { ...draft, legs: draft.legs.map((leg) => ({ ...leg, status: 'unavailable' })) } };
+  assert.equal(degraded.draft.stops.length, 3);
+  await expect(s.status(original), 200, degraded);
+  await expect(s.start(original, roadRequest, undefined, optIn), 200, degraded);
+  // The slot is free and a late road result cannot rewrite the degraded draft.
+  await expect(s.start(latest, roadRequest, undefined, optIn), 202, waiting);
+  resume(success(binding));
+  await sleep(15);
+  await expect(s.status(original), 200, degraded);
+  await expect(s.status(latest), 202, waiting);
+  assert.equal((await s.complete(event, { proposal: proposedRoute })).received.ok, true);
 });
 
 test('multipart road negotiation stays bound to the original receipt, without changing legacy output', async (t) => {
@@ -593,4 +629,117 @@ test('native final failure also ends a blocking draft request instead of its dea
   }));
   assert.deepEqual(failed.result, { failed: true });
   await expect(response, 502, { error: 'plan_trip_unavailable' });
+});
+
+const stopNotice = (s, event, overrides = {}) => s.bridge.handle(envelope('action', {
+  name: TRIP_PROGRESS_ACTION,
+  input: { message_id: event.message.id, revision: event.data.travel_plan_v1.revision,
+    task_id: 't1', state: 'stopped', ...overrides },
+}));
+
+test('trusted native task stop ends only its started receipt and releases the dispatch slot', async (t) => {
+  const s = await scenario(t);
+  const original = key(), another = key();
+  await expect(s.start(original), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  // A stop notice for another message, revision or task must not end this receipt.
+  for (const overrides of [{ message_id: 'another-message' }, { revision: 'older-revision' }, { task_id: 't2' }]) {
+    assert.equal((await stopNotice(s, event, overrides)).ok, false);
+  }
+  const pending = await s.status(original);
+  assert.equal(pending.headers.get(TRIP_PROGRESS_HEADER), 't1 started');
+  await expect(pending, 202, waiting);
+  await expect(s.start(another), 429, { error: 'itinerary_busy' });
+
+  assert.deepEqual((await stopNotice(s, event)).result, { stopped: true });
+  const terminal = await s.status(original);
+  assert.equal(terminal.headers.get(TRIP_PROGRESS_HEADER), null);
+  await expect(terminal, 502, { error: 'plan_trip_unavailable' });
+  await expect(s.start(original), 502, { error: 'plan_trip_unavailable' });
+
+  // The slot is free at once, without waiting for the receipt deadline, and a
+  // late duplicate stop notice cannot end the next receipt.
+  await expect(s.start(another), 202, waiting);
+  assert.equal((await stopNotice(s, event)).ok, false);
+  await expect(s.status(another), 202, waiting);
+  const second = await s.complete(s.events[1], { taskId: 't2' });
+  assert.equal(second.received.ok, true, second.received.error);
+  await expect(s.status(another), 200, { draft: second.draft });
+  await expect(s.status(original), 502, { error: 'plan_trip_unavailable' });
+});
+
+test('native task stop also ends a receipt whose task never started', async (t) => {
+  for (const created of [true, false]) {
+    const s = await scenario(t);
+    const original = key(), another = key();
+    await expect(s.start(original), 202, waiting);
+    const [event] = s.events;
+    if (created) {
+      const marked = await s.bridge.handle(envelope('action', { name: TRIP_PROGRESS_ACTION, input: {
+        message_id: event.message.id, revision: event.data.travel_plan_v1.revision,
+        task_id: 't1', state: 'created',
+      } }));
+      assert.deepEqual(marked.result, { updated: true });
+    }
+    assert.deepEqual((await stopNotice(s, event)).result, { stopped: true });
+    await expect(s.status(original), 502, { error: 'plan_trip_unavailable' });
+    await expect(s.start(another), 202, waiting);
+  }
+});
+
+test('native task stop drains a phone-cancelled receipt without reviving it', async (t) => {
+  const s = await scenario(t);
+  const original = key(), another = key();
+  await expect(s.start(original), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  // Cancelling on the phone only stops waiting; the slot stays occupied
+  // until the native task itself ends.
+  await expect(s.status(original, 'DELETE'), 200, cancelled);
+  await expect(s.start(another), 429, { error: 'itinerary_busy' });
+  assert.deepEqual((await stopNotice(s, event)).result, { stopped: true });
+  await expect(s.status(original), 410, abandoned);
+  await expect(s.start(another), 202, waiting);
+});
+
+test('a late native task stop never overwrites a delivered or accepted draft', async (t) => {
+  const s = await scenario(t);
+  const original = key(), another = key();
+  await expect(s.start(original), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  const { received, draft } = await s.complete(event);
+  assert.equal(received.ok, true, received.error);
+  await expect(s.status(original), 200, { draft });
+  assert.equal((await stopNotice(s, event)).ok, false);
+  await expect(s.status(original), 200, { draft });
+  await expect(s.start(another), 202, waiting);
+  assert.equal((await stopNotice(s, event)).ok, false);
+  await expect(s.status(another), 202, waiting);
+  await expect(s.status(original), 200, { draft });
+});
+
+test('native task stop does not preempt an accepted draft still enriching roads', async (t) => {
+  let entered;
+  const started = new Promise((resolve) => { entered = resolve; });
+  const s = await scenario(t, { roadLookup(binding, { signal }) {
+    if (binding.mode !== 'walk') return null;
+    return new Promise((complete) => entered({ binding, signal, complete }));
+  } });
+  const original = key();
+  await expect(s.start(original, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  const { payload } = await s.prepare(event, { proposal: proposedRoute });
+  const action = s.bridge.handle(envelope('action', payload));
+  const road = await started;
+  assert.equal((await action).ok, true);
+  // The validated draft already arrived; it wins over the late stop notice.
+  assert.deepEqual((await stopNotice(s, event)).result, { updated: false });
+  await expect(s.status(original), 202, waiting);
+  road.complete(success(road.binding));
+  const done = await finished(s, original);
+  assert.equal(done.status, 200);
+  assert.ok((await done.json()).draft);
 });
