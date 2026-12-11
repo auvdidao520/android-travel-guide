@@ -308,6 +308,87 @@ final class TripMapPreviewHostTest {
         TripMapPreview.unlisten(foregroundListener);
         TripMapPreview.clear();
 
+        // Issue #148: replacing only the first stop must not strip the
+        // session rows of a leg the edit never touched. The map already
+        // keeps the surviving directed road (#123); the conversation must
+        // keep its confirmed mode/duration label too, while the changed
+        // leg gets no old label.
+        var west = new ItineraryRoute.Stop("west", "西湖", 120.15, 30.25);
+        var lingyin = new ItineraryRoute.Stop("lingyin", "灵隐寺", 120.10, 30.24);
+        var longjing = new ItineraryRoute.Stop("longjing", "龙井村", 120.10, 30.22);
+        var westRoute = ItineraryRoute.ordered(
+            List.of(west, lingyin, longjing), List.of("west", "lingyin", "longjing"));
+        var roadWest = new RouteEstimate.Result(600, List.of(List.of(
+            new RouteEstimate.Point(30.25, 120.15), new RouteEstimate.Point(30.24, 120.10))));
+        var roadTaxi = new RouteEstimate.Result(420, List.of(List.of(
+            new RouteEstimate.Point(30.24, 120.10), new RouteEstimate.Point(30.22, 120.10))));
+        var taxiDraft = new PlanTripClient.Draft("rev", westRoute, List.of("", "", ""),
+            List.of(new PlanTripClient.Leg("walk", "ready", roadWest),
+                    new PlanTripClient.Leg("taxi", "ready", roadTaxi)),
+            List.of());
+        var garden = new ItineraryRoute.Stop("garden", "杭州植物园", 120.12, 30.26);
+        var replacedFirst = westRoute.replace(0, garden);
+        var afterReplace = PlanRow.afterEdit(westRoute, taxiDraft.rows(), replacedFirst);
+        check(afterReplace.equals(List.of(
+                PlanRow.stop("杭州植物园"),
+                PlanRow.stop("灵隐寺"),
+                PlanRow.transport("建议打车 · 高德约 7 分钟"),
+                PlanRow.stop("龙井村"))),
+            "issue 148: unchanged lingyin->longjing taxi label survives replacing the first stop, got "
+                + afterReplace);
+
+        // Editing again, replacing the first stop once more, still keeps the
+        // untouched leg; replacing the last stop then withdraws it, because
+        // that leg itself changed.
+        var anotherFirst = replacedFirst.replace(0,
+            new ItineraryRoute.Stop("museum", "浙江省博物馆", 120.13, 30.25));
+        var afterSecond = PlanRow.afterEdit(replacedFirst, afterReplace, anotherFirst);
+        check(afterSecond.contains(PlanRow.transport("建议打车 · 高德约 7 分钟"))
+                && afterSecond.size() == 4,
+            "issue 148: surviving label is carried through a second unrelated edit");
+        var replacedLast = anotherFirst.replace(2,
+            new ItineraryRoute.Stop("tea", "中国茶叶博物馆", 120.11, 30.23));
+        check(PlanRow.afterEdit(anotherFirst, afterSecond, replacedLast).equals(List.of(
+                PlanRow.stop("浙江省博物馆"), PlanRow.stop("灵隐寺"),
+                PlanRow.stop("中国茶叶博物馆"))),
+            "issue 148: replacing an endpoint withdraws that leg's old label");
+
+        // A surviving directed leg keeps its label in its new slot (rotation),
+        // matching the map; reversed or coordinate-moved legs keep nothing.
+        var abcRows = draft(abc).rows();
+        check(PlanRow.afterEdit(abc, abcRows, abc.move(2, 0)).equals(List.of(
+                PlanRow.stop("灵隐寺"), PlanRow.stop("西湖"),
+                PlanRow.transport("建议步行 · 高德约 10 分钟"), PlanRow.stop("龙井村"))),
+            "issue 148: surviving a->b label follows the leg to its new slot");
+        check(PlanRow.afterEdit(abc, abcRows, swapped).stream()
+                .noneMatch(row -> row.kind() == PlanRow.Kind.TRANSPORT),
+            "issue 148: reversed legs inherit no old label");
+        check(PlanRow.afterEdit(abc, abcRows, movedB).stream()
+                .noneMatch(row -> row.kind() == PlanRow.Kind.TRANSPORT),
+            "issue 148: a moved coordinate withdraws both touching labels");
+
+        // An unchanged leg whose road is still pending keeps that honest
+        // state instead of silently losing the mode, as the map keeps it
+        // pending (#123).
+        var pendingDraft = new PlanTripClient.Draft("rev", westRoute, List.of("", "", ""),
+            List.of(new PlanTripClient.Leg("walk", "ready", roadWest),
+                    new PlanTripClient.Leg("taxi", "pending", null)),
+            List.of());
+        check(PlanRow.afterEdit(westRoute, pendingDraft.rows(), replacedFirst)
+                .contains(PlanRow.transport("建议打车 · 路线待查询")),
+            "issue 148: unchanged pending leg keeps its mode and pending state");
+
+        // Rows that do not align with the pre-edit route (or are absent) are
+        // never trusted to attribute a label to a leg: names only.
+        var misaligned = List.of(PlanRow.stop("别处"), PlanRow.transport("建议打车 · 高德约 7 分钟"),
+            PlanRow.stop("灵隐寺"), PlanRow.stop("龙井村"));
+        check(PlanRow.afterEdit(westRoute, misaligned, replacedFirst).stream()
+                .noneMatch(row -> row.kind() == PlanRow.Kind.TRANSPORT),
+            "issue 148: misaligned rows attribute no label");
+        check(PlanRow.afterEdit(null, null, replacedFirst).equals(List.of(
+                PlanRow.stop("杭州植物园"), PlanRow.stop("灵隐寺"), PlanRow.stop("龙井村"))),
+            "issue 148: no pre-edit rows means stop names only");
+
         System.out.println("PASS_TRIP_MAP_PREVIEW " + assertions + " assertions");
     }
 

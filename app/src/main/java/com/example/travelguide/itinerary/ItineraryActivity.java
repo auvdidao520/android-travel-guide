@@ -586,12 +586,6 @@ public final class ItineraryActivity extends Activity {
         return "正在提交行程请求…";
     }
 
-    private static ArrayList<PlanRow> draftRows(ItineraryRoute route) {
-        ArrayList<PlanRow> result = new ArrayList<>();
-        for (ItineraryRoute.Stop stop : route.stops()) result.add(PlanRow.stop(stop.name));
-        return result;
-    }
-
     private static ArrayList<String> encodeRows(ArrayList<PlanRow> rows) {
         if (rows == null) return null;
         ArrayList<String> encoded = new ArrayList<>(rows.size());
@@ -644,9 +638,11 @@ public final class ItineraryActivity extends Activity {
         if (request != EDIT_DRAFT || result != RESULT_OK || loading) return;
         ItineraryRoute edit = ItineraryRouteActivity.readDraftResult(data, draftRevision);
         if (edit == null) return;
+        // Only legs the edit touched lose their label; a leg that stayed
+        // adjacent in the same direction with unchanged coordinates keeps
+        // its confirmed mode/duration, as its road does on the map (#148).
+        rows = PlanRow.afterEdit(plannedRoute, rows, edit);
         plannedRoute = edit;
-        // Recommendations for the original order are no longer current.
-        rows = draftRows(edit);
         // The map gets the same edited route (#123): changed legs lose their
         // old-direction road at once and are re-queried when the map shows
         // them. Cancelling returns above, leaving the drawn trip untouched.
