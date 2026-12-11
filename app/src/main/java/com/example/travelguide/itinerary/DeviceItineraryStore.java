@@ -8,54 +8,197 @@ import android.database.sqlite.SQLiteOpenHelper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /** Install-local guest history, physically separate from legacy account data. */
 public final class DeviceItineraryStore extends SQLiteOpenHelper {
     public static final String PLACE_OWNER = "device-local";
-    private static final String[] FIELDS = {"title", "preferences", "snapshot", "is_demo", "created_at"};
+    private static final String[] FIELDS = {"id", "title", "preferences", "snapshot", "is_demo", "created_at",
+        "route_json", "route_edited"};
 
     public DeviceItineraryStore(Context context) {
-        super(context.getApplicationContext(), "device_itineraries.db", null, 1);
+        this(context, "device_itineraries.db");
+    }
+
+    public DeviceItineraryStore(Context context, String databaseName) {
+        super(context.getApplicationContext(), databaseName, null, 2);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE trips (id INTEGER PRIMARY KEY AUTOINCREMENT,"
             + " title TEXT NOT NULL, preferences TEXT NOT NULL, snapshot TEXT NOT NULL,"
-            + " is_demo INTEGER NOT NULL CHECK(is_demo IN (0,1)), created_at INTEGER NOT NULL)");
+            + " is_demo INTEGER NOT NULL CHECK(is_demo IN (0,1)), created_at INTEGER NOT NULL,"
+            + " route_json TEXT, route_edited INTEGER NOT NULL DEFAULT 0 CHECK(route_edited IN (0,1)))");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion == 1 && newVersion == 2) {
+            db.execSQL("ALTER TABLE trips ADD COLUMN route_json TEXT");
+            db.execSQL("ALTER TABLE trips ADD COLUMN route_edited INTEGER NOT NULL DEFAULT 0 CHECK(route_edited IN (0,1))");
+            return;
+        }
         throw new IllegalStateException("No migration from " + oldVersion + " to " + newVersion);
     }
 
     public void save(String title, String preferences, String snapshot, boolean demo) {
-        if (title == null || title.trim().isEmpty() || title.length() > 500
-                || preferences == null || preferences.length() > 500 || snapshot == null
-                || snapshot.trim().isEmpty() || snapshot.length() > 10_000) {
+        save(title, preferences, snapshot, demo, null);
+    }
+
+    void save(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
+        insert(title, preferences, snapshot, demo, route);
+    }
+
+    /**
+     * Saves unless an identical trip is already stored; returns whether this call
+     * inserted. The chat page disables re-saving an unchanged plan, so an identical
+     * row can only be the same accepted save landing twice — e.g. the user rotates
+     * mid-save, the completion callback is dropped with the old Activity, and the
+     * recreated page offers 保存 again. The class lock serializes the check-then-insert
+     * across the old and new Activity instances' executors.
+     */
+    boolean saveOnce(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
+        synchronized (DeviceItineraryStore.class) {
+            if (contains(title, preferences, snapshot, demo, route)) return false;
+            insert(title, preferences, snapshot, demo, route);
+            return true;
+        }
+    }
+
+    /** Whether an identical trip (same title/preferences/snapshot/demo/route) is stored. */
+    boolean contains(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
+        String routeJson = !demo && route != null ? route.toJson() : null;
+        String where = "title = ? AND preferences = ? AND snapshot = ? AND is_demo = ? AND "
+            + (routeJson == null ? "route_json IS NULL" : "route_json = ?");
+        String[] args = routeJson == null
+            ? new String[]{storedTitle(title, demo, route), preferences, snapshot, demo ? "1" : "0"}
+            : new String[]{storedTitle(title, demo, route), preferences, snapshot, demo ? "1" : "0", routeJson};
+        try (Cursor c = getReadableDatabase().query("trips", new String[]{"id"}, where, args, null, null, null, "1")) {
+            return c.moveToFirst();
+        }
+    }
+
+    private static String storedTitle(String title, boolean demo, ItineraryRoute route) {
+        return !demo && route != null ? route.title() : title;
+    }
+
+    private void insert(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
+        if (!ItineraryEntry.isValid(title, preferences, snapshot)) {
             throw new IllegalArgumentException("Invalid itinerary");
         }
         ContentValues row = new ContentValues();
-        row.put("title", title); row.put("preferences", preferences); row.put("snapshot", snapshot);
+        row.put("title", storedTitle(title, demo, route));
+        row.put("preferences", preferences); row.put("snapshot", snapshot);
         row.put("is_demo", demo ? 1 : 0); row.put("created_at", System.currentTimeMillis());
+        if (!demo && route != null) row.put("route_json", route.toJson());
         getWritableDatabase().insertOrThrow("trips", null, row);
     }
 
     public List<Entry> list() {
         List<Entry> items = new ArrayList<>();
         try (Cursor c = getReadableDatabase().query("trips", FIELDS, null, null, null, null, "id DESC", "60")) {
-            while (c.moveToNext()) items.add(new Entry(
-                c.getString(0), c.getString(1), c.getString(2), c.getInt(3) == 1, c.getLong(4)));
+            while (c.moveToNext()) items.add(read(c));
         }
         return items;
+    }
+
+    Entry get(long id) {
+        try (Cursor c = getReadableDatabase().query("trips", FIELDS, "id = ?",
+                new String[]{Long.toString(id)}, null, null, null, "1")) {
+            return c.moveToFirst() ? read(c) : null;
+        }
+    }
+
+    long importCopy(ItineraryExchange.Trip trip) {
+        ContentValues row = new ContentValues();
+        row.put("title", trip.title);
+        row.put("preferences", trip.preferences);
+        row.put("snapshot", trip.snapshot);
+        row.put("is_demo", trip.demo ? 1 : 0);
+        row.put("created_at", trip.createdAt);
+        row.put("route_edited", trip.routeEdited ? 1 : 0);
+        if (trip.route != null) row.put("route_json", trip.route.toJson());
+        return getWritableDatabase().insertOrThrow("trips", null, row);
+    }
+
+    boolean updateRoute(long id, String expectedJson, ItineraryRoute edited) {
+        if (id <= 0 || expectedJson == null || edited == null) return false;
+        ContentValues row = new ContentValues();
+        row.put("title", edited.title());
+        row.put("route_json", edited.toJson());
+        row.put("route_edited", 1);
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            if (db.update("trips", row, "id = ? AND route_json = ? AND is_demo = 0",
+                    new String[]{Long.toString(id), expectedJson}) != 1) return false;
+            // A replaced stop must not regain an old check-in if it is later added back.
+            ItineraryVisitRows.retain(db, id, edited);
+            db.setTransactionSuccessful();
+            return true;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    Set<String> visits(long id) {
+        return ItineraryVisitRows.read(getReadableDatabase(), id);
+    }
+
+    Set<String> setVisited(long id, String expectedRoute, String stopId, boolean visited) {
+        if (id <= 0 || expectedRoute == null || stopId == null) return null;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            Entry saved = get(id);
+            if (saved == null || saved.route == null || !expectedRoute.equals(saved.routeJson)
+                    || saved.route.stops().stream().noneMatch(stop -> stopId.equals(stop.id))) return null;
+            ItineraryVisitRows.set(db, id, stopId, visited);
+            Set<String> result = ItineraryVisitRows.read(db, id);
+            if (result.contains(stopId) != visited) throw new IllegalStateException("Visit not persisted");
+            db.setTransactionSuccessful();
+            return result;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private Entry read(Cursor c) {
+        boolean demo = c.getInt(4) == 1;
+        return new Entry(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), demo, c.getLong(5),
+            demo ? null : c.getString(6), c.getInt(7) == 1);
     }
 
     public static final class Entry {
         public final String title, preferences, snapshot;
         public final boolean demo;
-        public final long createdAt;
+        public final long createdAt, id;
+        final String routeJson;
+        final ItineraryRoute route;
+        final boolean routeEdited;
+
+        ItineraryExchange.Trip forExchange() throws ItineraryExchange.BadFile {
+            if (routeJson != null && route == null) throw new ItineraryExchange.BadFile(ItineraryExchange.Problem.INVALID);
+            return new ItineraryExchange.Trip(title, preferences, snapshot, demo, createdAt, routeEdited, route);
+        }
+
         public Entry(String title, String preferences, String snapshot, boolean demo, long createdAt) {
+            this(0, title, preferences, snapshot, demo, createdAt, null, false);
+        }
+
+        private Entry(long id, String title, String preferences, String snapshot, boolean demo, long createdAt,
+                String routeJson, boolean routeEdited) {
+            this.id = id;
             this.title = title; this.preferences = preferences; this.snapshot = snapshot;
             this.demo = demo; this.createdAt = createdAt;
+            this.routeJson = routeJson;
+            this.route = ItineraryRoute.parse(routeJson);
+            this.routeEdited = routeEdited;
+        }
+
+        /** Local view of a route updateRoute() already committed, for when reading it back fails. */
+        Entry withSavedRoute(ItineraryRoute saved) {
+            return new Entry(id, saved.title(), preferences, snapshot, demo, createdAt,
+                saved.toJson(), true);
         }
     }
 }

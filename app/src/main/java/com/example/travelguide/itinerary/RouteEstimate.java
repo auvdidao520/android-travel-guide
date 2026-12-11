@@ -1,0 +1,122 @@
+package com.example.travelguide.itinerary;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.function.Function;
+import java.util.function.ToLongFunction;
+
+/** The duration of each mode is scoped to a single explicit query for an adjacent pair. */
+final class RouteEstimate {
+    private static final int MAX_GEOMETRY_POINTS = 20_000;
+    static final Result UNAVAILABLE = new Result(0, Collections.emptyList());
+    enum Mode { WALK, DRIVE }
+
+    record Segment(ItineraryRoute.Stop from, ItineraryRoute.Stop to) {
+        String label() { return from.name + " → " + to.name; }
+        boolean samePoint() { return from.latitude == to.latitude && from.longitude == to.longitude; }
+    }
+
+    static Segment segment(ItineraryRoute route, int index) {
+        return new Segment(route.stops().get(index), route.stops().get(index + 1));
+    }
+
+    record Point(double latitude, double longitude) { }
+
+    // Preserved per provider step: not flattened into one synthetic connecting line.
+    record Result(long seconds, List<List<Point>> lines) { }
+
+    static final class Query {
+        final Segment segment;
+        Result walk, drive;
+        Query(Segment segment) { this.segment = segment; }
+    }
+
+    private Query current;
+
+    Query begin(Segment segment) {
+        if (current != null && pending() && current.segment.equals(segment)) return null;
+        return current = new Query(segment);
+    }
+
+    void clear() { current = null; }
+    boolean pending() { return current != null && (current.walk == null || current.drive == null); }
+
+    boolean finish(Query token, Mode mode, Result result) {
+        if (token == null || token != current) return false;
+        if (mode == Mode.WALK && current.walk == null) current.walk = result;
+        else if (mode == Mode.DRIVE && current.drive == null) current.drive = result;
+        else return false;
+        return true;
+    }
+
+    String display() {
+        if (current == null) return "";
+        return current.segment.label() + "\n步行：" + duration(current.walk) + " · 驾车：" + duration(current.drive);
+    }
+
+    static <T> Result providerResult(boolean success, List<T> paths, ToLongFunction<T> duration,
+            Function<T, List<List<Point>>> geometry) {
+        if (success && paths != null) {
+            for (T path : paths) {
+                if (path != null) {
+                    long seconds = duration.applyAsLong(path);
+                    if (seconds > 0) return new Result(seconds, geometry.apply(path));
+                }
+            }
+        }
+        return UNAVAILABLE;
+    }
+
+    static <S, P> List<List<Point>> providerGeometry(List<S> steps,
+            Function<S, List<P>> stepPoints, Function<P, Point> convert) {
+        if (steps == null) return Collections.emptyList();
+        List<List<Point>> polylines = new ArrayList<>();
+        int pointCount = 0;
+        for (S step : steps) {
+            List<P> points = step == null ? null : stepPoints.apply(step);
+            if (points == null || points.isEmpty()) continue;
+            if (points.size() > MAX_GEOMETRY_POINTS - pointCount) return Collections.emptyList();
+            pointCount += points.size();
+            List<Point> line = new ArrayList<>();
+            for (P raw : points) {
+                Point point = raw == null ? null : convert.apply(raw);
+                if (point == null || !Double.isFinite(point.latitude) || Math.abs(point.latitude) > 90
+                        || !Double.isFinite(point.longitude) || Math.abs(point.longitude) > 180) {
+                    if (line.size() > 1) polylines.add(Collections.unmodifiableList(new ArrayList<>(line)));
+                    line.clear();
+                } else if (line.isEmpty() || !line.get(line.size() - 1).equals(point)) {
+                    line.add(point);
+                }
+            }
+            if (line.size() > 1) polylines.add(Collections.unmodifiableList(new ArrayList<>(line)));
+        }
+        return Collections.unmodifiableList(polylines);
+    }
+
+    /** Straight-line metres between saved coordinates; labelled as such, never a road distance. */
+    static double straightMeters(ItineraryRoute.Stop from, ItineraryRoute.Stop to) {
+        double lat = Math.toRadians(to.latitude - from.latitude);
+        double lng = Math.toRadians(to.longitude - from.longitude);
+        double a = Math.sin(lat / 2) * Math.sin(lat / 2)
+            + Math.cos(Math.toRadians(from.latitude)) * Math.cos(Math.toRadians(to.latitude))
+            * Math.sin(lng / 2) * Math.sin(lng / 2);
+        return 2 * 6_371_000 * Math.asin(Math.min(1, Math.sqrt(a)));
+    }
+
+    static String formatDistance(double meters) {
+        if (!Double.isFinite(meters) || meters < 0) return "—";
+        if (meters < 1000) return Math.round(meters) + " 米";
+        return String.format(java.util.Locale.CHINA, "%.1f 公里", meters / 1000);
+    }
+
+    static String duration(Result result) {
+        if (result == null) return "查询中…";
+        long seconds = result.seconds;
+        if (seconds <= 0) return "暂不可用";
+        if (seconds < 60) return "不到 1 分钟";
+        long minutes = Math.round(seconds / 60.0);
+        return minutes < 60 ? minutes + " 分钟"
+            : minutes / 60 + " 小时" + (minutes % 60 == 0 ? "" : " " + minutes % 60 + " 分钟");
+    }
+}

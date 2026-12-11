@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline';
 import { isAbsolute } from 'node:path';
 import { itineraryPrompt, RequestFault, validateItineraryRequest, validateReply } from './contract.mjs';
 import { validatePlanTripRequest } from './plan-trip-contract.mjs';
-import { enrichDraftReply, readDraftReply, taskPrompt } from './plan-trip-reply.mjs';
+import { enrichDraftReply, PLAN_TRIP_DECLINE, readDraftReply, taskPrompt } from './plan-trip-reply.mjs';
 import { createAmapRoadLookup } from './amap-road-lookup.mjs';
 import { createPlanTripReceipts, receiptKey } from './plan-trip-receipts.mjs';
 import { TRIP_PROGRESS_ACTION, TRIP_PROGRESS_HEADER, recordTripMilestone } from './plan-trip-native.mjs';
@@ -24,6 +24,16 @@ const maxBody = 8 * 1024;
 const ROAD_HEADER = 'x-travel-route-evidence';
 const ROAD_VERSION = 'amap-v5';
 const ROAD_PARTS_VERSION = 'amap-v5-parts';
+const CANCELLED = { error: 'trip_receipt_cancelled' };
+const maxProtocolLine = 64_000;
+// Recover a trustworthy request ID from modestly oversized envelopes only.
+const maxDiagnosticLine = 128 * 1024;
+
+function isConnectorRequest(req) {
+  return req !== null && typeof req === 'object' && req.protocol_version === version
+    && req.type === 'REQUEST' && typeof req.id === 'string' && req.id.length > 0 && req.id.length <= 200;
+}
+
 function respond(res, status, body, nativeMilestone) {
   if (res.writableEnded || res.destroyed) return;
   res.writeHead(status, {
@@ -68,20 +78,39 @@ export function createBridge({
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, async (req, res) => {
     try {
       const host = req.headers.host ?? '';
-      if (!/^(127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d{1,5})?$/.test(host) || req.headers.origin) {
+      if (!/^(127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d{1,5})?$/i.test(host) || req.headers.origin) {
         throw new RequestFault(403, 'local_clients_only');
       }
       if (req.method === 'GET' && req.url === '/health') {
         return respond(res, accepting ? 200 : 503, { connectorStarted: accepting, modelVerified: false });
       }
       if (req.url === '/api/plan-trip/status') {
-        if (req.method !== 'GET') {
-          res.setHeader('allow', 'GET');
+        if (req.method !== 'GET' && req.method !== 'DELETE') {
+          res.setHeader('allow', 'GET, DELETE');
           return respond(res, 405, { error: 'method_not_allowed' });
         }
         const key = receiptKey(req.headers.authorization);
         const row = key && draftsEnabled && receipts.find(key);
         if (!row) throw new RequestFault(404, 'trip_receipt_unknown');
+        if (req.method === 'DELETE') {
+          if (row.status !== 410) {
+            if (row.status !== 202 || pending?.receipt !== row) {
+              throw new RequestFault(409, 'trip_receipt_already_finished');
+            }
+            if (pending.enriching) {
+              // A validated artifact already arrived; only our road lookup remains.
+              // Record the delivery on the receipt, not just in lastDeliveredId,
+              // so redelivery still confirms after a newer receipt completes.
+              lastDeliveredId = pending.id;
+              settle(410, CANCELLED, true);
+            } else {
+              // Do not free the shared dispatch slot yet: OVSA may still be
+              // running the original task. Its real reply or deadline frees it.
+              receipts.settle(row, 410, CANCELLED);
+            }
+          }
+          return respond(res, 200, { state: 'cancelled' });
+        }
         return respond(res, row.status, row.body, row.nativeMilestone);
       }
       const draftRequest = req.url === '/api/plan-trip';
@@ -156,13 +185,13 @@ export function createBridge({
     }
   });
 
-  function settle(status, result) {
+  function settle(status, result, delivered = status === 200) {
     if (!pending) return;
     const { res, timer, receipt, roadAbort } = pending;
     pending = undefined;
     clearTimeout(timer);
     roadAbort?.abort();
-    if (receipt) receipts.settle(receipt, status, result);
+    if (receipt) receipts.settle(receipt, status, result, delivered);
     if (res) respond(res, status, result);
   }
 
@@ -182,8 +211,7 @@ export function createBridge({
   }
 
   async function handle(req) {
-    if (req === null || typeof req !== 'object' || req.protocol_version !== version
-      || req.type !== 'REQUEST' || typeof req.id !== 'string' || !req.id || req.id.length > 200) return;
+    if (!isConnectorRequest(req)) return;
     let result;
     try {
       switch (req.operation) {
@@ -228,24 +256,50 @@ export function createBridge({
           if (!pending || id !== pending.id) throw new Error('unknown_itinerary_request');
           const slot = pending;
           if (slot.revision) {
-            const parsed = await readDraftReply(input.content, {
-              request: slot.request, revision: slot.revision, tempDir: artifactTempDir,
-            });
-            if (pending !== slot) throw new Error('unknown_itinerary_request');
-            // A concurrent retry may have validated its snapshot first.
-            if (slot.enriching) return resultEnvelope(req.id, { message_id: 'reply:' + id });
-            // The artifact's taskId is not authority. Only the native host's
-            // milestone for this receipt can bind provider calls to a task.
-            const native = slot.receipt?.nativeMilestone;
-            if (slot.roadAbort && native && native.id !== parsed.taskId) throw new Error('invalid_map_draft_reply');
-            if (slot.roadAbort && native?.state === 'started') {
-              // Only opt-in asynchronous receipts take this path. Accept the
-              // validated artifact now; road lookup must not hold the stdin loop.
-              slot.enriching = true;
-              void finishRoadDraft(slot, parsed, native.id);
-            } else {
+            if (input.content?.type === 'markdown' && typeof input.content.text === 'string'
+                && input.content.text.trim() === PLAN_TRIP_DECLINE) {
               lastDeliveredId = id;
-              settle(200, { draft: parsed.draft });
+              settle(502, { error: 'plan_trip_unavailable' }, true);
+              result = { message_id: 'reply:' + id };
+              break;
+            }
+            // A concurrent duplicate (Core retry while the snapshot is still
+            // being read) shares this delivery instead of re-reading the
+            // file and then failing on the already-settled slot/receipt.
+            const delivery = slot.delivery ??= (async () => {
+              const parsed = await readDraftReply(input.content, {
+                request: slot.request, revision: slot.revision, tempDir: artifactTempDir,
+              });
+              if (pending !== slot) {
+                if (id === lastDeliveredId || receipts.delivered(id)) return;
+                throw new Error('unknown_itinerary_request');
+              }
+              // A concurrent retry may have validated its snapshot first.
+              if (slot.enriching) return;
+              // The artifact's taskId is not authority. Only the native host's
+              // milestone for this receipt can bind provider calls to a task.
+              const native = slot.receipt?.nativeMilestone;
+              if (slot.roadAbort && native && native.id !== parsed.taskId) throw new Error('invalid_map_draft_reply');
+              if (slot.receipt?.status === 410) {
+                // Valid original reply drains the occupied slot without publishing.
+                lastDeliveredId = id;
+                settle(410, CANCELLED, true);
+              } else if (slot.roadAbort && native?.state === 'started') {
+                // Only opt-in asynchronous receipts take this path. Accept the
+                // validated artifact now; road lookup must not hold the stdin loop.
+                slot.enriching = true;
+                void finishRoadDraft(slot, parsed, native.id);
+              } else {
+                lastDeliveredId = id;
+                settle(200, { draft: parsed.draft });
+              }
+            })();
+            try {
+              await delivery;
+            } catch (error) {
+              // A failed validation must not block a corrected retry.
+              if (slot.delivery === delivery) slot.delivery = undefined;
+              if (id !== lastDeliveredId && !receipts.delivered(id)) throw error;
             }
             result = { message_id: 'reply:' + id };
             break;
@@ -275,9 +329,9 @@ export function createBridge({
     return resultEnvelope(req.id, result);
   }
 
-  async function close() {
+  async function close(status = 503, error = 'connector_stopped') {
     accepting = false;
-    settle(503, { error: 'connector_stopped' });
+    settle(status, { error });
     if (server.listening) {
       await new Promise((resolve) => {
         server.close(resolve);
@@ -286,7 +340,21 @@ export function createBridge({
     }
   }
 
-  return { server, handle, close };
+  function handleOversizedLine(line) {
+    if (line.length > maxDiagnosticLine) return;
+    let req;
+    try { req = JSON.parse(line); } catch { return; }
+    if (!isConnectorRequest(req)) return;
+    // Reject the envelope without dispatching it. Only the live trip's own
+    // reply may fail its HTTP request; late replies and control frames may not.
+    if (pending && req.operation === 'action' && req.payload?.name === 'message.reply'
+      && req.payload.input?.message_id === pending.id) {
+      settle(502, { error: 'ovsa_reply_too_large' });
+    }
+    return { protocol_version: version, type: 'RESULT', request_id: req.id, ok: false, error: 'request_too_large' };
+  }
+
+  return { server, handle, close, handleOversizedLine };
 }
 
 function resultEnvelope(id, result) {
@@ -297,26 +365,46 @@ export async function runConnector({
   input = process.stdin, output = process.stdout, port = 8789,
   roadLookup = createAmapRoadLookup({ apiKey: process.env.TRAVEL_AMAP_WEB_KEY }),
 } = {}) {
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  let outputFailure;
+  const outputClosed = (error) => {
+    outputFailure ??= error;
+    lines.close();
+  };
+  // Writable emits 'error' even when its write callback is notified.
+  output.on('error', outputClosed);
   const emit = (message) => new Promise((resolve, reject) => {
-    output.write(JSON.stringify(message) + '\n', (error) => error ? reject(error) : resolve());
+    if (outputFailure) return reject(outputFailure);
+    output.write(JSON.stringify(message) + '\n', (error) => {
+      if (!error) return resolve();
+      reject(error); // Let the pending HTTP request receive connector_pipe_failed.
+      outputClosed(error);
+    });
   });
   let artifactTempDir;
   try { artifactTempDir = JSON.parse(process.env.PERSONAL_AGENT_CONNECTOR_CONFIG ?? '{}')?.tempDir; }
   catch { /* Standalone mode keeps the legacy endpoint. */ }
   const bridge = createBridge({ emit, port, artifactTempDir, roadLookup });
-  const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
-      if (line.length > 64_000) continue;
+      if (line.length > maxProtocolLine) {
+        const res = bridge.handleOversizedLine(line);
+        if (res) await emit(res);
+        continue;
+      }
       let req;
       try { req = JSON.parse(line); } catch { continue; }
       const res = await bridge.handle(req);
       if (res) await emit(res);
       if (req?.operation === 'stop' && res?.ok) break;
     }
+    if (outputFailure) throw outputFailure;
   } finally {
     lines.close();
     input.pause();
-    await bridge.close();
+    // A dispatched trip waiting on its reply gets the same pipe failure
+    // as one that could not be dispatched at all, not a generic stop.
+    try { await (outputFailure ? bridge.close(502, 'connector_pipe_failed') : bridge.close()); }
+    finally { output.off('error', outputClosed); }
   }
 }

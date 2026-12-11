@@ -1,5 +1,7 @@
 package com.example.travelguide.places;
 
+import com.example.travelguide.itinerary.ItineraryRoute;
+
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -19,6 +21,12 @@ final class Place {
 
     boolean hasCoordinates() {
         return longitude >= -180 && longitude <= 180 && latitude >= -90 && latitude <= 90;
+    }
+
+    ItineraryRoute.Stop routeStop() {
+        if (demo || !hasCoordinates()) return null;
+        try { return new ItineraryRoute.Stop(id, name, longitude, latitude); }
+        catch (IllegalArgumentException invalid) { return null; }
     }
 
     JSONObject json() throws JSONException {

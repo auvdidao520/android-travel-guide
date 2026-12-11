@@ -2,29 +2,81 @@ package com.example.travelguide.itinerary;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.content.Context;
+import android.database.sqlite.SQLiteDatabase;
 import android.os.Bundle;
 
 import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.places.LocalTravelChecks;
 
+import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.List;
 
+/**
+ * History isolation check. Runs against its own throwaway database, deleted
+ * before and after, so it is rerunnable on any device and never touches real
+ * accounts or leaves a logged-in test account behind.
+ *
+ * Passing -e seed_username/-e seed_password instead explicitly registers (or
+ * logs into) that account in the real database; CI uses this to establish the
+ * login its UI flow needs, rather than relying on this check's side effects.
+ */
 public final class ItineraryHistoryCheck extends Instrumentation {
+    private static final String TEST_DATABASE = "travel_accounts_history_check.db";
+    private static final String GUEST_TEST_DATABASE = "device_itineraries_history_check.db";
+    private Bundle arguments;
+
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        arguments = args;
         start();
     }
 
     @Override public void onStart() {
         Bundle report = new Bundle();
-        char[] password = "LocalPreview2026".toCharArray();
+        try {
+            String seedUser = arguments == null ? null : arguments.getString("seed_username");
+            if (arguments != null && "true".equals(arguments.getString("map_draft"))) {
+                new MapDraftFlowCheck(this).run();
+                report.putString("result", "PASS_MAP_DRAFT_CONVERSATION");
+            } else if (seedUser != null) {
+                seedLogin(seedUser, arguments.getString("seed_password", ""));
+                report.putString("result", "PASS_SEED_LOGIN");
+            } else {
+                checkIsolation();
+                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT");
+            }
+            finish(Activity.RESULT_OK, report);
+        } catch (Exception | AssertionError error) {
+            report.putString("error", error.toString());
+            finish(Activity.RESULT_CANCELED, report);
+        }
+    }
+
+    private void seedLogin(String username, String password) throws Exception {
+        char[] secret = password.toCharArray();
+        try (AccountStore accounts = new AccountStore(getTargetContext())) {
+            try {
+                accounts.register(username, secret, "CI 预览");
+            } catch (AccountStore.AccountException exists) {
+                accounts.login(username, secret);
+            }
+        } finally {
+            Arrays.fill(secret, '\0');
+        }
+    }
+
+    private void checkIsolation() throws Exception {
+        Context context = getTargetContext();
+        context.deleteDatabase(TEST_DATABASE);
+        char[] password = randomPassword();
         String suffix = Long.toString(System.nanoTime(), 36).replace("-", "a");
         String first = "demo" + suffix;
         String second = "other" + suffix;
         try {
-            try (AccountStore accounts = new AccountStore(getTargetContext())) {
-                require(accounts.getActiveAccount() == null, "expected fresh isolated app");
+            try (AccountStore accounts = new AccountStore(context, TEST_DATABASE)) {
+                require(accounts.getActiveAccount() == null, "test database must start signed out");
                 try {
                     accounts.saveItinerary("未登录", "", "not saved", true);
                     throw new AssertionError("guest must not save");
@@ -33,9 +85,12 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 }
                 accounts.register(first, password, "测试旅伴");
                 accounts.saveItinerary("测试种子", "半天", "09:00 测试地点", true);
+                accounts.saveItinerary("测试种子", "半天", "09:00 测试地点", true);
+                require(accounts.listItineraries().size() == 1,
+                    "saving the same itinerary twice must not duplicate history");
             }
-            try (AccountStore accounts = new AccountStore(getTargetContext())) {
-                List<AccountStore.SavedItinerary> one = accounts.listItineraries();
+            try (AccountStore accounts = new AccountStore(context, TEST_DATABASE)) {
+                List<ItineraryEntry> one = accounts.listItineraries();
                 require(one.size() == 1 && one.get(0).demo && one.get(0).snapshot.equals("09:00 测试地点"),
                     "snapshot must survive reopen");
                 AccountStore.Account alternative = accounts.register(second, password, "第二个测试账号");
@@ -49,23 +104,164 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     && accounts.listItineraries().get(0).title.equals("测试种子"), "A must not see B history");
                 accounts.logout(original.id);
             }
-            try (DeviceItineraryStore guest = new DeviceItineraryStore(getTargetContext())) {
+            context.deleteDatabase(GUEST_TEST_DATABASE);
+            try (DeviceItineraryStore guest = new DeviceItineraryStore(context, GUEST_TEST_DATABASE)) {
                 require(guest.list().isEmpty(), "guest must not see legacy profiles");
                 guest.save("guest route", "half day", "09:00 test", true);
             }
-            try (DeviceItineraryStore guest = new DeviceItineraryStore(getTargetContext())) {
+            try (DeviceItineraryStore guest = new DeviceItineraryStore(context, GUEST_TEST_DATABASE)) {
                 require(guest.list().size() == 1 && guest.list().get(0).title.equals("guest route"),
                     "guest history must survive reload without signing in");
+            } finally {
+                context.deleteDatabase(GUEST_TEST_DATABASE);
             }
-            LocalTravelChecks.run(getTargetContext());
-            report.putString("result", "PASS_GUEST_AND_LEGACY_HISTORY PASS_PIN_IMPORT_AND_PHOTO_NOTE");
-            finish(Activity.RESULT_OK, report);
-        } catch (Exception | AssertionError error) {
-            report.putString("error", error.toString());
-            finish(Activity.RESULT_CANCELED, report);
+            LocalTravelChecks.run(context);
+            checkRouteMigration(context);
+            ItineraryVisitStoreCheck.run(context);
+            checkDayLayout(context);
+            checkFileCopy(context);
         } finally {
             Arrays.fill(password, '\0');
+            context.deleteDatabase(TEST_DATABASE);
         }
+    }
+
+    private static void checkRouteMigration(Context target) {
+        String database = "route-migration-" + System.nanoTime() + ".db";
+        try {
+            try (SQLiteDatabase v1 = target.openOrCreateDatabase(database, Context.MODE_PRIVATE, null)) {
+                v1.execSQL("CREATE TABLE trips (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                    + " title TEXT NOT NULL, preferences TEXT NOT NULL, snapshot TEXT NOT NULL,"
+                    + " is_demo INTEGER NOT NULL CHECK(is_demo IN (0,1)), created_at INTEGER NOT NULL)");
+                v1.execSQL("INSERT INTO trips (title, preferences, snapshot, is_demo, created_at) "
+                    + "VALUES ('v1 title', 'v1 preferences', 'v1 plan', 0, 60)");
+                v1.setVersion(1);
+            }
+            var a = new ItineraryRoute.Stop("A", "地点甲", 120.12, 30.25);
+            var b = new ItineraryRoute.Stop("B", "地点乙", 120.17, 30.26);
+            var x = new ItineraryRoute.Stop("X", "收藏丙", 120.2, 30.27);
+            ItineraryRoute original = ItineraryRoute.ordered(List.of(a, b), List.of("B", "A"));
+            ItineraryRoute edited = original.move(1, 0).replace(1, x);
+            long id;
+            try (DeviceItineraryStore store = new DeviceItineraryStore(target, database)) {
+                var old = store.get(1);
+                require(old.route == null && !old.routeEdited && old.snapshot.equals("v1 plan")
+                    && old.title.equals("v1 title") && old.preferences.equals("v1 preferences") && old.createdAt == 60,
+                    "v1 migration preserves text history without fabricated coordinates");
+                store.save("ignored", "", "A then B, original ETA 09:00", false, original);
+                var saved = store.list().get(0);
+                id = saved.id;
+                require(saved.route.stops().get(0).id.equals("B") && saved.title.startsWith("地点乙"),
+                    "save must persist planner order and coordinates");
+                require(store.updateRoute(id, saved.routeJson, edited), "route edited");
+                require(!store.updateRoute(id, saved.routeJson, original), "old route cannot overwrite latest edit");
+                require(!store.updateRoute(1, original.toJson(), original), "old history is not treated as editable");
+                store.save("demo", "", "sample", true, original);
+                require(store.list().get(0).route == null, "demo cannot persist coordinate markers");
+                require(store.contains("ignored", "", "A then B, original ETA 09:00", false, edited),
+                    "contains finds the landed save so a recreated page can reconcile");
+                require(!store.saveOnce("ignored", "", "A then B, original ETA 09:00", false, edited),
+                    "re-saving the identical trip after recreation must not duplicate it");
+                int before = store.list().size();
+                require(store.saveOnce("ignored", "", "another snapshot", false, edited)
+                    && !store.saveOnce("ignored", "", "another snapshot", false, edited)
+                    && store.list().size() == before + 1,
+                    "saveOnce inserts a new trip exactly once");
+            }
+            try (DeviceItineraryStore store = new DeviceItineraryStore(target, database)) {
+                var updated = store.get(id);
+                require(updated.routeEdited && updated.title.equals("地点甲 · 收藏丙")
+                    && updated.route.stops().get(0).id.equals("A") && updated.route.stops().get(1).latitude == 30.27
+                    && updated.snapshot.equals("A then B, original ETA 09:00"),
+                    "reopen reads edits without overwriting original times");
+            }
+        } finally { target.deleteDatabase(database); }
+    }
+
+    private static void checkDayLayout(Context context) {
+        String database = "multi-day-" + System.nanoTime() + ".db";
+        try {
+            long id;
+            try (DeviceItineraryStore store = new DeviceItineraryStore(context, database)) {
+                var a = new ItineraryRoute.Stop("A", "地点甲", 120.12, 30.25);
+                var b = new ItineraryRoute.Stop("B", "地点乙", 120.17, 30.26);
+                var route = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+                store.save("old", "偏好", "09:00 原计划", false, route);
+                id = store.list().get(0).id;
+                var before = ItineraryDayStore.load(store, id);
+                require(before.days.days.size() == 1 && before.stored == null, "old route defaults to one day");
+                require(!ItineraryDayStore.hasSchedule(store, id), "export gate open before day layout");
+                var multi = before.days.add("第二天", java.time.LocalDate.of(2030, 1, 2), route)
+                    .move("B", 1, route);
+                require(ItineraryDayStore.save(store, before, multi) == ItineraryDayStore.Result.SAVED, "save");
+                require(ItineraryDayStore.hasSchedule(store, id),
+                    "export gate refuses day-scheduled trip instead of dropping its layout");
+                require(ItineraryDayStore.save(store, before, before.days) == ItineraryDayStore.Result.CHANGED,
+                    "stale editor cannot overwrite");
+                try {
+                    store.updateRoute(id, before.entry.routeJson, route.move(1, 0));
+                    throw new AssertionError("old editor cannot change frozen route");
+                } catch (android.database.sqlite.SQLiteConstraintException expected) { }
+            }
+            try (DeviceItineraryStore store = new DeviceItineraryStore(context, database)) {
+                var state = ItineraryDayStore.load(store, id);
+                require(state.days.dayOf("B") == 1 && state.days.days.get(1).date.toString().equals("2030-01-02"),
+                    "date and moved stop survive reopening");
+                require(state.entry.snapshot.equals("09:00 原计划") && state.entry.preferences.equals("偏好")
+                    && state.entry.route.stops().get(1).id.equals("B"), "original history/order unchanged");
+                // Populated by separate #34 in production; use its additive table contract here.
+                SQLiteDatabase db = store.getWritableDatabase();
+                db.execSQL("CREATE TABLE trip_visits (trip_id INTEGER NOT NULL, stop_id TEXT NOT NULL, "
+                    + "PRIMARY KEY(trip_id, stop_id))");
+                db.execSQL("INSERT INTO trip_visits VALUES (?, 'B')", new Object[]{id});
+                var movedBack = state.days.move("B", 0, state.entry.route);
+                require(ItineraryDayStore.save(store, state, movedBack) == ItineraryDayStore.Result.VISITED,
+                    "a new visit between load and save protects its day");
+                require(ItineraryDayStore.load(store, id).visited.contains("B"), "visit remains intact");
+            }
+        } finally { context.deleteDatabase(database); }
+    }
+
+    private static void checkFileCopy(Context target) throws Exception {
+        String database = "route-file-copy-" + System.nanoTime() + ".db";
+        long copy;
+        try {
+            try (DeviceItineraryStore store = new DeviceItineraryStore(target, database)) {
+                var a = new ItineraryRoute.Stop("A", "地点甲", 120.1, 30.1);
+                var b = new ItineraryRoute.Stop("B", "地点乙", 120.2, 30.2);
+                var route = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+                store.save("existing", "慢慢走", "09:00 地点甲\n11:00 地点乙", false, route);
+                var first = store.list().get(0);
+                require(store.updateRoute(first.id, first.routeJson, route.move(1, 0)), "prepare edited entry");
+                var trip = ItineraryExchange.decode(ItineraryExchange.encode(store.get(first.id).forExchange()));
+                copy = store.importCopy(trip);
+                require(copy > first.id && store.list().size() == 2, "import creates a new local row");
+                require(store.get(first.id).route.stops().get(0).id.equals("B"), "source row unchanged");
+                byte[] corrupted = {1, 2, 3};
+                try {
+                    store.importCopy(ItineraryExchange.decode(corrupted));
+                    throw new AssertionError("corrupted import should fail");
+                } catch (ItineraryExchange.BadFile expected) {
+                    require(store.list().size() == 2, "validation failure makes no DB write");
+                }
+            }
+            try (DeviceItineraryStore store = new DeviceItineraryStore(target, database)) {
+                var imported = store.get(copy);
+                require(imported.routeEdited && imported.route.stops().get(0).latitude == 30.2
+                    && imported.preferences.equals("慢慢走")
+                    && imported.snapshot.equals("09:00 地点甲\n11:00 地点乙"),
+                    "rebuilt database keeps the exact structured and text content");
+            }
+        } finally { target.deleteDatabase(database); }
+    }
+
+    private static char[] randomPassword() {
+        String alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
+        SecureRandom random = new SecureRandom();
+        char[] password = new char[20];
+        for (int i = 0; i < password.length; i++)
+            password[i] = alphabet.charAt(random.nextInt(alphabet.length()));
+        return password;
     }
 
     private static void require(boolean condition, String context) {

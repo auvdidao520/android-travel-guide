@@ -1,5 +1,8 @@
-import { linkSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import {
+  closeSync, constants, fstatSync, linkSync, lstatSync, mkdtempSync, openSync,
+  readSync, realpathSync, rmSync, writeFileSync,
+} from 'node:fs';
+import { join, relative, sep } from 'node:path';
 import { nativeTravelId, nativeTravelOrigin } from './plan-trip-native.mjs';
 import { executePlanTrip } from './plan-trip-executor.mjs';
 import { MAP_DRAFT_FILENAME, MAX_DRAFT_ARTIFACT_BYTES } from './plan-trip-reply.mjs';
@@ -7,7 +10,7 @@ import { MAP_DRAFT_FILENAME, MAX_DRAFT_ARTIFACT_BYTES } from './plan-trip-reply.
 const tool = {
   name: 'plan_trip',
   description: 'Build an editable map draft for this task’s original travel request. '
-    + 'Reorder the original selected place IDs, include a mode between consecutive stops, '
+    + 'For edits, keep the already-visited IDs first in the original saved order, then reorder only unvisited selected IDs. Include each ID once and a mode between adjacent stops; '
     + 'then include the returned artifact in task_report. Do not supply identity, coordinates or paths.',
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['stops', 'modes', 'notes'],
@@ -25,18 +28,57 @@ const tool = {
   },
 };
 
+// A retry after a transient disconnect replays the same task, revision and
+// proposal, so the freshly rebuilt bytes must match the existing artifact
+// exactly. Anything else (different proposal, older revision, tampered or
+// redirected file) is not this result and stays refused. Never follow a
+// symlink or read past the artifact budget.
+function sameExistingArtifact(path, bytes) {
+  let handle;
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== bytes.length) return false;
+    handle = openSync(path, constants.O_RDONLY
+      | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const opened = fstatSync(handle);
+    if (!opened.isFile() || opened.size !== bytes.length) return false;
+    const existing = Buffer.alloc(bytes.length);
+    let used = 0;
+    while (used < existing.length) {
+      const read = readSync(handle, existing, used, existing.length - used, used);
+      if (!read) break;
+      used += read;
+    }
+    return used === bytes.length && existing.equals(bytes);
+  } catch {
+    return false;
+  } finally {
+    if (handle !== undefined) closeSync(handle);
+  }
+}
+
 function publish({ workspace, task, output }) {
   const directory = join(workspace, 'tasks', task.id);
   const bytes = Buffer.from(JSON.stringify(output));
-  if (resolve(task.workdir) !== directory || realpathSync(directory) !== directory
+  // Compare physical paths: the host may hand both sides a workspace path
+  // containing a symlink, while `workspace` here is already realpath'd.
+  // The directory check still refuses tasks/<id> redirected elsewhere.
+  let workdir;
+  try { workdir = realpathSync(task.workdir); }
+  catch { throw new Error('draft_artifact_unavailable'); }
+  if (workdir !== directory || realpathSync(directory) !== directory
       || bytes.length > MAX_DRAFT_ARTIFACT_BYTES) throw new Error('draft_artifact_unavailable');
-  // Write privately, then atomically publish. Do not replace a previous result.
+  // Write privately, then atomically publish. Do not replace a previous
+  // result; only recover it when it is byte-identical to this replay.
   const temporary = mkdtempSync(join(directory, '.travel-plan-'));
   const from = join(temporary, MAP_DRAFT_FILENAME);
   const to = join(directory, MAP_DRAFT_FILENAME);
   try {
     writeFileSync(from, bytes, { flag: 'wx', mode: 0o600 });
-    linkSync(from, to);
+    try { linkSync(from, to); }
+    catch (error) {
+      if (error.code !== 'EEXIST' || !sameExistingArtifact(to, bytes)) throw error;
+    }
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }
@@ -53,12 +95,19 @@ export function withPlanTripWorker({ service, tasks, store, workspace, instance 
   const running = new Set();
 
   function binding(authority) {
-    if (tasks.stopped) return null;
-    const id = tasks.workerFor(authority);
-    if (!nativeTravelId(id)) return null;
-    const task = tasks.get(id);
-    const origin = task?.status === 'running' && nativeTravelOrigin(task, store, instance);
-    return origin ? { task, ...origin } : null;
+    // Fail closed for plan_trip only: a corrupt event row or a transient
+    // store failure must not take the native tool list down with it, and
+    // raw store errors never reach the model.
+    try {
+      if (tasks.stopped) return null;
+      const id = tasks.workerFor(authority);
+      if (!nativeTravelId(id)) return null;
+      const task = tasks.get(id);
+      const origin = task?.status === 'running' && nativeTravelOrigin(task, store, instance);
+      return origin ? { task, ...origin } : null;
+    } catch {
+      return null;
+    }
   }
 
   return {

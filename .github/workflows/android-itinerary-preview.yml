@@ -3,11 +3,17 @@ on:
   pull_request:
     paths:
       - 'app/src/main/java/com/example/travelguide/itinerary/**'
+      - 'app/src/main/java/com/example/travelguide/accounts/**'
       - 'app/src/main/java/com/example/travelguide/ui/**'
       - 'app/src/main/java/com/example/travelguide/notes/**'
       - 'app/src/main/java/com/example/travelguide/places/TravelMapPanel.java'
+      - 'app/src/main/java/com/example/travelguide/places/SavedPlaceLinks.java'
+      - 'app/src/main/java/com/example/travelguide/DeviceProfileActivity.java'
       - 'app/src/main/java/com/example/travelguide/MainActivity.java'
+      - 'app/src/main/java/com/example/travelguide/DeviceProfileActivity.java'
       - 'app/src/androidTest/**'
+      - 'tests/map-draft-ci-fixture.mjs'
+      - 'app/build.gradle'
       - '.github/workflows/android-itinerary-preview.yml'
   workflow_dispatch:
 
@@ -70,35 +76,84 @@ jobs:
           exit 1
       - name: Verify native interaction and take screenshots
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           mkdir -p preview
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           adb shell am instrument -w com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/history-test.txt
-          grep -F PASS_GUEST_AND_LEGACY_HISTORY /tmp/history-test.txt
+          grep -F PASS_HISTORY_ISOLATION /tmp/history-test.txt
           grep -F PASS_PIN_IMPORT_AND_PHOTO_NOTE /tmp/history-test.txt
+          grep -F PASS_ITINERARY_VISITS /tmp/history-test.txt
+          grep -F PASS_NOTE_EXCHANGE /tmp/history-test.txt
+          grep -F PASS_ROUTE_MIGRATION /tmp/history-test.txt
+          grep -F PASS_ITINERARY_FILE_COPY /tmp/history-test.txt
+          grep -F PASS_MULTI_DAY_LAYOUT /tmp/history-test.txt
+          # The isolation check cleans up after itself and leaves no login behind,
+          # so establish the UI flow's signed-in account explicitly (throwaway emulator only).
+          adb shell am instrument -w -e seed_username ci_preview -e seed_password CiPreview2026 com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/seed-login.txt
+          grep -F PASS_SEED_LOGIN /tmp/seed-login.txt
           adb shell am start -W -n com.example.travelguide/.MainActivity
           cat > /tmp/find_ui.py <<'PY'
           import re, sys
           from xml.etree import ElementTree as ET
           root = ET.parse("/tmp/ui.xml")
           for node in root.iter("node"):
-              if node.attrib.get("text") == sys.argv[1]:
+              query = sys.argv[1]
+              matched = (node.attrib.get("class") == query[7:]) if query.startswith("@class:") else (
+                  query in (node.attrib.get("text"), node.attrib.get("content-desc")))
+              if matched:
                   x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
                   if x2 > x1 and y2 > y1:
                       print((x1 + x2) // 2, (y1 + y2) // 2)
                       raise SystemExit(0)
           raise SystemExit(1)
           PY
+          dump_ui() {
+            adb shell uiautomator dump /sdcard/travel-screen.xml >/dev/null 2>&1 &&
+            adb pull /sdcard/travel-screen.xml /tmp/ui.xml >/dev/null 2>&1
+          }
           find_text() {
             for i in {1..12}; do
-              if adb shell uiautomator dump /sdcard/travel-screen.xml >/dev/null 2>&1 &&
-                 adb pull /sdcard/travel-screen.xml /tmp/ui.xml >/dev/null 2>&1 &&
-                 python /tmp/find_ui.py "$1"; then
+              if dump_ui && python /tmp/find_ui.py "$1"; then
                 return 0
               fi
               sleep 1
             done
+            return 1
+          }
+          # Absence only counts on a successfully dumped hierarchy, so a failed
+          # dump can never masquerade as the node being gone.
+          wait_absent() {
+            local rc
+            for i in {1..12}; do
+              if dump_ui; then
+                # Only find_ui's explicit "not found" (1) counts as absent;
+                # any other failure (e.g. python missing) keeps waiting.
+                rc=0
+                python /tmp/find_ui.py "$1" >/dev/null || rc=$?
+                if [ "$rc" -eq 1 ]; then
+                  return 0
+                fi
+              fi
+              sleep 1
+            done
+            echo "node still present after 12s: $1" >&2
+            return 1
+          }
+          # $1 is the expected mInputShown value (true/false) from the IME service.
+          wait_ime_state() {
+            local other=false state=''
+            if [ "$1" = false ]; then other=true; fi
+            for i in {1..12}; do
+              state="$(adb shell dumpsys input_method 2>/dev/null || true)"
+              if grep -Fq "mInputShown=$1" <<< "$state" &&
+                 ! grep -Fq "mInputShown=$other" <<< "$state"; then
+                return 0
+              fi
+              sleep 1
+            done
+            echo "IME did not reach mInputShown=$1:" >&2
+            grep -E 'mInputShown|mShowRequested' <<< "$state" >&2 || true
             return 1
           }
           tap_text() {
@@ -107,7 +162,21 @@ jobs:
             read -r x y <<< "$pos"
             adb shell input tap "$x" "$y"
           }
-          find_text '高德地图未配置'
+          if ! find_text '高德地图未配置'; then
+            echo '--- ui hierarchy at failure ---'
+            cat /tmp/ui.xml || true
+            echo '--- crash logcat ---'
+            adb logcat -d -t 2000 | grep -iE 'fatal|signal|travelguide|liquidglass|crash' | tail -60 || true
+            exit 1
+          fi
+          # The dock is icon-only; each control still exposes a useful accessible name.
+          python - <<'PY'
+          from xml.etree import ElementTree as ET
+          nodes = list(ET.parse('/tmp/ui.xml').iter('node'))
+          for label in ('地图', '对话', '我的'):
+              tabs = [n for n in nodes if n.get('content-desc') == label and n.get('class') == 'android.widget.Button']
+              assert len(tabs) == 1 and not tabs[0].get('text'), label
+          PY
           tap_text '高德地图未配置'
           find_text '此测试包没有高德 Android SDK Key。需用绑定应用包名和签名的 Key 重新构建。'
           tap_text '关闭'
@@ -115,27 +184,52 @@ jobs:
           find_text '旅行地点'
           adb shell input keyevent 4
           find_text '高德地图未配置'
+          tap_text '搜索地点'
+          find_text '旅行地点'
+          find_text '搜索当前分类'
+          find_text '高德地点搜索未配置。'
+          adb shell input keyevent 4
+          find_text '搜索地点'
           adb exec-out screencap -p > preview/01-travel.png
           adb shell screenrecord --time-limit 45 /sdcard/travel-navigation.mp4 >/dev/null 2>&1 &
           recorder=$!
-          tap_text '展开地点分类'
+          find_text '景点'
           find_text '美食'
+          find_text '住宿'
           tap_text '对话'
           find_text '今天想怎么逛？'
+          # Baseline: the tab dock is present before the keyboard opens, so its
+          # disappearance below is a real transition, not a missing node.
+          find_text '对话'
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          tap_text '@class:android.widget.EditText'
+          # The keyboard must actually be up (the old check passed even if it
+          # never opened: '发送' exists beforehand and '对话' is a tab name
+          # shared with the travel page).
+          wait_ime_state true
+          # With the IME visible, TravelUi.inset(..., hideWithKeyboard) must
+          # hide the dock. The chat-only heading is asserted in the same dump
+          # wait_absent succeeded on, proving the app window is still in the
+          # hierarchy and the dock node is genuinely gone, not just unscanned.
+          wait_absent '对话'
+          python /tmp/find_ui.py 'AI 行程' >/dev/null
+          find_text '发送'
+          adb shell input keyevent 4
+          wait_ime_state false
+          # BACK must only dismiss the keyboard: still on the chat page (its
+          # unique heading, not a shared tab name) and the dock is restored.
+          find_text '今天想怎么逛？'
+          find_text '对话'
           adb exec-out screencap -p > preview/02-chat.png
-          tap_text '试试半日游示例'
-          find_text '12:00   3. 龙井村'
-          adb exec-out screencap -p > preview/03-itinerary.png
-          tap_text '保存行程'
-          # Give the asynchronous SQLite save a moment to complete before restarting.
-          sleep 2
+          wait_absent '试试半日游示例'
+          find_text '未连接行程服务'
           adb shell am force-stop com.example.travelguide
           adb shell am start -W -n com.example.travelguide/.MainActivity
           tap_text '我的'
           find_text '旧版账号资料'
           adb exec-out screencap -p > preview/04-me.png
           tap_text '历史行程'
-          find_text '西湖 · 灵隐寺 · 龙井村'
+          find_text '还没有保存过行程。'
           adb exec-out screencap -p > preview/05-history.png
           tap_text '返回我的'
           tap_text '游记'
@@ -151,9 +245,51 @@ jobs:
           tap_text '游记'
           find_text 'Lake_walk_demo'
           adb exec-out screencap -p > preview/07-notes.png
+          # Verify core navigation and legibility at 320 dp after the full-size flow.
+          adb shell wm size 720x1280
+          adb shell wm density 360
+          trap 'adb shell wm size reset; adb shell wm density reset' EXIT
+          adb shell am force-stop com.example.travelguide
+          adb shell am start -W -n com.example.travelguide/.MainActivity
+          find_text '搜索地点'
+          find_text '高德地图未配置'
+          adb exec-out screencap -p > preview/08-small-travel.png
+          tap_text '对话'
+          find_text '发送'
+          find_text '今天想怎么逛？'
+          adb exec-out screencap -p > preview/09-small-chat.png
+          tap_text '我的'
+          find_text '历史行程'
+          find_text '游记'
+          adb exec-out screencap -p > preview/10-small-me.png
           adb shell pkill -INT -x screenrecord || true
           wait "$recorder" || true
           adb pull /sdcard/travel-navigation.mp4 preview/06-navigation.mp4 || true
+      - name: Checkout the tested native receipt backend
+        uses: actions/checkout@v4
+        with:
+          repository: auvdidao520/android-travel-guide
+          ref: 48c8b0c13c1a12095fc8f93524f44e1ba24f4904
+          path: .receipt-fixture
+          persist-credentials: false
+      - name: Verify native milestones, map draft edit and explicit save
+        run: |
+          set -euo pipefail
+          sh ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PovsaMapDraftUrl=http://127.0.0.1:9096/api/plan-trip -PovsaAsyncMapDraft=true
+          node tests/map-draft-ci-fixture.mjs .receipt-fixture/server/bridge.mjs &
+          fixture=$!
+          trap 'kill "$fixture" 2>/dev/null || true' EXIT
+          for tick in {1..30}; do
+            if curl -fsS http://127.0.0.1:9096/test/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:9096/test/health >/dev/null
+          adb reverse tcp:9096 tcp:9096
+          adb install -r app/build/outputs/apk/debug/app-debug.apk
+          adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell pm clear com.example.travelguide
+          adb shell am instrument -w -e map_draft true com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/map-draft-result.txt
+          grep -F PASS_MAP_DRAFT_CONVERSATION /tmp/map-draft-result.txt
       - uses: actions/upload-artifact@v4
         with:
           name: android-itinerary-preview

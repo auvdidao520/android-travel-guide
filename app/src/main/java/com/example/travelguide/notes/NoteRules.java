@@ -1,0 +1,45 @@
+package com.example.travelguide.notes;
+
+/** Rules for a note regardless of whether it is edited locally or exchanged. */
+final class NoteRules {
+    static final int MAX_TITLE = 100;
+    static final int MAX_BODY = 12_000;
+    static final int MAX_PLACE = 120;
+    static final int MAX_PHOTOS = 6;
+
+    private NoteRules() {}
+
+    static final class Content {
+        final String title;
+        final String body;
+        final int photoCount;
+
+        Content(String title, String body, int photoCount) {
+            if (!accepts(title, body, photoCount)) {
+                throw new IllegalArgumentException("游记内容为空、超过限制或无法保存。");
+            }
+            this.title = title;
+            this.body = body;
+            this.photoCount = photoCount;
+        }
+    }
+
+    static boolean accepts(String title, String body, int pictures) {
+        return validText(title, MAX_TITLE) && validText(body, MAX_BODY)
+                && pictures >= 0 && pictures <= MAX_PHOTOS
+                && (!title.trim().isEmpty() || !body.trim().isEmpty() || pictures > 0);
+    }
+
+    static boolean validText(String value, int limit) {
+        if (value == null || value.length() > limit) return false;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                if (++i == value.length() || !Character.isLowSurrogate(value.charAt(i))) return false;
+            } else if (Character.isLowSurrogate(c)) {
+                return false;
+            }
+        }
+        return true;
+    }
+}
