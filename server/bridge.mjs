@@ -23,6 +23,7 @@ const manifest = {
 const maxBody = 8 * 1024;
 const ROAD_HEADER = 'x-travel-route-evidence';
 const ROAD_VERSION = 'amap-v5';
+const CANCELLED = { error: 'trip_receipt_cancelled' };
 const maxProtocolLine = 64_000;
 // Recover a trustworthy request ID from modestly oversized envelopes only.
 const maxDiagnosticLine = 128 * 1024;
@@ -83,13 +84,30 @@ export function createBridge({
         return respond(res, accepting ? 200 : 503, { connectorStarted: accepting, modelVerified: false });
       }
       if (req.url === '/api/plan-trip/status') {
-        if (req.method !== 'GET') {
-          res.setHeader('allow', 'GET');
+        if (req.method !== 'GET' && req.method !== 'DELETE') {
+          res.setHeader('allow', 'GET, DELETE');
           return respond(res, 405, { error: 'method_not_allowed' });
         }
         const key = receiptKey(req.headers.authorization);
         const row = key && draftsEnabled && receipts.find(key);
         if (!row) throw new RequestFault(404, 'trip_receipt_unknown');
+        if (req.method === 'DELETE') {
+          if (row.status !== 410) {
+            if (row.status !== 202 || pending?.receipt !== row) {
+              throw new RequestFault(409, 'trip_receipt_already_finished');
+            }
+            if (pending.enriching) {
+              // A validated artifact already arrived; only our road lookup remains.
+              lastDeliveredId = pending.id;
+              settle(410, CANCELLED);
+            } else {
+              // Do not free the shared dispatch slot yet: OVSA may still be
+              // running the original task. Its real reply or deadline frees it.
+              receipts.settle(row, 410, CANCELLED);
+            }
+          }
+          return respond(res, 200, { state: 'cancelled' });
+        }
         return respond(res, row.status, row.body, row.nativeMilestone);
       }
       const draftRequest = req.url === '/api/plan-trip';
@@ -251,7 +269,11 @@ export function createBridge({
               // milestone for this receipt can bind provider calls to a task.
               const native = slot.receipt?.nativeMilestone;
               if (slot.roadAbort && native && native.id !== parsed.taskId) throw new Error('invalid_map_draft_reply');
-              if (slot.roadAbort && native?.state === 'started') {
+              if (slot.receipt?.status === 410) {
+                // Valid original reply drains the occupied slot without publishing.
+                lastDeliveredId = id;
+                settle(410, CANCELLED);
+              } else if (slot.roadAbort && native?.state === 'started') {
                 // Only opt-in asynchronous receipts take this path. Accept the
                 // validated artifact now; road lookup must not hold the stdin loop.
                 slot.enriching = true;
