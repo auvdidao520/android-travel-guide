@@ -166,3 +166,15 @@ test('no mutation or nonlocal side effects are needed to build the draft', () =>
   dto.stops[0].name = 'other';
   assert.equal(JSON.stringify(request), before);
 });
+
+
+test('original request and Worker JSON round-trip agree for zero coordinates', () => {
+  const request = makeRequest({ selectedPlaces: [{ ...a, longitude: -0, latitude: -0 }] });
+  const reply = proposal(['A'], [], []);
+  const expected = build({ request, reply });
+  const workerDraft = build({ request: JSON.parse(JSON.stringify(request)), reply });
+  const artifact = JSON.parse(JSON.stringify(workerDraft));
+  assert.deepEqual(artifact, expected);
+  assert.equal(expected.stops[0].longitude, 0);
+  assert.equal(expected.stops[0].latitude, 0);
+});
