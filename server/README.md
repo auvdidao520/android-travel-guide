@@ -98,3 +98,30 @@ CI 安装固定源码的依赖（禁用安装脚本），不会运行实际的 O
 无需在 APK、源码、参数或公开仓库写入令牌。按独立实例部署方式启动后检查端口。真机 USB 调试可用 `adb reverse tcp:8789 tcp:8789` 后以 `127.0.0.1:8789` 访问主机；标准 Android Emulator 可使用 `10.0.2.2:8789`，仅在开发构建对该目标按需启用明文 HTTP。单独运行 `node main.mjs` 只会等待 OVSA 的协议握手，不会代替 OVSA。
 
 专用实例真正完成验收的标准：由 Android 或 PowerShell 发送上述 3 个 POI、在独立实例观察其处理、确认收到合法 HTTP 200；停止实例后应该不再成功。当前未进行这项验证。
+
+### Asynchronous map-draft receipt (local preview)
+
+Use this optional transport only with the native map-draft Connector. Generate
+**32 cryptographically random bytes** locally and encode them as unpadded
+base64url. Send the same JSON to `POST /api/plan-trip` plus
+`Prefer: respond-async` and `Authorization: Bearer <receipt>`. Send the receipt
+only in this header; never put it in an address, prompt, analytics event or log.
+
+- `202 {"state":"awaiting_reply"}` means the bridge has accepted the request. It
+  does **not** mean the Router created a task, the worker started or a route exists.
+- `GET /api/plan-trip/status` with the same authorization returns 202 until the
+  original native message has a valid map draft. Respect the 2-second
+  `Retry-After` hint. A valid draft returns 200 with
+  `{"draft":...}`, the same shape as the blocking endpoint.
+- Resending the same validated request and receipt while it is known does not
+  emit another event, even if the first HTTP connection was lost. Changing the
+  request under the same receipt is a 409. A different receipt needs the shared
+  dispatch slot; 429 asks the caller to wait.
+- Default asynchronous deadline: 5 minutes. Timeout (504) is a limit on waiting,
+  **not** upstream cancellation. Terminal receipts stay in memory for 10 minutes
+  (max 32 receipts). Missing, expired and post-restart receipts all give 404.
+  Do not automatically resubmit an unknown result as a fresh request.
+- Existing blocking clients remain on the 45-second contract. This receipt
+  gives access to **one result**, not a substitute for account authentication
+  or a shared release gateway. Android polling and native task progress are
+  not enabled by this server change.

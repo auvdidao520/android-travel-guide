@@ -5,6 +5,7 @@ import { isAbsolute } from 'node:path';
 import { itineraryPrompt, RequestFault, validateItineraryRequest, validateReply } from './contract.mjs';
 import { validatePlanTripRequest } from './plan-trip-contract.mjs';
 import { readDraftReply, taskPrompt } from './plan-trip-reply.mjs';
+import { createPlanTripReceipts, receiptKey } from './plan-trip-receipts.mjs';
 
 const name = 'travel-planner';
 const version = '0.2';
@@ -29,7 +30,10 @@ function isConnectorRequest(req) {
 
 function respond(res, status, body) {
   if (res.writableEnded || res.destroyed) return;
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
+    ...(status === 202 && { 'retry-after': '2' }),
+  });
   res.end(JSON.stringify(body));
 }
 
@@ -50,11 +54,14 @@ async function bodyJson(req) {
   catch { throw new RequestFault(400, 'invalid_json'); }
 }
 
-export function createBridge({ emit, port = 8789, timeoutMs = 45_000, artifactTempDir }) {
+export function createBridge({
+  emit, port = 8789, timeoutMs = 45_000, asyncTimeoutMs = 300_000, artifactTempDir, receiptClock,
+}) {
   const draftsEnabled = typeof artifactTempDir === 'string' && isAbsolute(artifactTempDir);
   const spec = draftsEnabled
     ? { ...manifest, actions: { 'message.reply': { content: ['markdown', 'file'], interim: false } } }
     : manifest;
+  const receipts = createPlanTripReceipts({ now: receiptClock });
   let accepting = false;
   let pending;
   let lastDeliveredId;
@@ -67,45 +74,68 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000, artifactTe
       if (req.method === 'GET' && req.url === '/health') {
         return respond(res, accepting ? 200 : 503, { connectorStarted: accepting, modelVerified: false });
       }
+      if (req.url === '/api/plan-trip/status') {
+        if (req.method !== 'GET') {
+          res.setHeader('allow', 'GET');
+          return respond(res, 405, { error: 'method_not_allowed' });
+        }
+        const key = receiptKey(req.headers.authorization);
+        const row = key && draftsEnabled && receipts.find(key);
+        if (!row) throw new RequestFault(404, 'trip_receipt_unknown');
+        return respond(res, row.status, row.body);
+      }
       const draftRequest = req.url === '/api/plan-trip';
       if (!draftRequest && req.url !== '/api/itinerary') throw new RequestFault(404, 'not_found');
       if (req.method !== 'POST') throw new RequestFault(405, 'method_not_allowed');
       if (draftRequest && !draftsEnabled) throw new RequestFault(503, 'map_draft_transport_unavailable');
+      const asyncDraft = draftRequest && req.headers.prefer === 'respond-async';
+      const key = asyncDraft ? receiptKey(req.headers.authorization) : undefined;
+      if (asyncDraft && !key) throw new RequestFault(400, 'invalid_trip_receipt');
       req.setTimeout(8_000, () => req.destroy());
       const body = await bodyJson(req);
       if (draftRequest) validatePlanTripRequest(body);
       const itinerary = draftRequest ? body : validateItineraryRequest(body);
       req.setTimeout(0);
       if (res.destroyed) return;
+      const known = key && receipts.find(key, itinerary);
+      if (known) return respond(res, known.status, known.body);
       if (!accepting) throw new RequestFault(503, 'connector_not_accepting');
-      // Reserve one slot per instance, up to the existing reply deadline.
+      // Legacy and asynchronous callers share the same single dispatch slot.
       if (pending) throw new RequestFault(429, 'itinerary_busy');
 
       const id = randomUUID();
       const conversationId = 'trip:' + id;
       const revision = draftRequest ? randomUUID() : undefined;
-      const timer = setTimeout(() => settle(504, { error: 'ovsa_timeout' }), timeoutMs);
-      pending = { id, res, timer, revision, ...(draftRequest ? { request: itinerary } : { places: itinerary.places }) };
-      res.once('close', () => {
-        // A client disconnect is not an upstream cancellation. Drop the
-        // closed response, not the slot for the already dispatched request.
-        if (pending?.id === id) pending.res = undefined;
-      });
-
-      try {
-        await emit({
-          protocol_version: version, type: 'EVENT', id: 'message:' + id, connector: name, instance: name,
-          kind: 'message.created', occurred_at: Date.now(),
-          subject: { type: 'conversation', id: conversationId },
-          actor: { type: 'user', id: owner },
-          content: { text: draftRequest ? taskPrompt(itinerary, revision) : itineraryPrompt(itinerary) },
-          conversation: { id: conversationId, type: 'p2p' },
-          message: { id, type: 'text' },
-          reply_route: { action: 'message.reply', input: { message_id: id } }
+      const receipt = key ? receipts.reserve(key, itinerary, id) : undefined;
+      const timer = setTimeout(() => settle(504, { error: 'ovsa_timeout' }), receipt ? asyncTimeoutMs : timeoutMs);
+      const slot = pending = { id, res: receipt ? undefined : res, timer, receipt, revision,
+        ...(draftRequest ? { request: itinerary } : { places: itinerary.places }) };
+      if (!receipt) {
+        res.once('close', () => {
+          // A disconnect is not a cancellation of an already dispatched request.
+          if (pending === slot) slot.res = undefined;
         });
-      } catch {
-        if (pending?.id === id) settle(502, { error: 'connector_pipe_failed' });
       }
+
+      async function dispatch() {
+        try {
+          await emit({
+            protocol_version: version, type: 'EVENT', id: 'message:' + id, connector: name, instance: name,
+            kind: 'message.created', occurred_at: Date.now(),
+            subject: { type: 'conversation', id: conversationId },
+            actor: { type: 'user', id: owner },
+            content: { text: draftRequest ? taskPrompt(itinerary, revision) : itineraryPrompt(itinerary) },
+            conversation: { id: conversationId, type: 'p2p' },
+            message: { id, type: 'text' },
+            reply_route: { action: 'message.reply', input: { message_id: id } }
+          });
+        } catch {
+          if (pending === slot) settle(502, { error: 'connector_pipe_failed' });
+        }
+      }
+      const dispatched = dispatch();
+      if (receipt) return respond(res, receipt.status, receipt.body);
+      await dispatched;
     } catch (error) {
       if (error.status === 413 || error.status === 415) {
         // No unbounded uploads on failed JSON requests: tell the client this socket won't be reused.
@@ -118,9 +148,10 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000, artifactTe
 
   function settle(status, result) {
     if (!pending) return;
-    const { res, timer } = pending;
+    const { res, timer, receipt } = pending;
     pending = undefined;
     clearTimeout(timer);
+    if (receipt) receipts.settle(receipt, status, result);
     if (res) respond(res, status, result);
   }
 
@@ -160,19 +191,21 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000, artifactTe
           if (req.payload?.name !== 'message.reply') throw new Error('unsupported_action');
           const input = req.payload.input;
           const id = input?.message_id;
-          if (id && id === lastDeliveredId) return resultEnvelope(req.id, { message_id: 'reply:' + id });
+          if (id && (id === lastDeliveredId || receipts.delivered(id))) {
+            return resultEnvelope(req.id, { message_id: 'reply:' + id });
+          }
           if (!pending || id !== pending.id) throw new Error('unknown_itinerary_request');
           const slot = pending;
           if (slot.revision) {
             // A concurrent duplicate (Core retry while the snapshot is still
             // being read) shares this delivery instead of re-reading the
-            // file and then failing on the already-settled slot.
+            // file and then failing on the already-settled slot/receipt.
             const delivery = slot.delivery ??= (async () => {
               const delivered = await readDraftReply(input.content, {
                 request: slot.request, revision: slot.revision, tempDir: artifactTempDir,
               });
               if (pending !== slot) {
-                if (id === lastDeliveredId) return;
+                if (id === lastDeliveredId || receipts.delivered(id)) return;
                 throw new Error('unknown_itinerary_request');
               }
               lastDeliveredId = id;
@@ -183,7 +216,7 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000, artifactTe
             } catch (error) {
               // A failed validation must not block a corrected retry.
               if (slot.delivery === delivery) slot.delivery = undefined;
-              if (id !== lastDeliveredId) throw error;
+              if (id !== lastDeliveredId && !receipts.delivered(id)) throw error;
             }
             result = { message_id: 'reply:' + id };
             break;
