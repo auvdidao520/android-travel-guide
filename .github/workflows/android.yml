@@ -179,6 +179,13 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacesSearchState.java \
             tests/PlacesSearchStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacesSearchStateHostTest
+      - name: Check failed re-location removes the stale location dot
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/LocationMarkerState.java \
+            tests/LocationMarkerStateHostTest.java
+          java -cp "$classes" com.example.travelguide.places.LocationMarkerStateHostTest
       - name: Check pending photo import survives editor recreation
         run: |
           classes="$(mktemp -d)"
