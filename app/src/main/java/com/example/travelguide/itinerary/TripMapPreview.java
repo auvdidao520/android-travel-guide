@@ -13,6 +13,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * for {@link #take()} (the map page's resume fallback). A new selection or a new plan
  * request calls {@link #clear()} so a stale, unconsumed preview is never drawn against
  * a selection it no longer belongs to. All entry points are called on the main thread.
+ *
+ * <p>Once the map page draws a preview it {@link #retain(TripMapPreview) retains} it
+ * here: rotation recreates the page (and its panel) in the same process, and the new
+ * panel redraws the retained stops and road lines instead of losing the whole route
+ * (#95). The lines can hold tens of thousands of points, so they stay in-process like
+ * the pending handoff rather than going into the saved-state Bundle; a process death
+ * still drops them, exactly as it drops the pending preview.
  */
 public record TripMapPreview(ItineraryRoute route, List<Line> lines) {
     public record Point(double latitude,double longitude) {}
@@ -23,6 +30,7 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines) {
 
     private static final AtomicReference<TripMapPreview> pending=new AtomicReference<>();
     private static final AtomicReference<Listener> listener=new AtomicReference<>();
+    private static final AtomicReference<TripMapPreview> retained=new AtomicReference<>();
 
     static void publish(PlanTripClient.Draft draft) {
         List<Line> lines=new ArrayList<>();
@@ -54,6 +62,12 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines) {
 
     public static TripMapPreview take() { return pending.getAndSet(null); }
 
-    /** Drops an unconsumed preview; a new selection/request supersedes it. */
-    public static void clear() { pending.set(null); }
+    /** Keeps the trip the map page is showing, for redraw after page recreation. */
+    public static void retain(TripMapPreview trip) { retained.set(trip); }
+
+    /** The trip last drawn on the map page, or null if none is current. */
+    public static TripMapPreview retained() { return retained.get(); }
+
+    /** Drops an unconsumed preview and the retained trip; a new selection/request supersedes both. */
+    public static void clear() { pending.set(null); retained.set(null); }
 }
