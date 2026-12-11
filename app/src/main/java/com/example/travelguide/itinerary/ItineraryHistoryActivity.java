@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.text.format.DateFormat;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -37,6 +38,7 @@ public final class ItineraryHistoryActivity extends Activity {
     private int shownTotal = -1;
     private byte[] pendingExport;
     private LinearLayout list;
+    private ScrollView scrollView;
     private Set<Long> scheduled = Collections.emptySet();
 
     @Override protected void onCreate(Bundle state) {
@@ -45,12 +47,12 @@ public final class ItineraryHistoryActivity extends Activity {
         if (state != null && !legacy) pendingExport = state.getByteArray(PENDING_EXPORT);
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setClipToPadding(false);
+        scrollView = new ScrollView(this);
+        scrollView.setClipToPadding(false);
         list = TravelUi.column(this);
         list.setPadding(dp(20), dp(14), dp(20), dp(18));
-        scroll.addView(list);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        scrollView.addView(list);
+        root.addView(scrollView, new LinearLayout.LayoutParams(-1, 0, 1));
         View tabs = TravelUi.tabs(this, TravelUi.Tab.ME);
         TravelUi.dock(this, root, tabs);
         setContentView(root);
@@ -64,6 +66,13 @@ public final class ItineraryHistoryActivity extends Activity {
     }
 
     private void refresh() {
+        // Anchor on the oldest trip already loaded (first page plus any
+        // older pages) so returning from a detail page re-reads that whole
+        // interval instead of only the newest page (#149). Nothing loaded
+        // yet (first open) still reads just the first screen.
+        List<DeviceItineraryStore.Entry> loaded = shown;
+        long oldestLoaded = !legacy && loaded != null && !loaded.isEmpty()
+            ? loaded.get(loaded.size() - 1).id : -1;
         IO.execute(() -> {
             List<DeviceItineraryStore.Entry> values = null;
             int total = -1;
@@ -79,7 +88,8 @@ public final class ItineraryHistoryActivity extends Activity {
                     }
                 } else {
                     try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                        values = store.list();
+                        values = oldestLoaded >= 0
+                            ? store.listLoadedFrom(oldestLoaded) : store.list();
                         total = store.count();
                         layouts = ItineraryDayStore.savedIds(store);
                         message = "还没有保存过行程。";
@@ -101,7 +111,27 @@ public final class ItineraryHistoryActivity extends Activity {
         });
     }
 
+    /**
+     * Replaces the list but keeps the viewing position: rebuilding every
+     * card would otherwise clamp the scroll back towards the top when
+     * returning from a detail page (#149). Restored once the new content
+     * has laid out; ScrollView clamps if deletions shrank the list.
+     */
     private void render(List<DeviceItineraryStore.Entry> entries, String empty, int total) {
+        int parkedY = scrollView == null ? 0 : scrollView.getScrollY();
+        renderContent(entries, empty, total);
+        if (parkedY > 0 && scrollView != null) {
+            scrollView.getViewTreeObserver().addOnGlobalLayoutListener(
+                new ViewTreeObserver.OnGlobalLayoutListener() {
+                    @Override public void onGlobalLayout() {
+                        scrollView.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                        scrollView.scrollTo(0, parkedY);
+                    }
+                });
+        }
+    }
+
+    private void renderContent(List<DeviceItineraryStore.Entry> entries, String empty, int total) {
         shown = entries;
         shownTotal = total;
         list.removeAllViews();

@@ -167,6 +167,23 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     && ItineraryExchange.decode(ItineraryExchange.encode(oldest.forExchange()))
                         .title.equals("trip 1"),
                 "oldest trip still opens and exports past one page");
+            // Issue #149: refreshing the loaded interval (here ids 2..62)
+            // re-reads exactly that interval; a save and a delete meanwhile
+            // are reflected once each, with no duplicate or skipped rows.
+            List<DeviceItineraryStore.Entry> loaded = store.listLoadedFrom(2);
+            require(loaded.size() == 61 && loaded.get(0).id == 62
+                    && loaded.get(60).id == 2,
+                "loaded interval re-reads past one page");
+            store.save("trip 63", "", "snapshot 63", true);
+            store.getWritableDatabase().delete("trips", "id = ?", new String[]{"62"});
+            loaded = store.listLoadedFrom(2);
+            require(loaded.size() == 61 && loaded.get(0).id == 63
+                    && loaded.get(1).id == 61 && loaded.get(60).id == 2
+                    && loaded.stream().mapToLong(e -> e.id).distinct().count() == 61
+                    && store.count() == 62,
+                "refresh after save+delete keeps the interval exact");
+            require(store.listLoadedFrom(1).size() == 62,
+                "interval anchored at the oldest trip covers all history");
         } finally {
             context.deleteDatabase(database);
         }
