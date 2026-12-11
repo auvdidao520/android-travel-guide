@@ -253,6 +253,42 @@ test('oversized protocol line settles the pending request with 502 instead of ha
   assert.equal((await retry).status, 200);
 });
 
+test('oversized replies from the previous trip and unrelated operations do not finish the current trip', async (t) => {
+  const { itinerary, event, bridge } = await start(t);
+  const first = itinerary();
+  const previous = await event();
+  await bridge.handle(answer(previous.message.id, JSON.stringify(fixture)));
+  assert.equal((await first).status, 200);
+
+  const result = itinerary();
+  const current = await event();
+  const large = 'x'.repeat(64_001);
+  for (const operation of [answer(previous.message.id, large), req('pause', { note: large })]) {
+    assert.deepEqual(bridge.handleOversizedLine(JSON.stringify(operation)), {
+      protocol_version: '0.2', type: 'RESULT', request_id: operation.id, ok: false, error: 'request_too_large'
+    });
+    await checkError(await itinerary(), 429, 'itinerary_busy');
+  }
+  await bridge.handle(answer(current.message.id, JSON.stringify(fixture)));
+  const response = await result;
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), fixture);
+});
+
+test('unparseable or over-budget diagnostics cannot settle an itinerary', async (t) => {
+  const { itinerary, event, bridge } = await start(t);
+  const result = itinerary();
+  const current = await event();
+  const broken = JSON.stringify(answer(current.message.id, 'x'.repeat(64_001))).slice(0, -1);
+  const overBudget = JSON.stringify(answer(current.message.id, 'x'.repeat(128 * 1024)));
+  for (const line of [broken, overBudget]) {
+    assert.equal(bridge.handleOversizedLine(line), undefined);
+    await checkError(await itinerary(), 429, 'itinerary_busy');
+  }
+  await bridge.handle(answer(current.message.id, JSON.stringify(fixture)));
+  assert.equal((await result).status, 200);
+});
+
 test('oversized stdin line gets an error RESULT, not silence', async () => {
   const input = new PassThrough(), output = new PassThrough();
   const flow = runConnector({ input, output, port: 0 });
