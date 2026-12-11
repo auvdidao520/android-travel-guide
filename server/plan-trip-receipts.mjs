@@ -39,18 +39,20 @@ export function createPlanTripReceipts({ now = () => performance.now() } = {}) {
       records.set(key, row);
       return row;
     },
-    settle(row, status, body) {
+    settle(row, status, body, delivered = status === 200) {
       // A cancelled receipt may still own the dispatch slot; its later reply
       // or deadline releases the slot but cannot change this terminal result.
-      if (row.status !== 202) return;
+      // Still record that the original reply was delivered, for idempotent retries.
+      if (row.status !== 202) { row.delivered ||= delivered; return; }
       row.status = status;
       row.body = body;
+      row.delivered = delivered;
       row.expiresAt = now() + RETAIN_MS;
       // After expiry the polling client must not assume the upstream task was cancelled.
     },
     delivered(id) {
       prune();
-      return !!id && [...records.values()].some((row) => row.id === id && row.status === 200);
+      return !!id && [...records.values()].some((row) => row.id === id && row.delivered === true);
     },
   };
 }

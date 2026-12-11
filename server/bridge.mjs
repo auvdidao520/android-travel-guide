@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline';
 import { isAbsolute } from 'node:path';
 import { itineraryPrompt, RequestFault, validateItineraryRequest, validateReply } from './contract.mjs';
 import { validatePlanTripRequest } from './plan-trip-contract.mjs';
-import { enrichDraftReply, readDraftReply, taskPrompt } from './plan-trip-reply.mjs';
+import { enrichDraftReply, PLAN_TRIP_DECLINE, readDraftReply, taskPrompt } from './plan-trip-reply.mjs';
 import { createAmapRoadLookup } from './amap-road-lookup.mjs';
 import { createPlanTripReceipts, receiptKey } from './plan-trip-receipts.mjs';
 import { TRIP_PROGRESS_ACTION, TRIP_PROGRESS_HEADER, recordTripMilestone } from './plan-trip-native.mjs';
@@ -183,13 +183,13 @@ export function createBridge({
     }
   });
 
-  function settle(status, result) {
+  function settle(status, result, delivered = status === 200) {
     if (!pending) return;
     const { res, timer, receipt, roadAbort } = pending;
     pending = undefined;
     clearTimeout(timer);
     roadAbort?.abort();
-    if (receipt) receipts.settle(receipt, status, result);
+    if (receipt) receipts.settle(receipt, status, result, delivered);
     if (res) respond(res, status, result);
   }
 
@@ -254,6 +254,13 @@ export function createBridge({
           if (!pending || id !== pending.id) throw new Error('unknown_itinerary_request');
           const slot = pending;
           if (slot.revision) {
+            if (input.content?.type === 'markdown' && typeof input.content.text === 'string'
+                && input.content.text.trim() === PLAN_TRIP_DECLINE) {
+              lastDeliveredId = id;
+              settle(502, { error: 'plan_trip_unavailable' }, true);
+              result = { message_id: 'reply:' + id };
+              break;
+            }
             // A concurrent duplicate (Core retry while the snapshot is still
             // being read) shares this delivery instead of re-reading the
             // file and then failing on the already-settled slot/receipt.
@@ -274,7 +281,7 @@ export function createBridge({
               if (slot.receipt?.status === 410) {
                 // Valid original reply drains the occupied slot without publishing.
                 lastDeliveredId = id;
-                settle(410, CANCELLED);
+                settle(410, CANCELLED, true);
               } else if (slot.roadAbort && native?.state === 'started') {
                 // Only opt-in asynchronous receipts take this path. Accept the
                 // validated artifact now; road lookup must not hold the stdin loop.
