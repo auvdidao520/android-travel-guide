@@ -83,7 +83,7 @@ final class TripMapPreviewHostTest {
         // Rotation recreates the map page in the same process: the trip already
         // drawn must be retained so the new page redraws the same stops/lines
         // instead of falling back to the default map with no route (#95).
-        var drawn = new TripMapPreview(null, List.of(new TripMapPreview.Line(true,
+        var drawn = new TripMapPreview(null, List.of(new TripMapPreview.Line("a", "b", true,
             List.of(new TripMapPreview.Point(30.25, 120.15),
                     new TripMapPreview.Point(30.26, 120.16)))));
         check(TripMapPreview.retained() == null, "nothing retained before a trip is drawn");
@@ -143,7 +143,143 @@ final class TripMapPreviewHostTest {
         check(ItineraryRoute.ordered(withConflictingDuplicate, shaxian.ids()) == null,
             "conflicting coordinates for one ID still void the route");
 
+        // Issue #123: applying an in-session reorder must hand the map the
+        // same edited route. Directed legs that changed lose their old road
+        // line at once and are marked for a fresh query (mode kept per leg
+        // slot); a surviving directed leg keeps its line. Cancelling the
+        // edit never calls publishEdited, so the drawn trip is untouched.
+        TripMapPreview.clear();
+        var stopA = new ItineraryRoute.Stop("a", "西湖", 120.15, 30.25);
+        var stopB = new ItineraryRoute.Stop("b", "龙井村", 120.10, 30.22);
+        var stopC = new ItineraryRoute.Stop("c", "灵隐寺", 120.10, 30.24);
+        var abc = ItineraryRoute.ordered(List.of(stopA, stopB, stopC), List.of("a", "b", "c"));
+        TripMapPreview.publish(draft(abc));
+        var originalTrip = TripMapPreview.take();
+        TripMapPreview.retain(originalTrip);
+        check(ids(originalTrip).equals(List.of("a", "b", "c"))
+            && originalTrip.lines().size() == 2 && originalTrip.pendingRoads().isEmpty(),
+            "issue 123: original draft drawn in order with both roads");
+        check(TripMapPreview.retained() == originalTrip,
+            "issue 123: cancelling the edit leaves the drawn trip untouched");
+
+        var swapped = abc.move(0, 1); // 龙井村 -> 西湖 -> 灵隐寺
+        check(TripMapPreview.publishEdited(swapped), "issue 123: edit published to the map");
+        var editedTrip = TripMapPreview.take();
+        check(editedTrip != null && ids(editedTrip).equals(List.of("b", "a", "c")),
+            "issue 123: map numbering follows the edited order");
+        check(TripMapPreview.retained() == editedTrip,
+            "issue 123: retained trip replaced so the old order cannot resurrect");
+        check(editedTrip.lines().isEmpty(),
+            "issue 123: both changed directed legs lose their old-direction lines");
+        check(editedTrip.pendingRoads().equals(List.of(
+                new TripMapPreview.Leg("b", "a", true, true),
+                new TripMapPreview.Leg("a", "c", false, true))),
+            "issue 123: changed legs await a fresh road query, mode kept per slot");
+
+        // A fresh road for one changed leg merges in; the other stays
+        // pending, and a late result for the old direction is rejected.
+        var lineBA = new TripMapPreview.Line("b", "a", true,
+            List.of(new TripMapPreview.Point(30.22, 120.10),
+                    new TripMapPreview.Point(30.25, 120.15)));
+        var merged = TripMapPreview.publishRoadResult(editedTrip,
+            editedTrip.pendingRoads().get(0), List.of(lineBA));
+        check(merged != null && merged.lines().equals(List.of(lineBA))
+            && merged.pendingRoads().equals(List.of(
+                new TripMapPreview.Leg("a", "c", false, true)))
+            && TripMapPreview.retained() == merged,
+            "issue 123: queried road drawn for the new direction only");
+        check(TripMapPreview.take() == merged, "issue 123: merged trip is the pending delivery");
+        check(TripMapPreview.publishRoadResult(editedTrip,
+                new TripMapPreview.Leg("a", "b", true, true), List.of(lineBA)) == null,
+            "issue 123: stale old-direction road result rejected");
+        var lineAC = new TripMapPreview.Line("a", "c", false,
+            List.of(new TripMapPreview.Point(30.25, 120.15),
+                    new TripMapPreview.Point(30.24, 120.10)));
+        var completed = TripMapPreview.publishRoadResult(merged,
+            merged.pendingRoads().get(0), List.of(lineAC));
+        check(completed != null && completed.pendingRoads().isEmpty()
+            && completed.lines().equals(List.of(lineBA, lineAC)),
+            "issue 123: second queried road completes the edited trip");
+        TripMapPreview.take();
+
+        // Editing again before the fresh roads land keeps a surviving leg
+        // pending instead of stranding it with neither line nor query.
+        TripMapPreview.clear();
+        TripMapPreview.publish(draft(abc));
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(swapped), "issue 123: first edit published");
+        TripMapPreview.take();
+        check(TripMapPreview.publishEdited(swapped.move(2, 0)),
+            "issue 123: second edit before roads land published");
+        var reEdited = TripMapPreview.take();
+        check(ids(reEdited).equals(List.of("c", "b", "a")) && reEdited.lines().isEmpty()
+            && reEdited.pendingRoads().equals(List.of(
+                new TripMapPreview.Leg("c", "b", true, true),
+                new TripMapPreview.Leg("b", "a", true, true))),
+            "issue 123: surviving pending leg stays pending after re-edit");
+
+        // A directed leg that survives the reorder keeps its road; only the
+        // new leg is withdrawn and re-queried.
+        TripMapPreview.clear();
+        TripMapPreview.publish(draft(abc));
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(abc.move(2, 0)), "issue 123: rotation edit published");
+        var rotated = TripMapPreview.take();
+        check(ids(rotated).equals(List.of("c", "a", "b"))
+            && rotated.lines().size() == 1
+            && rotated.lines().get(0).fromId().equals("a")
+            && rotated.lines().get(0).toId().equals("b")
+            && rotated.pendingRoads().equals(List.of(
+                new TripMapPreview.Leg("c", "a", true, true))),
+            "issue 123: surviving a->b road kept, new c->a leg re-queried");
+
+        // Same directed IDs but a moved stop coordinate invalidate the road:
+        // the geometry no longer ends at the edited stop.
+        TripMapPreview.clear();
+        TripMapPreview.publish(draft(abc));
+        TripMapPreview.retain(TripMapPreview.take());
+        var movedB = abc.replace(1, new ItineraryRoute.Stop("b", "龙井村", 120.11, 30.23));
+        check(TripMapPreview.publishEdited(movedB), "issue 123: coordinate edit published");
+        var movedTrip = TripMapPreview.take();
+        check(movedTrip.lines().isEmpty() && movedTrip.pendingRoads().size() == 2,
+            "issue 123: coordinate change withdraws both touching roads");
+
+        // A draft that was never auto-drawn (no preview) must not invent a
+        // map trip when edited.
+        TripMapPreview.clear();
+        check(!TripMapPreview.publishEdited(swapped)
+            && TripMapPreview.take() == null && TripMapPreview.retained() == null,
+            "issue 123: edit without a drawn preview publishes nothing");
+
+        // With the map page foreground, the edit is delivered immediately.
+        TripMapPreview.publish(draft(abc));
+        List<TripMapPreview> foreground = new ArrayList<>();
+        TripMapPreview.Listener foregroundListener = foreground::add;
+        TripMapPreview.listen(foregroundListener);
+        TripMapPreview.retain(foreground.get(0));
+        check(TripMapPreview.publishEdited(swapped)
+            && foreground.size() == 2 && ids(foreground.get(1)).equals(List.of("b", "a", "c"))
+            && TripMapPreview.retained() == foreground.get(1),
+            "issue 123: foreground map receives the edit at publish time");
+        TripMapPreview.unlisten(foregroundListener);
+        TripMapPreview.clear();
+
         System.out.println("PASS_TRIP_MAP_PREVIEW " + assertions + " assertions");
+    }
+
+    private static PlanTripClient.Draft draft(ItineraryRoute route) {
+        var roadAB = new RouteEstimate.Result(600, List.of(List.of(
+            new RouteEstimate.Point(30.25, 120.15), new RouteEstimate.Point(30.22, 120.10))));
+        var roadBC = new RouteEstimate.Result(900, List.of(List.of(
+            new RouteEstimate.Point(30.22, 120.10), new RouteEstimate.Point(30.24, 120.10))));
+        return new PlanTripClient.Draft("rev", route, List.of("", "", ""),
+            List.of(new PlanTripClient.Leg("walk", "ready", roadAB),
+                    new PlanTripClient.Leg("taxi", "ready", roadBC)),
+            List.of());
+    }
+
+    private static List<String> ids(TripMapPreview trip) {
+        return trip.route().stops().stream().map(stop -> stop.id).toList();
     }
 
     private static void check(boolean ok, String reason) {
