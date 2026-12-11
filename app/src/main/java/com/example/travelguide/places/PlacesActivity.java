@@ -45,7 +45,11 @@ public final class PlacesActivity extends Activity {
     private final ExecutorService database = Executors.newSingleThreadExecutor();
     private PoiSearch.Category category = PoiSearch.Category.SIGHT;
     private final List<Place> displayed = new ArrayList<>();
-    private int revision;
+    private PlacesSearchState pageState;
+    private static final String STATE_CITY = "places_city";
+    private static final String STATE_KEYWORD = "places_keyword";
+    private static final String STATE_CATEGORY = "places_category";
+    private static final String STATE_SAVED = "places_saved";
     private Future<?> query;
     private boolean saved;
     private PlaceStore store;
@@ -68,11 +72,17 @@ public final class PlacesActivity extends Activity {
                     .setOnCancelListener(d -> finish()).show();
             return;
         }
-        String startCategory = getIntent().getStringExtra(EXTRA_START_CATEGORY);
-        if (startCategory != null) {
-            try { category = PoiSearch.Category.valueOf(startCategory); }
-            catch (IllegalArgumentException ignored) { category = PoiSearch.Category.SIGHT; }
+        // Rotation recreates the activity: restore the search the user
+        // already set up instead of resetting to the intent defaults.
+        pageState = PlacesSearchState.initial(getIntent().getStringExtra(EXTRA_START_CATEGORY));
+        if (state != null) {
+            pageState = PlacesSearchState.restore(
+                state.getString(STATE_CITY), state.getString(STATE_KEYWORD),
+                state.getString(STATE_CATEGORY), state.getBoolean(STATE_SAVED), pageState);
         }
+        try { category = PoiSearch.Category.valueOf(pageState.category); }
+        catch (IllegalArgumentException ignored) { category = PoiSearch.Category.SIGHT; }
+        saved = pageState.saved;
         store = new PlaceStore(getApplicationContext(), account);
         LinearLayout page = column();
         TravelUi.inset(this, page);
@@ -109,13 +119,14 @@ public final class PlacesActivity extends Activity {
         city = new EditText(this);
         city.setSingleLine(true);
         city.setHint("城市，如杭州");
-        city.setText("杭州");
+        city.setText(pageState.city);
         city.setFilters(new InputFilter[]{new InputFilter.LengthFilter(24)});
         styleInput(city);
         controls.addView(city, spaced(10));
         keyword = new EditText(this);
         keyword.setSingleLine(true);
         keyword.setHint("关键词，可留空按分类查询");
+        keyword.setText(pageState.keyword);
         keyword.setFilters(new InputFilter[]{new InputFilter.LengthFilter(50)});
         styleInput(keyword);
         controls.addView(keyword, spaced(10));
@@ -191,7 +202,19 @@ public final class PlacesActivity extends Activity {
         TravelUi.reveal(controlsWrap, TravelUi.STAGGER_STEP_MS);
         TravelUi.reveal(status, 2 * TravelUi.STAGGER_STEP_MS);
         TravelUi.reveal(actions, 3 * TravelUi.STAGGER_STEP_MS);
-        search();
+        // Reload under the restored conditions; never fall back to an
+        // empty-keyword search just because the page was recreated.
+        if (pageState.saved) loadSaved(); else search();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        if (city != null && keyword != null) {
+            out.putString(STATE_CITY, city.getText().toString());
+            out.putString(STATE_KEYWORD, keyword.getText().toString());
+            out.putString(STATE_CATEGORY, category.name());
+            out.putBoolean(STATE_SAVED, saved);
+        }
+        super.onSaveInstanceState(out);
     }
 
     private boolean sdkConsent() {
@@ -292,11 +315,11 @@ public final class PlacesActivity extends Activity {
         displayed.clear();
         results.removeAllViews();
         mapButton.setEnabled(false);
-        return ++revision;
+        return pageState.beginQuery();
     }
 
     private void deliver(int token, Runnable action) {
-        runOnUiThread(() -> { if (!isFinishing() && !isDestroyed() && token == revision) action.run(); });
+        runOnUiThread(() -> { if (!isFinishing() && !isDestroyed() && pageState.accepts(token)) action.run(); });
     }
 
     private void loadSaved() {
@@ -666,6 +689,10 @@ public final class PlacesActivity extends Activity {
 
     @Override protected void onDestroy() {
         super.onDestroy();
+        // A response still in flight for this instance must not render
+        // over the recreated page after a fast rotation.
+        if (pageState != null) pageState.invalidate();
+        if (query != null) query.cancel(true);
         network.shutdownNow();
         if (store != null) database.submit(store::close);
         database.shutdown();
