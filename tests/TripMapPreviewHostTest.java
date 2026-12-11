@@ -131,6 +131,26 @@ final class TripMapPreviewHostTest {
             && options.ids().equals(List.of("poi-a", "poi-b", "poi-c")),
             "picker options dedupe by original ID, not display name");
 
+        // Issue #128: two same-name branches must be distinguishable in the
+        // picker by address, while the picked/stored name stays the real POI
+        // name. The duplicate-ID row drops out with its address, the unique
+        // name keeps a plain label, and a colliding row without an address
+        // falls back to the bare name instead of inventing one.
+        var labelled = PlaceSelection.options(
+            Arrays.asList("沙县小吃", "沙县小吃", "沙县小吃", "西湖", "连锁咖啡", "连锁咖啡"),
+            Arrays.asList("poi-a", "poi-a", "poi-b", "poi-c", "poi-d", "poi-e"),
+            Arrays.asList("文三路1号", "文三路1号", "教工路2号", "西湖区龙井路", " ", null));
+        check(labelled.names().equals(
+                List.of("沙县小吃", "沙县小吃", "西湖", "连锁咖啡", "连锁咖啡"))
+            && labelled.ids().equals(List.of("poi-a", "poi-b", "poi-c", "poi-d", "poi-e")),
+            "issue 128: real names/IDs unchanged by display labels");
+        check(labelled.labels().equals(List.of(
+                "沙县小吃 · 文三路1号", "沙县小吃 · 教工路2号", "西湖", "连锁咖啡", "连锁咖啡")),
+            "issue 128: colliding names carry their address in the picker label");
+        check(PlaceSelection.options(List.of("沙县小吃", "沙县小吃"),
+                List.of("poi-a", "poi-b"), null).labels()
+                .equals(List.of("沙县小吃", "沙县小吃")),
+            "issue 128: no addresses supplied, labels stay bare names");
         // Issue #127: with 31+ saved places the picker must still offer every
         // one (its list scrolls); truncating at 30 made the 31st place
         // visible in the saved list but unpickable for an itinerary. The

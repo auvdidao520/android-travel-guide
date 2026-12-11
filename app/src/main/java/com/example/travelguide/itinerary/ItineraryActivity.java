@@ -90,13 +90,16 @@ public final class ItineraryActivity extends Activity {
     private String saveOperationId;
 
     public static void chooseFrom(Activity from, List<String> names, List<String> ids,
-            List<ItineraryRoute.Stop> coordinateCandidates) {
+            List<String> addresses, List<ItineraryRoute.Stop> coordinateCandidates) {
         // Deduped by original ID: the same place listed twice must not be
         // pickable twice, while same-name branches each keep a row (#87).
         // Every candidate is offered and the dialog list scrolls to reach
-        // them all; only the number chosen is capped, at 3 (#127).
-        var offered = PlaceSelection.options(names, ids);
+        // them all; only the number chosen is capped, at 3 (#127). Rows
+        // render labels (name + address on a name collision, #128); picked
+        // values below stay the real names/IDs.
+        var offered = PlaceSelection.options(names, ids, addresses);
         ArrayList<String> options = offered.names();
+        ArrayList<String> labels = offered.labels();
         ArrayList<String> originals = offered.ids() != null ? offered.ids()
             : new ArrayList<>(java.util.Collections.nCopies(options.size(), null));
         if (options.size() < 3) {
@@ -109,7 +112,7 @@ public final class ItineraryActivity extends Activity {
         LinkedHashSet<Integer> chosen = new LinkedHashSet<>();
         AlertDialog dialog = new AlertDialog.Builder(from)
             .setTitle("选择 3 个地点")
-            .setMultiChoiceItems(options.toArray(new String[0]), null, (d, index, checked) -> {
+            .setMultiChoiceItems(labels.toArray(new String[0]), null, (d, index, checked) -> {
                 AlertDialog shown = (AlertDialog) d;
                 if (!checked) chosen.remove(index);
                 else if (chosen.size() < 3) chosen.add(index);
