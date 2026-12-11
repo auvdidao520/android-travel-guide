@@ -25,10 +25,13 @@ final class PlaceSelection {
      * Rows offered by the place picker, deduped by original ID so the same
      * place cannot be picked twice under two rows (which would normalize
      * back below 3 and block sending). Display names stay as supplied;
-     * same-name branches with distinct IDs each keep their row.
+     * same-name branches with distinct IDs each keep their row. There is
+     * deliberately no cap on candidates (#127): the picker's list scrolls,
+     * and the only limit is how many places may be chosen (3), never how
+     * many saved places may be chosen from.
      */
-    static Selection options(List<String> names, List<String> ids, int maxOptions) {
-        return select(names, ids, maxOptions, false);
+    static Selection options(List<String> names, List<String> ids) {
+        return select(names, ids, Integer.MAX_VALUE, false);
     }
 
     private static Selection select(List<String> names, List<String> ids, int max, boolean clean) {
