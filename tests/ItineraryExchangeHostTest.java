@@ -8,6 +8,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 
 public final class ItineraryExchangeHostTest {
     private static int checked;
@@ -51,6 +52,44 @@ public final class ItineraryExchangeHostTest {
         var demo = ItineraryExchange.decode(ItineraryExchange.encode(
             new ItineraryExchange.Trip("本地示例", "", "原示例", true, 321L, false, null)));
         check(demo.demo && demo.route == null, "example remains text-only");
+
+        // Issue #132: visit progress must survive export/import, not just the plan.
+        var dayRoute = ItineraryRoute.ordered(List.of(a, b, c), List.of("A", "B", "C"));
+        byte[] marked = ItineraryExchange.encode(new ItineraryExchange.Trip("单日", "慢一点", snapshot, false,
+            1796896959000L, false, dayRoute, Set.of("A")));
+        var markedTrip = ItineraryExchange.decode(marked);
+        check(markedTrip.visited.equals(Set.of("A")), "visited marks round-trip");
+        var progress = new ItineraryVisitProgress(markedTrip.route, markedTrip.visited);
+        check(progress.visited == 1 && progress.next == markedTrip.route.stops().get(1),
+            "imported copy keeps 1/3 progress and next stop");
+        check(Arrays.equals(marked, ItineraryExchange.encode(markedTrip)), "marked canonical lossless");
+        check(json(marked).getInt("version") == 2, "marked export is format version 2");
+        // Unmarked exports stay version 1, and a literal pre-#132 version-1 file
+        // (no visited field) still imports with empty progress.
+        check(json(full).getInt("version") == 1 && !json(full).has("visited"),
+            "unmarked export stays version 1");
+        check(trip.visited.isEmpty(), "version 1 import has no visit marks");
+        String legacyFile = "{\"format\":\"android-travel-guide/itinerary\",\"version\":1,"
+            + "\"title\":\"旧导出\",\"preferences\":\"\",\"snapshot\":\"09:00 西湖\",\"demo\":false,"
+            + "\"createdAt\":1234,\"routeEdited\":false,\"stops\":["
+            + "{\"id\":\"A\",\"name\":\"西湖\",\"lon\":120.15,\"lat\":30.25},"
+            + "{\"id\":\"B\",\"name\":\"灵隐寺\",\"lon\":120.10,\"lat\":30.21}]}";
+        var legacy = ItineraryExchange.decode(utf8(legacyFile));
+        check(legacy.route.stops().size() == 2 && legacy.visited.isEmpty(),
+            "old version 1 file imports unchanged");
+        // Malformed or foreign visited payloads are rejected, never silently dropped.
+        fails(ItineraryExchange.Problem.VERSION,
+            utf8(json(full).put("visited", new JSONArray().put("B")).toString()));
+        fails(ItineraryExchange.Problem.VERSION, utf8(json(marked).put("version", 3).toString()));
+        fails(ItineraryExchange.Problem.INVALID,
+            utf8(json(marked).put("visited", new JSONArray()).toString()));
+        fails(ItineraryExchange.Problem.INVALID,
+            utf8(json(marked).put("visited", new JSONArray().put("missing")).toString()));
+        fails(ItineraryExchange.Problem.INVALID,
+            utf8(json(marked).put("visited", new JSONArray().put("A").put("A")).toString()));
+        fails(ItineraryExchange.Problem.INVALID, utf8(json(marked).put("visited", "A").toString()));
+        fails(ItineraryExchange.Problem.INVALID,
+            utf8(json(marked).put("stops", JSONObject.NULL).toString()));
 
         fails(ItineraryExchange.Problem.INVALID, new byte[]{(byte)0xC0, (byte)0xAF});
         fails(ItineraryExchange.Problem.INVALID, utf8(text(full) + "{}"));
