@@ -61,7 +61,11 @@ final class PlaceStore extends SQLiteOpenHelper {
         List<Place> results = new ArrayList<>();
         try (Cursor cursor = getReadableDatabase().query(TABLE, new String[]{"place_json"},
                 "account_id = ?", new String[]{account}, null, null, "saved_at DESC, poi_id ASC")) {
-            while (cursor.moveToNext()) results.add(Place.fromSaved(new JSONObject(cursor.getString(0))));
+            while (cursor.moveToNext()) {
+                Place place = Place.fromSaved(new JSONObject(cursor.getString(0)));
+                // Keep old sample rows intact, but never present them as saved destinations.
+                if (!place.demo) results.add(place);
+            }
         }
         return results;
     }

@@ -13,6 +13,8 @@ android {
     defaultConfig {
         buildConfigField 'String', 'OVSA_ITINERARY_URL',
             groovy.json.JsonOutput.toJson(providers.gradleProperty('ovsaItineraryUrl').orElse('').get())
+        buildConfigField 'String', 'OVSA_PLAN_TRIP_URL',
+            groovy.json.JsonOutput.toJson(providers.gradleProperty('ovsaPlanTripUrl').orElse('').get())
         applicationId 'com.example.travelguide'
         minSdk 26
         targetSdk 35
@@ -29,5 +31,6 @@ android {
 }
 
 dependencies {
+    implementation 'com.qmdeve.liquidglass:core:1.0.3'
     implementation 'com.amap.api:3dmap-location-search:10.1.200_loc6.4.9_sea9.7.4'
 }

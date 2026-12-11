@@ -66,29 +66,4 @@ final class PoiSearch {
 
     private static String clean(String value) { return value == null ? "" : value.trim(); }
     private static String first(String a, String b) { return a.isEmpty() ? b : a; }
-
-    static List<Place> demo(Category category, String keywords) {
-        Place[] samples;
-        if (category == Category.SIGHT) samples = new Place[] {
-            fixture("westlake", category, "西湖 · 示例", "西湖景区演示条目。", "浙江省杭州市西湖区", "湖泊景区", "全天（示例）", "免费（示例）", "约 2 小时（示例）", 120.1488, 30.2407),
-            fixture("xixi", category, "西溪湿地 · 示例", "湿地景区演示条目。", "浙江省杭州市西湖区", "湿地景区", "08:00–17:00（示例）", "80 元（示例）", "约 3 小时（示例）", 120.0631, 30.2773)
-        };
-        else if (category == Category.FOOD) samples = new Place[] {
-            fixture("food", category, "湖畔杭帮菜馆 · 示例", "虚构餐厅，仅演示列表和收藏。", "杭州湖滨一带（示例）", "杭帮菜", "11:00–21:00（示例）", "人均 90 元（示例）", "", 120.1632, 30.2529)
-        };
-        else samples = new Place[] {
-            fixture("hotel", category, "湖滨旅舍 · 示例", "虚构旅舍，仅演示列表和收藏。", "杭州湖滨一带（示例）", "经济型住宿", "", "约 260 元（示例）", "", 120.1650, 30.2540)
-        };
-        List<Place> result = new ArrayList<>();
-        for (Place place : samples)
-            if (keywords.isEmpty() || place.name.contains(keywords)) result.add(place);
-        return result;
-    }
-
-    private static Place fixture(String id, Category category, String name, String description,
-            String address, String type, String hours, String cost, String duration, double lng, double lat) {
-        return new Place("demo:" + id, category.label, name, description, address, type, hours,
-                cost, duration, "", lng, lat, true);
-    }
-
 }

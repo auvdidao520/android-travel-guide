@@ -6,27 +6,35 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
-import android.view.Gravity;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import com.amap.api.maps.CameraUpdateFactory;
 import com.amap.api.maps.MapView;
-import com.amap.api.maps.MapsInitializer;
 import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.LatLngBounds;
+import com.amap.api.maps.model.BitmapDescriptorFactory;
 import com.amap.api.maps.model.MarkerOptions;
 import java.util.ArrayList;
 
 import com.example.travelguide.itinerary.ItineraryActivity;
+import com.example.travelguide.itinerary.ItineraryRoute;
+import com.example.travelguide.ui.GlassDetails;
+import com.example.travelguide.ui.TravelUi;
 
+/** Map pin page in the same language as the home map: glass info card and action bar over the map. */
 public final class PlacesMapActivity extends Activity {
+    static final String REAL_COORDINATES = "real_itinerary_coordinates";
     private MapView mapView;
-    private LinearLayout page;
+    private FrameLayout page;
+    private LinearLayout bottomBar;
     private TextView status;
     private FrameLayout mapSurface;
+    private View consentWrap;
     private boolean resumed;
     private ArrayList<String> names, labels, ids;
     private double[] coords;
@@ -42,50 +50,110 @@ public final class PlacesMapActivity extends Activity {
             finish();
             return;
         }
-        page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        Button back = new Button(this);
-        back.setText("返回地点");
-        back.setOnClickListener(v -> finish());
-        page.addView(back);
-        status = new TextView(this);
-        status.setPadding(16, 8, 16, 8);
-        status.setText("地图定位 · " + names.size() + " 个高德坐标");
-        page.addView(status);
-        Button external = new Button(this);
-        external.setText(names.size() == 1 ? "在高德地图打开" : "在高德地图打开第一处");
-        external.setOnClickListener(v -> openExternal(0));
-        page.addView(external);
+        page = new FrameLayout(this);
+        TravelUi.inset(this, page);
+
         mapSurface = new FrameLayout(this);
-        mapSurface.setBackgroundColor(0xffeef2f6);
-        page.addView(mapSurface, new LinearLayout.LayoutParams(-1, 0, 1));
-        Button itinerary = new Button(this);
-        itinerary.setText("AI 行程");
-        itinerary.setAllCaps(false);
-        itinerary.setOnClickListener(v -> ItineraryActivity.chooseFrom(this, names, ids));
-        FrameLayout.LayoutParams floating = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.BOTTOM);
-        floating.setMargins(dp(16), dp(16), dp(16), dp(32));
-        mapSurface.addView(itinerary, floating);
+        mapSurface.setBackground(TravelUi.mapBackdrop());
+        page.addView(mapSurface, new FrameLayout.LayoutParams(-1, -1));
+
+        // Top floating glass info card: back, place name, status caption.
+        LinearLayout info = TravelUi.column(this);
+        info.setPadding(dp(16), dp(12), dp(16), dp(12));
+        LinearLayout infoRow = new LinearLayout(this);
+        infoRow.setGravity(Gravity.CENTER_VERTICAL);
+        Button back = glassPill("返回地点", TravelUi.BLUE, v -> finish());
+        back.setMinHeight(dp(40));
+        back.setPadding(dp(14), 0, dp(14), 0);
+        infoRow.addView(back, new LinearLayout.LayoutParams(-2, dp(40)));
+        TextView title = TravelUi.text(this, names.get(0), 17, TravelUi.INK, true);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
+        titleParams.leftMargin = dp(12);
+        infoRow.addView(title, titleParams);
+        info.addView(infoRow);
+        status = TravelUi.text(this, "地图定位 · " + names.size() + " 个高德坐标",
+            13, TravelUi.SECONDARY, false);
+        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, -2);
+        statusParams.topMargin = dp(8);
+        info.addView(status, statusParams);
+        FrameLayout.LayoutParams top = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        top.setMargins(dp(16), dp(12), dp(16), 0);
+        View infoWrap = TravelUi.glassWrap(this, mapSurface, info, 26);
+        page.addView(infoWrap, top);
+
+        // Bottom glass action bar; a consent pill can dock above it.
+        bottomBar = TravelUi.column(this);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setPadding(dp(10), dp(10), dp(10), dp(10));
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        Button external = pill(names.size() == 1 ? "在高德地图打开" : "在高德地图打开第一处",
+            0xe60a6e7e, TravelUi.WHITE, v -> openExternal(0));
+        external.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+        actions.addView(external, new LinearLayout.LayoutParams(0, -2, 1));
+        Button itinerary = glassPill("AI 行程", TravelUi.BLUE,
+            v -> ItineraryActivity.chooseFrom(this, names, ids, routeCandidates()));
+        itinerary.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+        LinearLayout.LayoutParams itineraryParams = new LinearLayout.LayoutParams(-2, -2);
+        itineraryParams.leftMargin = dp(10);
+        itinerary.setPadding(dp(18), 0, dp(18), 0);
+        actions.addView(itinerary, itineraryParams);
+        bottomBar.addView(TravelUi.glassWrap(this, mapSurface, actions, 26),
+            new LinearLayout.LayoutParams(-1, -2));
+        FrameLayout.LayoutParams bottom = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        bottom.setMargins(dp(16), 0, dp(16), dp(12));
+        page.addView(bottomBar, bottom);
+
         setContentView(page);
+        // Map page: only the floating chrome enters, never the map surface.
+        TravelUi.reveal(infoWrap);
+        TravelUi.reveal(bottomBar, TravelUi.STAGGER_STEP_MS);
         if (!getIntent().getBooleanExtra("configured", false)) {
             status.setText("未配置高德 Android 地图 Key。可在高德地图查看坐标。");
             return;
         }
-        if (!sdkAbiPresent()) {
+        if (!AmapGate.supportsMapAbi()) {
             status.setText("此设备不支持此版本的高德原生地图 SDK。可在高德地图查看坐标。");
             return;
         }
-        if (getSharedPreferences("travel_amap", MODE_PRIVATE).getBoolean("sdk_consent", false)) initMap(state);
+        if (AmapGate.hasConsent(this)) initMap(state);
         else askConsent();
     }
 
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
+    /** Translucent glass pill with specular edge; ripple kept over the material. */
+    private Button glassPill(String label, int fg, View.OnClickListener action) {
+        Button button = pill(label, 0x00ffffff, fg, action);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x220a6e7e),
+            TravelUi.glass(this, 20), TravelUi.glass(this, 20)));
+        return button;
     }
 
-    private static boolean sdkAbiPresent() {
-        String architecture = System.getProperty("os.arch", "");
-        return architecture.startsWith("arm") || architecture.equals("aarch64");
+    private Button pill(String label, int bg, int fg, View.OnClickListener action) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setTextSize(15);
+        TravelUi.soften(this, button, bg, fg, 20);
+        button.setOnClickListener(action);
+        return button;
+    }
+
+    private ArrayList<ItineraryRoute.Stop> routeCandidates() {
+        ArrayList<ItineraryRoute.Stop> stops = new ArrayList<>();
+        boolean[] real = getIntent().getBooleanArrayExtra(REAL_COORDINATES);
+        if (ids == null || ids.size() != names.size() || real == null || real.length != names.size()) return stops;
+        for (int i = 0; i < names.size(); i++) {
+            if (!real[i]) continue;
+            try {
+                stops.add(new ItineraryRoute.Stop(ids.get(i), names.get(i), coords[i * 2], coords[i * 2 + 1]));
+            } catch (IllegalArgumentException invalid) { /* Do not attach untrusted coordinates. */ }
+        }
+        return stops;
+    }
+
+    private int dp(int value) {
+        return TravelUi.dp(this, value);
     }
 
     private void askConsent() {
@@ -93,7 +161,7 @@ public final class PlacesMapActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("高德地图隐私")
                 .setMessage("应用内地图由高德地图 SDK 提供，加载地图需联网。不授权定位权限，也不会使用你的当前位置。你可先查看高德隐私政策，再决定是否使用应用内地图。")
                 .setNeutralButton("查看高德隐私政策", (d, w) -> {
-                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://lbs.amap.com/api/compliance-center/protocols/privacy"))); }
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AmapGate.PRIVACY_URL))); }
                     catch (ActivityNotFoundException e) { Toast.makeText(this, "没有可打开网页的应用", Toast.LENGTH_SHORT).show(); }
                     status.setText("可返回本页后点「启用应用内地图」。");
                     addConsentButton();
@@ -102,28 +170,39 @@ public final class PlacesMapActivity extends Activity {
                     status.setText("未启用应用内地图。"); addConsentButton();
                 })
                 .setPositiveButton("同意并继续", (d, w) -> {
-                    getSharedPreferences("travel_amap", MODE_PRIVATE).edit().putBoolean("sdk_consent", true).apply();
+                    AmapGate.grantConsent(this);
                     initMap(null);
                 }).setOnCancelListener(d -> addConsentButton()).show();
     }
 
     private void addConsentButton() {
         if (page.findViewWithTag("amapConsent") != null) return;
-        Button button = new Button(this);
-        button.setTag("amapConsent"); button.setText("启用应用内地图");
-        button.setOnClickListener(v -> askConsent());
-        page.addView(button);
+        Button button = pill("启用应用内地图", 0x00ffffff, TravelUi.BLUE, v -> askConsent());
+        button.setTag("amapConsent");
+        button.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+        button.setMinHeight(dp(44));
+        button.setPadding(dp(18), 0, dp(18), 0);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(44));
+        params.gravity = Gravity.END;
+        params.bottomMargin = dp(10);
+        consentWrap = TravelUi.glassWrap(this, mapSurface, button, 22);
+        bottomBar.addView(consentWrap, 0, params);
     }
 
     private void initMap(Bundle state) {
+        if (mapView != null) return;
         try {
-            MapsInitializer.updatePrivacyShow(this, true, true);
-            MapsInitializer.updatePrivacyAgree(this, true);
+            AmapGate.initMapPrivacy(this);
             mapView = new MapView(this);
             mapSurface.addView(mapView, 0, new FrameLayout.LayoutParams(-1, -1));
             mapView.onCreate(state);
             if (resumed) mapView.onResume();
             var map = mapView.getMap();
+            map.getUiSettings().setLogoBottomMargin(dp(92));
+            if (consentWrap != null) {
+                bottomBar.removeView(consentWrap);
+                consentWrap = null;
+            }
             status.setText("正在加载应用内高德地图 · " + names.size() + " 个点");
             map.setOnMapLoadedListener(() -> {
                 if (mapView == null || isDestroyed()) return;
@@ -136,7 +215,11 @@ public final class PlacesMapActivity extends Activity {
                     if (first == null) first = point;
                     else if (!first.equals(point)) hasDifferentPoint = true;
                     bounds.include(point);
-                    map.addMarker(new MarkerOptions().position(point).title(names.get(i)).snippet(labels.get(i)));
+                    // Glass pin drawn in code; title/snippet and tap semantics unchanged.
+                    map.addMarker(new MarkerOptions().position(point).title(names.get(i))
+                        .snippet(labels.get(i)).anchor(0.5f, 1f)
+                        .icon(BitmapDescriptorFactory.fromBitmap(
+                            GlassDetails.glassPin(this, null, names.size() == 1))));
                 }
                 if (hasDifferentPoint)
                     map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(), 64));
@@ -150,6 +233,7 @@ public final class PlacesMapActivity extends Activity {
                 mapView = null;
             }
             status.setText("无法初始化应用内地图。请检查 Android Key 或使用高德地图打开。");
+            addConsentButton();
         }
     }
 

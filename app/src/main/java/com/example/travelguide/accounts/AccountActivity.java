@@ -10,20 +10,22 @@ import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.IOException;
+import com.example.travelguide.ui.GlassDetails;
 import com.example.travelguide.ui.TravelUi;
 import com.example.travelguide.itinerary.ItineraryHistoryActivity;
+import com.example.travelguide.places.PlacesActivity;
 
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
@@ -38,9 +40,11 @@ public final class AccountActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private AccountStore store;
     private LinearLayout page;
+    private LinearLayout form;
     private long chooserAccount = -1;
     private boolean busy;
     private boolean showingGuest;
+    private String enteredKind;
 
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
@@ -54,17 +58,21 @@ public final class AccountActivity extends Activity {
 
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(24), dp(24), dp(24), dp(32));
+        page.setPadding(dp(20), dp(16), dp(20), dp(32));
         scroll.addView(page, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        root.addView(TravelUi.tabs(this, TravelUi.Tab.ME));
+        View tabs = TravelUi.tabs(this, TravelUi.Tab.ME);
+        TravelUi.dock(this, root, tabs);
         setContentView(root);
+        TravelUi.reveal(tabs, 3 * TravelUi.STAGGER_STEP_MS);
         setTitle("我的账户");
-        addText("我的账户", 24);
-        page.addView(new ProgressBar(this), new LinearLayout.LayoutParams(dp(36), dp(36)));
+        hero("我的账户");
+        page.addView(GlassDetails.skeletonCard(this, "正在加载账号"), row());
+        page.addView(GlassDetails.skeletonCard(this, "正在加载账号"), row());
+        enterPage("loading");
         submit(() -> {}, null);
     }
 
@@ -82,7 +90,9 @@ public final class AccountActivity extends Activity {
     private void showGuest(boolean registration) {
         showingGuest = true;
         page.removeAllViews();
-        addText(registration ? "注册本机账号" : "登录本机账号", 24);
+        hero(registration ? "注册本机账号" : "登录本机账号");
+        form = TravelUi.card(this);
+        page.addView(form, row());
         EditText username = field("账号（字母或数字开头）",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 32);
         EditText password = field("密码",
@@ -90,7 +100,7 @@ public final class AccountActivity extends Activity {
         EditText nickname = registration
                 ? field("昵称（可选）", InputType.TYPE_CLASS_TEXT, 48) : null;
 
-        addButton(registration ? "注册并登录" : "登录", v -> {
+        addButton(registration ? "注册并登录" : "登录", true, v -> {
             if (busy) return;
             String userInput = username.getText().toString();
             Editable passwordText = password.getText();
@@ -110,36 +120,58 @@ public final class AccountActivity extends Activity {
                 }
             }, null);
         });
-        addButton(registration ? "返回登录" : "还没有账号？注册", v -> {
+        addButton(registration ? "返回登录" : "还没有账号？注册", false, v -> {
             if (!busy) showGuest(!registration);
         });
+        enterPage(registration ? "register" : "login");
     }
 
     private void showProfile(AccountStore.Account account, Bitmap avatar) {
         showingGuest = false;
         page.removeAllViews();
-        addText("我的", 31);
-        addButton("旧版账号行程", v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)
+        hero("我的");
+        LinearLayout entries = TravelUi.card(this);
+        entries.setPadding(dp(18), dp(6), dp(18), dp(6));
+        page.addView(entries, row());
+        form = entries;
+        addJumpRow("旧版账号行程", v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)
             .putExtra(ItineraryHistoryActivity.LEGACY_ACCOUNT, true)));
-        addText("个人资料", 20);
+        TravelUi.separator(this, entries);
+        addJumpRow("旧版地图标记", v -> startActivity(new Intent(this, PlacesActivity.class)
+            .putExtra(PlacesActivity.EXTRA_ACCOUNT_ID, Long.toString(account.id))));
+        page.addView(TravelUi.section(this, "个人资料"));
+        form = TravelUi.card(this);
+        page.addView(form, row());
         if (avatar != null) {
             ImageView image = new ImageView(this);
             image.setContentDescription("账号头像");
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
             image.setImageBitmap(avatar);
-            page.addView(image, new LinearLayout.LayoutParams(dp(104), dp(104)));
+            image.setBackground(TravelUi.fill(TravelUi.PALE_BLUE, dp(48)));
+            image.setClipToOutline(true);
+            form.addView(image, new LinearLayout.LayoutParams(dp(96), dp(96)));
         } else {
-            addText("尚未设置头像", 16);
+            addText("尚未设置头像", 15);
         }
-        addButton("选择头像", v -> pickAvatar(account.id));
-        addText("账号：" + account.username, 16);
+        addButton("选择头像", false, v -> pickAvatar(account.id));
+        addText("账号：" + account.username, 15);
         EditText nickname = field("昵称", InputType.TYPE_CLASS_TEXT, 48);
         nickname.setText(account.nickname);
-        addButton("保存昵称", v -> {
+        addButton("保存昵称", true, v -> {
             String input = nickname.getText().toString();
             submit(() -> store.updateNickname(account.id, input), "昵称已保存。");
         });
-        addButton("退出登录", v -> submit(() -> store.logout(account.id), "已退出登录。"));
+        form = page;
+        addButton("退出登录", false, v -> submit(() -> store.logout(account.id), "已退出登录。"));
+        enterPage("profile");
+    }
+
+    /** Staggered entrance only when the screen kind actually changes, so a
+     *  nickname/avatar save re-rendering the same profile does not replay it. */
+    private void enterPage(String kind) {
+        if (kind.equals(enteredKind)) return;
+        enteredKind = kind;
+        TravelUi.enterStagger(page);
     }
 
     private void pickAvatar(long accountId) {
@@ -223,10 +255,47 @@ public final class AccountActivity extends Activity {
     }
 
     private void setControlsEnabled(boolean enabled) {
-        for (int i = 0; i < page.getChildCount(); i++) {
-            View child = page.getChildAt(i);
-            if (child instanceof Button || child instanceof EditText) child.setEnabled(enabled);
+        setControlsEnabled(page, enabled);
+    }
+
+    private void setControlsEnabled(ViewGroup parent, boolean enabled) {
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            View child = parent.getChildAt(i);
+            if (child instanceof Button || child instanceof EditText || child.hasOnClickListeners())
+                child.setEnabled(enabled);
+            if (child instanceof ViewGroup) setControlsEnabled((ViewGroup) child, enabled);
         }
+    }
+
+    /** Small lake-gradient cover carrying the page title. */
+    private void hero(String title) {
+        LinearLayout banner = TravelUi.column(this);
+        android.graphics.drawable.GradientDrawable cover = TravelUi.hero();
+        cover.setCornerRadius(dp(24));
+        banner.setBackground(cover);
+        banner.setPadding(dp(22), dp(26), dp(22), dp(26));
+        TextView heading = TravelUi.heading(this, title, 28);
+        heading.setTextColor(TravelUi.WHITE);
+        banner.addView(heading);
+        LinearLayout.LayoutParams params = row();
+        params.bottomMargin = dp(16);
+        page.addView(banner, params);
+    }
+
+    /** Jump row inside a card: title left, › right. */
+    private void addJumpRow(String label, View.OnClickListener handler) {
+        LinearLayout rowView = new LinearLayout(this);
+        rowView.setGravity(Gravity.CENTER_VERTICAL);
+        rowView.setMinimumHeight(dp(54));
+        rowView.setClickable(true);
+        rowView.setFocusable(true);
+        rowView.addView(TravelUi.text(this, label, 17, TravelUi.INK, false),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        TextView arrow = TravelUi.text(this, "›", 20, TravelUi.SECONDARY, false);
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        rowView.addView(arrow);
+        rowView.setOnClickListener(handler);
+        form.addView(rowView, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private EditText field(String hint, int inputType, int limit) {
@@ -235,29 +304,37 @@ public final class AccountActivity extends Activity {
         edit.setHint(hint);
         edit.setInputType(inputType);
         edit.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});
-        page.addView(edit, row());
+        edit.setTextSize(16);
+        edit.setTextColor(TravelUi.INK);
+        edit.setHintTextColor(TravelUi.SECONDARY);
+        edit.setBackground(TravelUi.outline(this, 0xffeef5f4, 16));
+        edit.setPadding(dp(16), dp(14), dp(16), dp(14));
+        edit.setMinHeight(dp(56));
+        form.addView(edit, row());
         return edit;
     }
 
     private void addText(String value, int size) {
-        TextView text = new TextView(this);
-        text.setTextSize(size);
-        text.setText(value);
-        page.addView(text, row());
+        TextView text = TravelUi.text(this, value, size, TravelUi.SECONDARY, false);
+        form.addView(text, row());
     }
 
-    private void addButton(String label, View.OnClickListener handler) {
+    private void addButton(String label, boolean primary, View.OnClickListener handler) {
         Button button = new Button(this);
         button.setText(label);
-        TravelUi.soften(this, button, TravelUi.WHITE, TravelUi.BLUE, 14);
+        button.setTextSize(16);
+        if (primary) button.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+        TravelUi.soften(this, button, primary ? TravelUi.BLUE : TravelUi.PALE_BLUE,
+                primary ? TravelUi.WHITE : TravelUi.BLUE, 24);
+        button.setMinHeight(dp(52));
         button.setOnClickListener(handler);
-        page.addView(button, row());
+        form.addView(button, row());
     }
 
     private LinearLayout.LayoutParams row() {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.bottomMargin = dp(8);
+        params.bottomMargin = dp(12);
         return params;
     }
 
