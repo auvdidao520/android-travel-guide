@@ -1,5 +1,5 @@
 <resources>
-    <style name="TravelNight" parent="android:style/Theme.Material.NoActionBar">
+    <style name="TravelNight" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">#101319</item>
         <item name="android:statusBarColor">#101319</item>
         <item name="android:navigationBarColor">#101319</item>
