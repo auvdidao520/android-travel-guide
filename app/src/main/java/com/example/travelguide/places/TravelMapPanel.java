@@ -1,9 +1,14 @@
 package com.example.travelguide.places;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.location.Location;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputFilter;
@@ -13,6 +18,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -21,10 +27,12 @@ import android.widget.Toast;
 import com.amap.api.maps.AMap;
 import com.amap.api.maps.CameraUpdateFactory;
 import com.amap.api.maps.TextureMapView;
+import com.amap.api.maps.CoordinateConverter;
 import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.Marker;
 import com.amap.api.maps.model.BitmapDescriptorFactory;
 import com.amap.api.maps.model.MarkerOptions;
+import com.example.travelguide.R;
 import com.example.travelguide.ui.GlassDetails;
 import com.example.travelguide.ui.TravelUi;
 
@@ -53,6 +61,7 @@ public final class TravelMapPanel extends FrameLayout {
     private static final String PIN_OPEN = "home_travel_pins_open";
     private static final String DEVICE_OWNER = "device-local";
     private static final int OPEN_PIN_FILE = 7712;
+    private static final int LOCATE_PERMISSION = 7713;
 
     private final Activity host;
     private final Button state;
@@ -62,6 +71,11 @@ public final class TravelMapPanel extends FrameLayout {
     private final View stateWrap;
     private final LinearLayout pinRows;
     private final Button pinToggle;
+    private final View locateControl;
+    private final ImageButton locateButton;
+    private final HomeLocation locator;
+    private Marker locationMarker;
+    private boolean locateOnResume;
     private final Button importButton;
     private final TextView pinStatus;
     private final PlaceStore pinStore;
@@ -85,6 +99,7 @@ public final class TravelMapPanel extends FrameLayout {
         trip = com.example.travelguide.itinerary.TripMapPreview.retained();
         tripPending = trip != null;
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
+        locator = new HomeLocation(host);
         mapSurface = new FrameLayout(host);
         mapSurface.setBackground(TravelUi.mapBackdrop());
         addView(mapSurface, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -101,10 +116,25 @@ public final class TravelMapPanel extends FrameLayout {
         pinToggle.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         pinToggle.setMinHeight(dp(44));
         pinToggle.setPadding(dp(18), dp(4), dp(18), dp(4));
-        LinearLayout.LayoutParams pinAction = new LinearLayout.LayoutParams(-2, -2);
-        pinAction.gravity = Gravity.END;
-        pinAction.bottomMargin = dp(10);
-        dock.addView(glassOverMap(pinToggle, 26), pinAction);
+        locateButton = new ImageButton(host);
+        locateButton.setImageResource(R.drawable.ico_my_location);
+        locateButton.setContentDescription("回到我的位置");
+        locateButton.setTooltipText("回到我的位置");
+        locateButton.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        locateButton.setBackground(TravelUi.fill(0x00ffffff, dp(24)));
+        locateButton.setOnClickListener(v -> locate());
+        locateControl = glassOverMap(locateButton, 24);
+        locateControl.setVisibility(View.GONE);
+
+        LinearLayout mapActions = new LinearLayout(host);
+        mapActions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        mapActions.addView(glassOverMap(pinToggle, 26), new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams locateAction = new LinearLayout.LayoutParams(dp(48), dp(48));
+        locateAction.leftMargin = dp(8);
+        mapActions.addView(locateControl, locateAction);
+        LinearLayout.LayoutParams actions = new LinearLayout.LayoutParams(-1, -2);
+        actions.bottomMargin = dp(10);
+        dock.addView(mapActions, actions);
         pinPanel = TravelUi.column(host);
         pinPanel.setPadding(dp(18), dp(10), dp(18), dp(14));
         View handle = new View(host);
@@ -179,7 +209,7 @@ public final class TravelMapPanel extends FrameLayout {
     private void askConsent() {
         showDialog(new AlertDialog.Builder(host)
             .setTitle("高德地图")
-            .setMessage("本页使用高德地图 SDK 联网加载地图，不读取当前位置。请查看高德隐私政策后决定是否启用。")
+            .setMessage("本页使用高德地图 SDK 联网加载地图。只有你点击「回到我的位置」并授权时，才会读取一次当前位置。请查看高德隐私政策后决定是否启用。")
             .setNeutralButton("隐私政策", (d, w) -> {
                 try { host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AmapGate.PRIVACY_URL))); }
                 catch (ActivityNotFoundException e) {
@@ -198,6 +228,7 @@ public final class TravelMapPanel extends FrameLayout {
         if (destroyed || mapView != null || !AmapGate.hasConfiguredKey(host)
                 || !AmapGate.supportsMapAbi() || !AmapGate.hasConsent(host)) return;
         ready = false;
+        locateControl.setVisibility(View.GONE);
         state("地图加载中", v -> details("正在加载", "地图绘制需要网络。"));
         TextureMapView candidate = null;
         try {
@@ -219,11 +250,13 @@ public final class TravelMapPanel extends FrameLayout {
             map.setOnMapLoadedListener(() -> host.runOnUiThread(() -> {
                 if (!destroyed && mapView == current) {
                     ready = true;
+                    locateControl.setVisibility(View.VISIBLE);
                     removeCallbacks(loadTimeout);
                     stateWrap.setVisibility(View.GONE);
                     updatePinStatus();
                     renderMarkers();
                     drawTrip();
+                    startLocationIfReady();
                 }
             }));
             mapSurface.addView(candidate, 0, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -260,6 +293,7 @@ public final class TravelMapPanel extends FrameLayout {
         if (mapView == null) return;
         mapView.onResume();
         drawTrip();
+        startLocationIfReady();
         if (!ready) {
             removeCallbacks(loadTimeout);
             postDelayed(loadTimeout, LOAD_WAIT_MS);
@@ -268,6 +302,8 @@ public final class TravelMapPanel extends FrameLayout {
 
     public void pauseMap() {
         resumed = false;
+        locator.cancel();
+        locateButton.setEnabled(true);
         removeCallbacks(loadTimeout);
         if (mapView != null) mapView.onPause();
     }
@@ -286,6 +322,7 @@ public final class TravelMapPanel extends FrameLayout {
 
     public void destroyMap() {
         destroyed = true;
+        locator.cancel();
         dismissDialog();
         pinIo.execute(pinStore::close);
         pinIo.shutdown();
@@ -297,6 +334,8 @@ public final class TravelMapPanel extends FrameLayout {
 
     private void release(TextureMapView view) {
         if (view == null) return;
+        locator.cancel();
+        locationMarker = null;
         markers.clear();
         tripMarkers.clear();
         tripLines.clear();
@@ -304,6 +343,81 @@ public final class TravelMapPanel extends FrameLayout {
         mapSurface.removeView(view);
         try { view.onDestroy(); }
         catch (RuntimeException | LinkageError ignored) { /* A failed map initialization may not have a renderer. */ }
+    }
+
+    private void locate() {
+        if (!active() || !resumed || !ready) return;
+        if (!locator.allowed()) {
+            host.requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATE_PERMISSION);
+            return;
+        }
+        locateOnResume = true;
+        startLocationIfReady();
+    }
+
+    public void onLocationPermissionResult(int code, int[] results) {
+        if (code != LOCATE_PERMISSION || results.length == 0 || !active()) return;
+        if (!locator.allowed()) {
+            locationNotice("未开启定位，仍可正常浏览地图。");
+            return;
+        }
+        locateOnResume = true;
+        startLocationIfReady();
+    }
+
+    private void startLocationIfReady() {
+        if (!locateOnResume || !active() || !resumed || !ready || mapView == null) return;
+        locateOnResume = false;
+        TextureMapView target = mapView;
+        locateButton.setEnabled(false);
+        locator.request(new HomeLocation.Callback() {
+            @Override public void found(Location location, boolean precise) {
+                locateButton.setEnabled(true);
+                if (!active() || !resumed || mapView != target) return;
+                try {
+                    LatLng gps = new LatLng(location.getLatitude(), location.getLongitude());
+                    LatLng center = new CoordinateConverter(host.getApplicationContext())
+                        .from(CoordinateConverter.CoordType.GPS).coord(gps).convert();
+                    if (center == null) throw new IllegalStateException("No map coordinate");
+                    var map = target.getMap();
+                    String label = precise ? "我的位置" : "我的大致位置";
+                    Marker next = map.addMarker(new MarkerOptions().position(center).title(label)
+                        .anchor(.5f, .5f).zIndex(120).icon(BitmapDescriptorFactory.fromBitmap(locationDot())));
+                    if (next == null) throw new IllegalStateException("No location marker");
+                    if (locationMarker != null) locationMarker.remove();
+                    locationMarker = next;
+                    map.animateCamera(CameraUpdateFactory.newLatLngZoom(center, precise ? 16f : 13f));
+                    announceForAccessibility(label + "已显示在地图上");
+                } catch (RuntimeException | LinkageError error) {
+                    locationNotice("暂时无法在地图上显示位置。");
+                }
+            }
+
+            @Override public void unavailable(String message) {
+                locateButton.setEnabled(true);
+                if (active() && resumed && mapView == target) locationNotice(message);
+            }
+        });
+    }
+
+    private Bitmap locationDot() {
+        int size = dp(20);
+        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        float center = size / 2f;
+        paint.setColor(0x550078ff);
+        canvas.drawCircle(center, center, center, paint);
+        paint.setColor(0xffffffff);
+        canvas.drawCircle(center, center, size * .38f, paint);
+        paint.setColor(0xff0078ff);
+        canvas.drawCircle(center, center, size * .29f, paint);
+        return bitmap;
+    }
+
+    private void locationNotice(String message) {
+        Toast.makeText(host, message, Toast.LENGTH_SHORT).show();
     }
 
     private Button button(String label, OnClickListener action) {

@@ -92,6 +92,11 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (mapPanel != null) mapPanel.onLocationPermissionResult(code, results);
+    }
+
     @Override protected void onResume() {
         super.onResume();
         if (mapPanel != null) {
