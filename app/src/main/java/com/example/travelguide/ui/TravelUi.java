@@ -584,8 +584,20 @@ public final class TravelUi {
      * backdrop, it falls back to the high-contrast glass gradient so text
      * stays readable. Content keeps its own layout params via MATCH_PARENT.
      */
+    /** Software-rendered emulators cannot sustain multiple lens backdrop
+     *  captures (the process gets killed); they use the glass gradient. */
+    private static boolean isEmulator() {
+        String fingerprint = Build.FINGERPRINT == null ? "" : Build.FINGERPRINT;
+        String model = Build.MODEL == null ? "" : Build.MODEL;
+        String hardware = Build.HARDWARE == null ? "" : Build.HARDWARE;
+        return fingerprint.startsWith("generic") || fingerprint.contains("emulator")
+            || model.contains("sdk_gphone") || model.contains("Emulator")
+            || hardware.contains("ranchu") || hardware.contains("goldfish");
+    }
+
     public static View glassWrap(Activity host, View backdrop, View content, int radius) {
-        if (!(backdrop instanceof ViewGroup) || Build.VERSION.SDK_INT < 33) {
+        if (!(backdrop instanceof ViewGroup) || Build.VERSION.SDK_INT < 33
+                || isEmulator()) {
             content.setBackground(glass(host, radius));
             content.setElevation(dp(host, 5));
             return content;
