@@ -1,0 +1,501 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import test from 'node:test';
+import { createBridge } from './bridge.mjs';
+import { buildPlanTripDraft } from './plan-trip-contract.mjs';
+import { createPlanTripReceipts, receiptKey } from './plan-trip-receipts.mjs';
+import { TRIP_PROGRESS_ACTION, TRIP_PROGRESS_HEADER } from './plan-trip-native.mjs';
+
+const key = () => 'Bearer ' + randomBytes(32).toString('base64url');
+const request = {
+  goal: '走到西湖', coordinateSystem: 'GCJ-02',
+  selectedPlaces: [{ placeId: 'lake', name: '西湖', longitude: 120.14, latitude: 30.25 }],
+};
+const envelope = (operation, payload) => ({ type: 'REQUEST', protocol_version: '0.2', id: operation, operation, payload });
+const waiting = { state: 'awaiting_reply' };
+
+async function scenario(t, options = {}) {
+  const folder = await mkdtemp(join(tmpdir(), 'trip-receipt-'));
+  const events = [];
+  const bridge = createBridge({
+    port: 0, artifactTempDir: folder, asyncTimeoutMs: 2_000, timeoutMs: 50,
+    emit: (event) => events.push(event),
+    ...options,
+  });
+  t.after(async () => { await bridge.close(); await rm(folder, { recursive: true, force: true }); });
+  assert.equal((await bridge.handle(envelope('start'))).ok, true);
+  const url = 'http://127.0.0.1:' + bridge.server.address().port;
+  return {
+    events, bridge,
+    start: (authorization, body = request, signal, road) => fetch(url + '/api/plan-trip', {
+      method: 'POST', body: JSON.stringify(body), signal,
+      headers: { 'content-type': 'application/json', prefer: 'respond-async', ...(authorization && { authorization }),
+        ...(road && { 'x-travel-route-evidence': road }) },
+    }),
+    status: (authorization, method = 'GET') => fetch(url + '/api/plan-trip/status', {
+      method, headers: authorization ? { authorization } : {},
+    }),
+    mark(event, id = 't1') {
+      return bridge.handle(envelope('action', { name: TRIP_PROGRESS_ACTION, input: {
+        message_id: event.message.id, revision: event.data.travel_plan_v1.revision, task_id: id, state: 'started',
+      } }));
+    },
+    async prepare(event, {
+      proposal = { stops: [{ placeId: 'lake' }], modes: [], notes: [] },
+      taskId = 't1', mutate,
+    } = {}) {
+      const { request: incoming, revision } = event.data.travel_plan_v1;
+      const proposalText = JSON.stringify(proposal);
+      const draft = buildPlanTripDraft({ request: incoming, revision, proposalText });
+      const outbox = join(folder, 'outbox');
+      await mkdir(outbox, { recursive: true });
+      const path = join(await mkdtemp(join(outbox, 'upload-')), 'map-draft.json');
+      mutate?.(draft);
+      await writeFile(path, JSON.stringify({ taskId, draft }));
+      const payload = {
+        name: 'message.reply',
+        input: { message_id: event.message.id, content: { type: 'file', name: 'map-draft.json', path } },
+      };
+      return { payload, draft };
+    },
+    async complete(event, options) {
+      const { payload, draft } = await this.prepare(event, options);
+      const received = await bridge.handle(envelope('action', payload));
+      return { received, draft };
+    },
+  };
+}
+
+async function expect(response, status, body) {
+  const res = await response;
+  assert.equal(res.status, status);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.equal(res.headers.get('retry-after'), status === 202 ? '2' : null);
+  assert.deepEqual(await res.json(), body);
+}
+
+test('one counted dispatch, same request retries while busy, private polls, and a validated terminal draft', async (t) => {
+  const s = await scenario(t);
+  const authorization = key(), other = key();
+  await Promise.all([s.start(authorization), s.start(authorization)].map((reply) => expect(reply, 202, waiting)));
+  assert.equal(s.events.length, 1);
+  assert.ok(!JSON.stringify(s.events[0]).includes(authorization.slice(7)));
+  await expect(s.status(authorization), 202, waiting);
+  await expect(s.status(other), 404, { error: 'trip_receipt_unknown' });
+  await expect(s.status(), 404, { error: 'trip_receipt_unknown' });
+  await expect(s.start(other), 429, { error: 'itinerary_busy' });
+  await expect(s.start(authorization, { ...request, goal: '换一个请求' }), 409, { error: 'trip_request_mismatch' });
+  // Blocking requests would already have hit the configured 50 ms deadline.
+  await sleep(80);
+  await expect(s.status(authorization), 202, waiting);
+  const { received, draft } = await s.complete(s.events[0]);
+  assert.equal(received.ok, true, received.error);
+  await expect(s.status(authorization), 200, { draft });
+  await expect(s.start(authorization), 200, { draft });
+  assert.equal(s.events.length, 1);
+  // Native replies remain idempotent after a newer task completes.
+  await expect(s.start(other), 202, waiting);
+  const newer = await s.complete(s.events[1]);
+  assert.equal(newer.received.ok, true, newer.received.error);
+  const repeated = await s.complete(s.events[0]);
+  assert.equal(repeated.received.ok, true, repeated.received.error);
+  await expect(s.status(other), 200, { draft: newer.draft });
+});
+
+test('native milestones are monotonic and visible only on the pending matching receipt', async (t) => {
+  const s = await scenario(t);
+  const authorization = key(), other = key();
+  const first = await s.start(authorization);
+  assert.equal(first.headers.get(TRIP_PROGRESS_HEADER), null);
+  await expect(first, 202, waiting);
+  const [event] = s.events;
+  const mark = (overrides = {}) => s.bridge.handle(envelope('action', {
+    name: TRIP_PROGRESS_ACTION,
+    input: { message_id: event.message.id, revision: event.data.travel_plan_v1.revision,
+      task_id: 't1', state: 'started', ...overrides },
+  }));
+  // Reordered internal delivery can arrive after the Worker started.
+  assert.deepEqual((await mark()).result, { updated: true });
+  assert.deepEqual((await mark()).result, { updated: false });
+  assert.deepEqual((await mark({ state: 'created' })).result, { updated: false });
+  assert.equal((await mark({ state: 'completed' })).ok, false);
+  assert.equal((await mark({ task_id: 't2' })).ok, false);
+  const valid = await s.status(authorization);
+  assert.equal(valid.headers.get(TRIP_PROGRESS_HEADER), 't1 started');
+  await expect(valid, 202, waiting);
+  const pendingHttpReplay = await s.start(authorization);
+  assert.equal(pendingHttpReplay.headers.get(TRIP_PROGRESS_HEADER), null);
+  await expect(pendingHttpReplay, 202, waiting);
+  for (const invalid of [undefined, other]) {
+    const response = await s.status(invalid);
+    assert.equal(response.headers.get(TRIP_PROGRESS_HEADER), null);
+    await expect(response, 404, { error: 'trip_receipt_unknown' });
+  }
+
+  const { received, draft } = await s.complete(event);
+  assert.equal(received.ok, true);
+  const terminal = await s.status(authorization);
+  assert.equal(terminal.headers.get(TRIP_PROGRESS_HEADER), null);
+  await expect(terminal, 200, { draft });
+  await expect(s.start(other), 202, waiting);
+  assert.equal((await mark()).ok, false);
+  const newer = await s.status(other);
+  assert.equal(newer.headers.get(TRIP_PROGRESS_HEADER), null);
+  await expect(newer, 202, waiting);
+});
+
+test('losing the first HTTP receipt after dispatch does not create a second event', async (t) => {
+  const controller = new AbortController(), events = [];
+  const s = await scenario(t, {
+    emit(event) { events.push(event); controller.abort(); },
+  });
+  const authorization = key();
+  await assert.rejects(s.start(authorization, request, controller.signal), { name: 'AbortError' });
+  await expect(s.status(authorization), 202, waiting);
+  await expect(s.start(authorization), 202, waiting);
+  assert.equal(events.length, 1);
+  const { received, draft } = await s.complete(events[0]);
+  assert.equal(received.ok, true, received.error);
+  await expect(s.status(authorization), 200, { draft });
+});
+
+test('the receipt survives blocked transport writes and returns only a terminal pipe error', async (t) => {
+  let breakPipe;
+  const s = await scenario(t, { emit: () => new Promise((_, reject) => { breakPipe = reject; }) });
+  const authorization = key();
+  await expect(s.start(authorization), 202, waiting);
+  assert.equal(typeof breakPipe, 'function');
+  breakPipe(new Error('never disclose internals'));
+  await expect(s.status(authorization), 502, { error: 'connector_pipe_failed' });
+  await expect(s.start(authorization), 502, { error: 'connector_pipe_failed' });
+});
+
+test('expiry releases the slot, not the upstream task; a late file never changes either receipt', async (t) => {
+  const s = await scenario(t, { asyncTimeoutMs: 250 });
+  const original = key(), newKey = key();
+  await expect(s.start(original), 202, waiting);
+  await sleep(290);
+  await expect(s.status(original), 504, { error: 'ovsa_timeout' });
+  await expect(s.start(original), 504, { error: 'ovsa_timeout' });
+  await expect(s.start(newKey), 202, waiting);
+  const late = await s.complete(s.events[0]);
+  assert.equal(late.received.error, 'unknown_itinerary_request');
+  await expect(s.status(original), 504, { error: 'ovsa_timeout' });
+  await expect(s.status(newKey), 202, waiting);
+  assert.equal((await s.complete(s.events[1])).received.ok, true);
+});
+
+test('malformed receipts and missing transport do not dispatch; pause still permits readback', async (t) => {
+  const invalid = await scenario(t, { emit: () => assert.fail('must not send') });
+  await expect(invalid.start(), 400, { error: 'invalid_trip_receipt' });
+  await expect(invalid.start('Bearer ' + 'A'.repeat(42) + 'B'), 400, { error: 'invalid_trip_receipt' });
+  const off = await scenario(t, { artifactTempDir: undefined, emit: () => assert.fail('must not send') });
+  await expect(off.start(key()), 503, { error: 'map_draft_transport_unavailable' });
+  const s = await scenario(t);
+  const authorization = key();
+  await expect(s.start(authorization), 202, waiting);
+  await s.bridge.handle(envelope('pause'));
+  const { received, draft } = await s.complete(s.events[0]);
+  assert.equal(received.ok, true, received.error);
+  await expect(s.status(authorization), 200, { draft });
+  await expect(s.start(key()), 503, { error: 'connector_not_accepting' });
+});
+
+test('bounded retention never evicts a current result and never stores raw capabilities', () => {
+  let time = 0;
+  const store = createPlanTripReceipts({ now: () => time });
+  const cap = key(), hash = receiptKey(cap);
+  assert.match(hash, /^[a-f0-9]{64}$/);
+  const row = store.reserve(hash, request, 'message-one');
+  assert.ok(!JSON.stringify(row).includes(cap.slice(7)));
+  store.settle(row, 200, { draft: 'sample' });
+  for (let i = 0; i < 31; i++) {
+    const later = store.reserve(receiptKey(key()), request, 'other-' + i);
+    store.settle(later, 504, { error: 'ovsa_timeout' });
+  }
+  assert.throws(() => store.reserve(receiptKey(key()), request, 'full'), { code: 'trip_receipts_full' });
+  time = 599_999;
+  assert.equal(store.find(hash).status, 200);
+  assert.equal(store.delivered('message-one'), true);
+  time++;
+  assert.equal(store.find(hash), undefined);
+  assert.equal(store.delivered('message-one'), false);
+  assert.equal(store.reserve(receiptKey(key()), request, 'fresh').status, 202);
+});
+
+const roadRequest = { ...request, selectedPlaces: [
+  ...request.selectedPlaces,
+  { placeId: 'hill', name: '宝石山', longitude: 120.15, latitude: 30.27 },
+  { placeId: 'park', name: '西溪', longitude: 120.05, latitude: 30.31 },
+] };
+const proposedRoute = {
+  stops: roadRequest.selectedPlaces.map(({ placeId }) => ({ placeId })),
+  modes: ['walk', 'publicTransit'], notes: ['先走北面'],
+};
+const optIn = 'amap-v5';
+const success = (binding) => ({
+  ...binding, geometry: [[120.14, 30.25], [120.145, 30.26], [120.15, 30.27]],
+  durationSeconds: 420,
+});
+
+async function finished(s, authorization) {
+  for (let i = 0; i < 100; i++) {
+    const response = await s.status(authorization);
+    if (response.status !== 202) return response;
+    await response.json();
+    await sleep(5);
+  }
+  assert.fail('the accepted artifact did not settle the receipt');
+}
+
+test('opt-in binds road evidence to the native task and revision; old clients and other receipts see no road', async (t) => {
+  const calls = [];
+  const s = await scenario(t, { roadLookup(binding) {
+    calls.push(binding);
+    return binding.mode === 'walk' ? success(binding) : null;
+  } });
+  const original = key(), unknown = key();
+  await expect(s.start(original, roadRequest, undefined, 'unknown-version'), 400, { error: 'invalid_trip_route_evidence' });
+  await expect(s.start(original, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  await expect(s.start(original, roadRequest), 409, { error: 'trip_request_mismatch' });
+  assert.equal((await s.mark(event)).ok, true);
+  const options = { proposal: proposedRoute };
+  const forged = await s.complete(event, { ...options, taskId: 't2' });
+  assert.equal(forged.received.error, 'invalid_map_draft_reply');
+  const forgedRoad = await s.complete(event, { ...options, mutate(draft) {
+    Object.assign(draft.legs[0], { status: 'ready', geometry: success({}).geometry, durationSeconds: 99 });
+  } });
+  assert.equal(forgedRoad.received.error, 'invalid_map_draft_reply');
+  assert.equal(calls.length, 0);
+  const done = await s.complete(event, options);
+  assert.equal(done.received.ok, true);
+  const { draft } = done;
+  const expected = { draft: { ...draft, legs: [
+    { ...draft.legs[0], status: 'ready', geometry: success({}).geometry, durationSeconds: 420 },
+    { ...draft.legs[1], status: 'unavailable' },
+  ] } };
+  await expect(finished(s, original), 200, expected);
+  await expect(s.start(original, roadRequest, undefined, optIn), 200, expected);
+  await expect(s.status(unknown), 404, { error: 'trip_receipt_unknown' });
+  assert.equal((await s.complete(event, options)).received.ok, true);
+  assert.equal(calls.length, 2);
+  for (const [i, call] of calls.entries()) {
+    const publicEndpoint = ({ placeId, longitude, latitude }) => ({ placeId, longitude, latitude });
+    assert.deepEqual(call, {
+      taskId: 't1', revision: event.data.travel_plan_v1.revision, coordinateSystem: 'GCJ-02',
+      from: publicEndpoint(roadRequest.selectedPlaces[i]), to: publicEndpoint(roadRequest.selectedPlaces[i + 1]),
+      mode: proposedRoute.modes[i],
+    });
+  }
+
+  await expect(s.start(unknown, roadRequest), 202, waiting);
+  const later = s.events[1];
+  await s.mark(later, 't2');
+  const legacy = await s.complete(later, { ...options, taskId: 't2' });
+  await expect(s.status(unknown), 200, { draft: legacy.draft });
+  assert.equal(calls.length, 2);
+});
+
+test('opt-in without a provider or without a native started event preserves the validated stop-only result', async (t) => {
+  for (const [opts, mark] of [[{}, true], [{ roadLookup: assert.fail }, false]]) {
+    const s = await scenario(t, opts);
+    const authorization = key();
+    await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+    const [event] = s.events;
+    if (mark) await s.mark(event);
+    const done = await s.complete(event, { proposal: proposedRoute });
+    assert.equal(done.received.ok, true);
+    await expect(s.status(authorization), 200, { draft: done.draft });
+  }
+});
+
+test('oversized geometry is omitted per leg, without stripping the other road or the stops', async (t) => {
+  const s = await scenario(t, { roadLookup(binding) {
+    const route = success(binding);
+    return binding.mode === 'walk'
+      ? { ...route, geometry: Array.from({ length: 2_000 }, (_, i) => [120.14 + i / 1e6, 30.25]) }
+      : route;
+  } });
+  const authorization = key();
+  await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  await s.mark(event);
+  const { received, draft } = await s.complete(event, {
+    proposal: { ...proposedRoute, modes: ['walk', 'taxi'] },
+  });
+  assert.equal(received.ok, true);
+  await expect(finished(s, authorization), 200, { draft: { ...draft, legs: [
+    { ...draft.legs[0], status: 'unavailable' },
+    { ...draft.legs[1], status: 'ready', geometry: success({}).geometry, durationSeconds: 420 },
+  ] } });
+});
+
+test('a timed-out receipt aborts provider requests and an old result cannot settle a newer receipt', async (t) => {
+  let notify;
+  const started = new Promise((resolve) => { notify = resolve; });
+  const s = await scenario(t, { asyncTimeoutMs: 500, roadLookup(binding, { signal }) {
+    if (binding.mode !== 'walk') return null;
+    return new Promise((resume) => notify({ resume, binding, signal }));
+  } });
+  const original = key(), latest = key();
+  await expect(s.start(original, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  await s.mark(event);
+  const opts = { proposal: proposedRoute };
+  const completing = s.complete(event, opts);
+  const { resume, binding, signal } = await started;
+  const duplicate = await s.complete(event, opts);
+  assert.equal(duplicate.received.ok, true);
+  await sleep(530);
+  assert.equal(signal.aborted, true);
+  await expect(s.status(original), 504, { error: 'ovsa_timeout' });
+  await expect(s.start(latest, roadRequest, undefined, optIn), 202, waiting);
+  resume(success(binding));
+  assert.equal((await completing).received.ok, true);
+  await sleep(15);
+  await expect(s.status(latest), 202, waiting);
+});
+
+test('multipart road negotiation stays bound to the original receipt, without changing legacy output', async (t) => {
+  const parts=[[[120.14,30.25],[120.142,30.252]],[[120.143,30.253],[120.15,30.27]]];
+  const seen=[];
+  const s=await scenario(t,{roadLookup(binding,{allowMultipart}){
+    seen.push(allowMultipart);
+    return binding.mode==='walk'?{...binding,geometryParts:parts,durationSeconds:420}:null;
+  }});
+  const newVersion='amap-v5-parts';
+  for(const [version,ready] of [[optIn,false],[newVersion,true]]){
+    const authorization=key();
+    await expect(s.start(authorization,roadRequest,undefined,version),202,waiting);
+    const event=s.events.at(-1);
+    await expect(s.start(authorization,roadRequest,undefined,ready?optIn:newVersion),409,{error:'trip_request_mismatch'});
+    assert.equal((await s.mark(event)).ok,true);
+    const done=await s.complete(event,{proposal:proposedRoute});
+    assert.equal(done.received.ok,true);
+    await expect(finished(s,authorization),200,{draft:{...done.draft,legs:[
+      ready?{...done.draft.legs[0],status:'ready',geometryParts:parts,durationSeconds:420}:{...done.draft.legs[0],status:'unavailable'},
+      {...done.draft.legs[1],status:'unavailable'},
+    ]}});
+  }
+  assert.deepEqual(seen,[false,false,true,true]);
+});
+
+
+test('explicit native trip refusal ends only its original receipt immediately', async (t) => {
+  const s = await scenario(t);
+  const original = key(), another = key();
+  await expect(s.start(original), 202, waiting);
+  const [event] = s.events;
+  const reply = (message_id, text) => s.bridge.handle(envelope('action', {
+    name: 'message.reply', input: { message_id, content: { type: 'markdown', text } },
+  }));
+  assert.equal((await reply('another-message', 'TRIP_PLAN_UNAVAILABLE')).ok, false);
+  assert.equal((await reply(event.message.id, 'Still planning')).ok, false);
+  await expect(s.status(original), 202, waiting);
+  const refusal = await reply(event.message.id, 'TRIP_PLAN_UNAVAILABLE');
+  assert.equal(refusal.ok, true, refusal.error);
+  await expect(s.status(original), 502, { error: 'plan_trip_unavailable' });
+  await expect(s.start(another), 202, waiting);
+  const second = await s.complete(s.events[1]);
+  await expect(s.status(another), 200, { draft: second.draft });
+  assert.deepEqual(await reply(event.message.id, 'TRIP_PLAN_UNAVAILABLE'), refusal);
+  await expect(s.status(original), 502, { error: 'plan_trip_unavailable' });
+  await expect(s.status(another), 200, { draft: second.draft });
+});
+
+const abandoned = { error: 'trip_receipt_cancelled' };
+const cancelled = { state: 'cancelled' };
+
+test('only the original receipt can cancel; releasing it waits for the valid native reply', async (t) => {
+  const s = await scenario(t, { roadLookup: assert.fail });
+  const original = key(), stranger = key();
+  await expect(s.start(original, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  await expect(s.status(undefined, 'DELETE'), 404, { error: 'trip_receipt_unknown' });
+  await expect(s.status(stranger, 'DELETE'), 404, { error: 'trip_receipt_unknown' });
+  await expect(s.status(original, 'DELETE'), 200, cancelled);
+  await expect(s.status(original, 'DELETE'), 200, cancelled);
+  const status = await s.status(original);
+  assert.equal(status.headers.get(TRIP_PROGRESS_HEADER), null);
+  await expect(status, 410, abandoned);
+  await expect(s.start(original, roadRequest, undefined, optIn), 410, abandoned);
+  await expect(s.start(stranger), 429, { error: 'itinerary_busy' });
+  assert.equal(s.events.length, 1);
+
+  const forged = await s.complete(event, { proposal: proposedRoute, mutate(draft) { draft.revision = 'stale'; } });
+  assert.equal(forged.received.error, 'invalid_map_draft_reply');
+  await expect(s.start(stranger), 429, { error: 'itinerary_busy' });
+
+  assert.equal((await s.complete(event, { proposal: proposedRoute })).received.ok, true);
+  await expect(s.status(original), 410, abandoned);
+  await expect(s.start(stranger), 202, waiting);
+  assert.equal((await s.complete(event, { proposal: proposedRoute })).received.ok, true);
+  await expect(s.status(stranger), 202, waiting);
+  const later = await s.complete(s.events[1]);
+  await expect(s.status(stranger), 200, { draft: later.draft });
+  await expect(s.status(stranger, 'DELETE'), 409, { error: 'trip_receipt_already_finished' });
+  await expect(s.status(stranger), 200, { draft: later.draft });
+  await expect(s.status(original), 410, abandoned);
+});
+
+test('cancelling after artifact acceptance aborts only the downstream road lookup', async (t) => {
+  let entered;
+  const started = new Promise((resolve) => { entered = resolve; });
+  const s = await scenario(t, { roadLookup(binding, { signal }) {
+    if (binding.mode !== 'walk') return null;
+    return new Promise((complete) => entered({ binding, signal, complete }));
+  } });
+  const original = key(), latest = key();
+  await expect(s.start(original, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  const action = s.complete(event, { proposal: proposedRoute });
+  const road = await started;
+  assert.equal((await action).received.ok, true);
+  await expect(s.status(original), 202, waiting);
+  await expect(s.status(original, 'DELETE'), 200, cancelled);
+  assert.equal(road.signal.aborted, true);
+  await expect(s.start(latest), 202, waiting);
+  road.complete(success(road.binding));
+  await new Promise((resume) => setImmediate(resume));
+  await expect(s.status(original), 410, abandoned);
+  await expect(s.status(latest), 202, waiting);
+});
+
+test('the original deadline still frees a cancelled slot without converting cancellation into timeout', async (t) => {
+  const s = await scenario(t, { asyncTimeoutMs: 250 });
+  const original = key(), latest = key();
+  await expect(s.start(original), 202, waiting);
+  await expect(s.status(original, 'DELETE'), 200, cancelled);
+  await expect(s.start(latest), 429, { error: 'itinerary_busy' });
+  await sleep(290);
+  await expect(s.status(original), 410, abandoned);
+  await expect(s.status(original, 'DELETE'), 200, cancelled);
+  await expect(s.start(latest), 202, waiting);
+  const ghost = await s.complete(s.events[0]);
+  assert.equal(ghost.received.error, 'unknown_itinerary_request');
+  await expect(s.status(latest), 202, waiting);
+});
+
+test('concurrent duplicate native replies share one delivery and settle the receipt once', async (t) => {
+  const s = await scenario(t);
+  const authorization = key();
+  await expect(s.start(authorization), 202, waiting);
+  const { payload, draft } = await s.prepare(s.events[0]);
+  // Core retrying while the first reply still reads the snapshot must not
+  // fail with unknown_itinerary_request after the receipt settled as 200.
+  const [first, second] = await Promise.all([
+    s.bridge.handle(envelope('action', payload)),
+    s.bridge.handle(envelope('action', payload)),
+  ]);
+  assert.equal(first.ok, true, first.error);
+  assert.equal(second.ok, true, second.error);
+  assert.deepEqual(first.result, second.result);
+  await expect(s.status(authorization), 200, { draft });
+});

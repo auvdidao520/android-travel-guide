@@ -1,6 +1,8 @@
 # Android 旅行指南
 
-Android 课程作业，使用 Java 原生界面。当前仅包含可启动的应用和首页，地图、账号、行程与 OVSA 尚未接入。
+Android 课程作业，使用 Java 原生界面。高德底图与 POI 搜索使用 Android SDK，行程规划可选择接入 Vika。
+
+要自动绘制真实工单线路，构建时通过 Gradle 属性 ovsaPlanTripUrl 指向受信任的 /api/plan-trip 完整地址。正式构建只接受 HTTPS；调试版可用既有回环地址。服务端须支持异步回执和 amap-v5-parts，并在后端配置 Web 服务 Key。没有配置新地址时，既有 ovsaItineraryUrl 仍走原文字计划接口；两者均未配置时不提供示例行程或虚构路线。
 
 ## 本地构建
 

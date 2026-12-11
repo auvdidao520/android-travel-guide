@@ -75,6 +75,8 @@ final class MapDraftFlowCheck {
             submit(chat, "按顺序试跑");
             waitFor(chat, "Vika 地图草案", false);
             waitFor(chat, "丙测试点", false);
+            // The context panel follows the draft order, not the original selection.
+            waitFor(chat, "丙测试点  ·  乙测试点", false);
             require(find(chat, v -> v instanceof TextView && "甲测试点".contentEquals(((TextView) v).getText())) == null,
                 "prior response may not overwrite the new selection");
             require(entries(app).isEmpty(), "the reply must not save any trip");
@@ -91,8 +93,12 @@ final class MapDraftFlowCheck {
             require(entries(app).isEmpty(), "applying a map edit only returns to chat");
             // Returning from an Activity is asynchronous. Wait for the edited row,
             // not just its title, which was also present in the previous order.
+            // Stop chain layout: the number node sits in a rail beside the
+            // name column, so search the whole stop row (the grandparent).
             waitFor(chat, v -> v instanceof TextView && "乙测试点".contentEquals(((TextView) v).getText())
-                && v.getParent() instanceof ViewGroup && find((ViewGroup) v.getParent(),
+                && v.getParent() instanceof ViewGroup
+                && ((ViewGroup) v.getParent()).getParent() instanceof ViewGroup
+                && find((ViewGroup) ((ViewGroup) v.getParent()).getParent(),
                     sibling -> sibling instanceof TextView && "1".contentEquals(((TextView) sibling).getText())) != null,
                 "map editor and chat share the same edited order");
             var wrong = ItineraryRouteActivity.editDraft(chat, ItineraryRoute.ordered(List.of(a), List.of("A")), "old");
@@ -107,6 +113,14 @@ final class MapDraftFlowCheck {
                 && saved.get(0).route.stops().get(1).id.equals("C")
                 && saved.get(0).route.stops().get(0).longitude == b.longitude,
                 "explicit save stores the edited order and original coordinates exactly once");
+            require("乙测试点 · 丙测试点".equals(saved.get(0).title),
+                "saved title follows the edited route order");
+
+            // A ready leg's mode/duration and the per-stop note reach the chat card.
+            submit(chat, "道路已返回");
+            waitFor(chat, "建议步行 · 约 25 分钟", false);
+            waitFor(chat, "提示：先看湖边日落", false);
+            require(entries(app).size() == 1, "a new draft does not save itself");
         } finally {
             test.runOnMainSync(chat::finish);
         }

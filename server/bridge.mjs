@@ -1,7 +1,13 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { isAbsolute } from 'node:path';
 import { itineraryPrompt, RequestFault, validateItineraryRequest, validateReply } from './contract.mjs';
+import { validatePlanTripRequest } from './plan-trip-contract.mjs';
+import { enrichDraftReply, PLAN_TRIP_DECLINE, readDraftReply, taskPrompt } from './plan-trip-reply.mjs';
+import { createAmapRoadLookup } from './amap-road-lookup.mjs';
+import { createPlanTripReceipts, receiptKey } from './plan-trip-receipts.mjs';
+import { TRIP_PROGRESS_ACTION, TRIP_PROGRESS_HEADER, recordTripMilestone } from './plan-trip-native.mjs';
 
 const name = 'travel-planner';
 const version = '0.2';
@@ -15,9 +21,26 @@ const manifest = {
 };
 
 const maxBody = 8 * 1024;
-function respond(res, status, body) {
+const ROAD_HEADER = 'x-travel-route-evidence';
+const ROAD_VERSION = 'amap-v5';
+const ROAD_PARTS_VERSION = 'amap-v5-parts';
+const CANCELLED = { error: 'trip_receipt_cancelled' };
+const maxProtocolLine = 64_000;
+// Recover a trustworthy request ID from modestly oversized envelopes only.
+const maxDiagnosticLine = 128 * 1024;
+
+function isConnectorRequest(req) {
+  return req !== null && typeof req === 'object' && req.protocol_version === version
+    && req.type === 'REQUEST' && typeof req.id === 'string' && req.id.length > 0 && req.id.length <= 200;
+}
+
+function respond(res, status, body, nativeMilestone) {
   if (res.writableEnded || res.destroyed) return;
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
+    ...(status === 202 && { 'retry-after': '2' }),
+    ...(status === 202 && nativeMilestone && { [TRIP_PROGRESS_HEADER]: nativeMilestone.id + ' ' + nativeMilestone.state }),
+  });
   res.end(JSON.stringify(body));
 }
 
@@ -38,7 +61,17 @@ async function bodyJson(req) {
   catch { throw new RequestFault(400, 'invalid_json'); }
 }
 
-export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
+export function createBridge({
+  emit, port = 8789, timeoutMs = 45_000, asyncTimeoutMs = 300_000, artifactTempDir, receiptClock, roadLookup,
+}) {
+  const draftsEnabled = typeof artifactTempDir === 'string' && isAbsolute(artifactTempDir);
+  const spec = draftsEnabled
+    ? { ...manifest, actions: {
+      'message.reply': { content: ['markdown', 'file'], interim: false },
+      [TRIP_PROGRESS_ACTION]: {},
+    } }
+    : manifest;
+  const receipts = createPlanTripReceipts({ now: receiptClock });
   let accepting = false;
   let pending;
   let lastDeliveredId;
@@ -51,40 +84,95 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
       if (req.method === 'GET' && req.url === '/health') {
         return respond(res, accepting ? 200 : 503, { connectorStarted: accepting, modelVerified: false });
       }
-      if (req.url !== '/api/itinerary') throw new RequestFault(404, 'not_found');
+      if (req.url === '/api/plan-trip/status') {
+        if (req.method !== 'GET' && req.method !== 'DELETE') {
+          res.setHeader('allow', 'GET, DELETE');
+          return respond(res, 405, { error: 'method_not_allowed' });
+        }
+        const key = receiptKey(req.headers.authorization);
+        const row = key && draftsEnabled && receipts.find(key);
+        if (!row) throw new RequestFault(404, 'trip_receipt_unknown');
+        if (req.method === 'DELETE') {
+          if (row.status !== 410) {
+            if (row.status !== 202 || pending?.receipt !== row) {
+              throw new RequestFault(409, 'trip_receipt_already_finished');
+            }
+            if (pending.enriching) {
+              // A validated artifact already arrived; only our road lookup remains.
+              lastDeliveredId = pending.id;
+              settle(410, CANCELLED);
+            } else {
+              // Do not free the shared dispatch slot yet: OVSA may still be
+              // running the original task. Its real reply or deadline frees it.
+              receipts.settle(row, 410, CANCELLED);
+            }
+          }
+          return respond(res, 200, { state: 'cancelled' });
+        }
+        return respond(res, row.status, row.body, row.nativeMilestone);
+      }
+      const draftRequest = req.url === '/api/plan-trip';
+      if (!draftRequest && req.url !== '/api/itinerary') throw new RequestFault(404, 'not_found');
       if (req.method !== 'POST') throw new RequestFault(405, 'method_not_allowed');
+      if (draftRequest && !draftsEnabled) throw new RequestFault(503, 'map_draft_transport_unavailable');
+      const asyncDraft = draftRequest && req.headers.prefer === 'respond-async';
+      const key = asyncDraft ? receiptKey(req.headers.authorization) : undefined;
+      if (asyncDraft && !key) throw new RequestFault(400, 'invalid_trip_receipt');
+      const roadHeader = draftRequest && req.headers[ROAD_HEADER];
+      if (roadHeader && (!asyncDraft || ![ROAD_VERSION, ROAD_PARTS_VERSION].includes(roadHeader))) {
+        throw new RequestFault(400, 'invalid_trip_route_evidence');
+      }
+      const roadEvidence = roadHeader || null;
       req.setTimeout(8_000, () => req.destroy());
-      const itinerary = validateItineraryRequest(await bodyJson(req));
+      const body = await bodyJson(req);
+      if (draftRequest) validatePlanTripRequest(body);
+      const itinerary = draftRequest ? body : validateItineraryRequest(body);
       req.setTimeout(0);
       if (res.destroyed) return;
+      // The same receipt cannot change representation on a retry.
+      const receiptInput = key && { itinerary, roadEvidence };
+      const known = key && receipts.find(key, receiptInput);
+      if (known) return respond(res, known.status, known.body);
       if (!accepting) throw new RequestFault(503, 'connector_not_accepting');
-      // Reserve one slot per instance, up to the existing reply deadline.
+      // Legacy and asynchronous callers share the same single dispatch slot.
       if (pending) throw new RequestFault(429, 'itinerary_busy');
 
       const id = randomUUID();
       const conversationId = 'trip:' + id;
-      const timer = setTimeout(() => settle(504, { error: 'ovsa_timeout' }), timeoutMs);
-      pending = { id, res, timer, places: itinerary.places };
-      res.once('close', () => {
-        // A client disconnect is not an upstream cancellation. Drop the
-        // closed response, not the slot for the already dispatched request.
-        if (pending?.id === id) pending.res = undefined;
-      });
-
-      try {
-        await emit({
-          protocol_version: version, type: 'EVENT', id: 'message:' + id, connector: name, instance: name,
-          kind: 'message.created', occurred_at: Date.now(),
-          subject: { type: 'conversation', id: conversationId },
-          actor: { type: 'user', id: owner },
-          content: { text: itineraryPrompt(itinerary) },
-          conversation: { id: conversationId, type: 'p2p' },
-          message: { id, type: 'text' },
-          reply_route: { action: 'message.reply', input: { message_id: id } }
+      const revision = draftRequest ? randomUUID() : undefined;
+      const receipt = key ? receipts.reserve(key, receiptInput, id) : undefined;
+      const timer = setTimeout(() => settle(504, { error: 'ovsa_timeout' }), receipt ? asyncTimeoutMs : timeoutMs);
+      const slot = pending = { id, res: receipt ? undefined : res, timer, receipt, revision,
+        roadAbort: roadEvidence && roadLookup ? new AbortController() : null,
+          allowMultipart: roadEvidence === ROAD_PARTS_VERSION,
+        ...(draftRequest ? { request: itinerary } : { places: itinerary.places }) };
+      if (!receipt) {
+        res.once('close', () => {
+          // A disconnect is not a cancellation of an already dispatched request.
+          if (pending === slot) slot.res = undefined;
         });
-      } catch {
-        if (pending?.id === id) settle(502, { error: 'connector_pipe_failed' });
       }
+
+      async function dispatch() {
+        try {
+          await emit({
+            protocol_version: version, type: 'EVENT', id: 'message:' + id, connector: name, instance: name,
+            kind: 'message.created', occurred_at: Date.now(),
+            subject: { type: 'conversation', id: conversationId },
+            actor: { type: 'user', id: owner },
+            content: { text: draftRequest ? taskPrompt(itinerary, revision) : itineraryPrompt(itinerary) },
+            ...(draftRequest && { data: { travel_plan_v1: { request: itinerary, revision } } }),
+            conversation: { id: conversationId, type: 'p2p' },
+            message: { id, type: 'text' },
+            reply_route: { action: 'message.reply', input: { message_id: id } }
+          });
+        } catch {
+          if (pending === slot) settle(502, { error: 'connector_pipe_failed' });
+        }
+      }
+      const dispatched = dispatch();
+      if (receipt) return respond(res, receipt.status, receipt.body);
+      await dispatched;
     } catch (error) {
       if (error.status === 413 || error.status === 415) {
         // No unbounded uploads on failed JSON requests: tell the client this socket won't be reused.
@@ -95,22 +183,38 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
     }
   });
 
-  function settle(status, result) {
+  function settle(status, result, delivered = status === 200) {
     if (!pending) return;
-    const { res, timer } = pending;
+    const { res, timer, receipt, roadAbort } = pending;
     pending = undefined;
     clearTimeout(timer);
+    roadAbort?.abort();
+    if (receipt) receipts.settle(receipt, status, result, delivered);
     if (res) respond(res, status, result);
   }
 
+  async function finishRoadDraft(slot, parsed, taskId) {
+    let { draft } = parsed;
+    try {
+      draft = await enrichDraftReply(parsed, {
+        request: slot.request, revision: slot.revision, taskId, roadLookup,
+        signal: slot.roadAbort.signal, allowMultipart: slot.allowMultipart,
+      });
+    } catch {
+      // The artifact was already validated; preserve its stops if enriching fails.
+    }
+    if (pending !== slot) return; // The receipt ended while the provider ran.
+    lastDeliveredId = slot.id;
+    settle(200, { draft });
+  }
+
   async function handle(req) {
-    if (req === null || typeof req !== 'object' || req.protocol_version !== version
-      || req.type !== 'REQUEST' || typeof req.id !== 'string' || !req.id || req.id.length > 200) return;
+    if (!isConnectorRequest(req)) return;
     let result;
     try {
       switch (req.operation) {
         case 'spec':
-          result = { manifest };
+          result = { manifest: spec };
           break;
         case 'check':
           result = { owner: { id: owner, target: { chat_id: owner } } };
@@ -137,11 +241,67 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
           result = {};
           break;
         case 'action': {
+          if (draftsEnabled && req.payload?.name === TRIP_PROGRESS_ACTION) {
+            result = recordTripMilestone(pending, req.payload.input);
+            break;
+          }
           if (req.payload?.name !== 'message.reply') throw new Error('unsupported_action');
           const input = req.payload.input;
           const id = input?.message_id;
-          if (id && id === lastDeliveredId) return resultEnvelope(req.id, { message_id: 'reply:' + id });
+          if (id && (id === lastDeliveredId || receipts.delivered(id) || (id === pending?.id && pending.enriching))) {
+            return resultEnvelope(req.id, { message_id: 'reply:' + id });
+          }
           if (!pending || id !== pending.id) throw new Error('unknown_itinerary_request');
+          const slot = pending;
+          if (slot.revision) {
+            if (input.content?.type === 'markdown' && typeof input.content.text === 'string'
+                && input.content.text.trim() === PLAN_TRIP_DECLINE) {
+              lastDeliveredId = id;
+              settle(502, { error: 'plan_trip_unavailable' }, true);
+              result = { message_id: 'reply:' + id };
+              break;
+            }
+            // A concurrent duplicate (Core retry while the snapshot is still
+            // being read) shares this delivery instead of re-reading the
+            // file and then failing on the already-settled slot/receipt.
+            const delivery = slot.delivery ??= (async () => {
+              const parsed = await readDraftReply(input.content, {
+                request: slot.request, revision: slot.revision, tempDir: artifactTempDir,
+              });
+              if (pending !== slot) {
+                if (id === lastDeliveredId || receipts.delivered(id)) return;
+                throw new Error('unknown_itinerary_request');
+              }
+              // A concurrent retry may have validated its snapshot first.
+              if (slot.enriching) return;
+              // The artifact's taskId is not authority. Only the native host's
+              // milestone for this receipt can bind provider calls to a task.
+              const native = slot.receipt?.nativeMilestone;
+              if (slot.roadAbort && native && native.id !== parsed.taskId) throw new Error('invalid_map_draft_reply');
+              if (slot.receipt?.status === 410) {
+                // Valid original reply drains the occupied slot without publishing.
+                lastDeliveredId = id;
+                settle(410, CANCELLED, true);
+              } else if (slot.roadAbort && native?.state === 'started') {
+                // Only opt-in asynchronous receipts take this path. Accept the
+                // validated artifact now; road lookup must not hold the stdin loop.
+                slot.enriching = true;
+                void finishRoadDraft(slot, parsed, native.id);
+              } else {
+                lastDeliveredId = id;
+                settle(200, { draft: parsed.draft });
+              }
+            })();
+            try {
+              await delivery;
+            } catch (error) {
+              // A failed validation must not block a corrected retry.
+              if (slot.delivery === delivery) slot.delivery = undefined;
+              if (id !== lastDeliveredId && !receipts.delivered(id)) throw error;
+            }
+            result = { message_id: 'reply:' + id };
+            break;
+          }
           let plan;
           try {
             plan = validateReply(input.content?.type === 'markdown' ? input.content.text : null, pending.places);
@@ -178,13 +338,18 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
     }
   }
 
-  // An over-limit protocol line is almost certainly the awaited reply; never drop it
-  // silently or the HTTP request hangs until timeout with no RESULT ever sent.
   function handleOversizedLine(line) {
-    settle(502, { error: 'ovsa_reply_too_large' });
-    const id = /"id"\s*:\s*"([^"\\]{1,200})"/.exec(line.slice(0, 4096))?.[1];
-    if (!id) return undefined;
-    return { protocol_version: version, type: 'RESULT', request_id: id, ok: false, error: 'request_too_large' };
+    if (line.length > maxDiagnosticLine) return;
+    let req;
+    try { req = JSON.parse(line); } catch { return; }
+    if (!isConnectorRequest(req)) return;
+    // Reject the envelope without dispatching it. Only the live trip's own
+    // reply may fail its HTTP request; late replies and control frames may not.
+    if (pending && req.operation === 'action' && req.payload?.name === 'message.reply'
+      && req.payload.input?.message_id === pending.id) {
+      settle(502, { error: 'ovsa_reply_too_large' });
+    }
+    return { protocol_version: version, type: 'RESULT', request_id: req.id, ok: false, error: 'request_too_large' };
   }
 
   return { server, handle, close, handleOversizedLine };
@@ -194,15 +359,21 @@ function resultEnvelope(id, result) {
   return { protocol_version: version, type: 'RESULT', request_id: id, ok: true, result };
 }
 
-export async function runConnector({ input = process.stdin, output = process.stdout, port = 8789 } = {}) {
+export async function runConnector({
+  input = process.stdin, output = process.stdout, port = 8789,
+  roadLookup = createAmapRoadLookup({ apiKey: process.env.TRAVEL_AMAP_WEB_KEY }),
+} = {}) {
   const emit = (message) => new Promise((resolve, reject) => {
     output.write(JSON.stringify(message) + '\n', (error) => error ? reject(error) : resolve());
   });
-  const bridge = createBridge({ emit, port });
+  let artifactTempDir;
+  try { artifactTempDir = JSON.parse(process.env.PERSONAL_AGENT_CONNECTOR_CONFIG ?? '{}')?.tempDir; }
+  catch { /* Standalone mode keeps the legacy endpoint. */ }
+  const bridge = createBridge({ emit, port, artifactTempDir, roadLookup });
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
-      if (line.length > 64_000) {
+      if (line.length > maxProtocolLine) {
         const res = bridge.handleOversizedLine(line);
         if (res) await emit(res);
         continue;

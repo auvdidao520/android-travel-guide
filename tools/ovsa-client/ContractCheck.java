@@ -146,7 +146,78 @@ public final class ContractCheck {
         } finally {
             server.stop(0);
         }
-        System.out.println("PASS: endpoints, POI and preference, response validation, max size, timeout, status and redirect");
+        checkMapDraft();
+        System.out.println("PASS: endpoints, POI and preference, response validation, max size, timeout, status and redirect, map draft");
+    }
+
+    /** Map-draft contract: ready/unavailable legs, stop notes, leg modes, endpoint URL policy. */
+    private static void checkMapDraft() throws Exception {
+        // forMapDraft http/https x debug/release, including scheme case.
+        OvsaClient.forMapDraft("http://127.0.0.1:9096/api/plan-trip", true);
+        OvsaClient.forMapDraft("HTTP://127.0.0.1:9096/api/plan-trip", true);
+        OvsaClient.forMapDraft("https://planner.example.org/api/plan-trip", true);
+        OvsaClient.forMapDraft("https://planner.example.org/api/plan-trip", false);
+        expectArgument(() -> OvsaClient.forMapDraft("http://127.0.0.1:9096/api/plan-trip", false));
+        expectArgument(() -> OvsaClient.forMapDraft("HTTP://127.0.0.1:9096/api/plan-trip", false));
+        expectArgument(() -> OvsaClient.forMapDraft("http://example.org/api/plan-trip", true));
+        expectArgument(() -> OvsaClient.forMapDraft("https://planner.example.org/api/itinerary", false));
+
+        var a = new ItineraryRoute.Stop("A", "甲测试点", 120.12, 30.25);
+        var b = new ItineraryRoute.Stop("B", "乙测试点", 120.17, 30.26);
+        var c = new ItineraryRoute.Stop("C", "丙测试点", 120.22, 30.27);
+        ItineraryRoute selected = ItineraryRoute.ordered(List.of(a, b, c), List.of("A", "B", "C"));
+        String readyLeg = "{\"fromPlaceId\":\"B\",\"toPlaceId\":\"A\",\"mode\":\"walk\",\"status\":\"ready\""
+            + ",\"geometry\":[[120.17,30.26],[120.145,30.255],[120.12,30.25]],\"durationSeconds\":1500}";
+        String draft = """
+            {"draft":{"status":"draft","revision":"rev-1","coordinateSystem":"GCJ-02",
+             "stops":[{"placeId":"B","name":"乙测试点","longitude":120.17,"latitude":30.26,"lockedVisited":false},
+                      {"placeId":"A","name":"甲测试点","longitude":120.12,"latitude":30.25,"lockedVisited":false,"note":"先看湖边"},
+                      {"placeId":"C","name":"丙测试点","longitude":120.22,"latitude":30.27,"lockedVisited":false}],
+             "legs":[%s,
+                     {"fromPlaceId":"A","toPlaceId":"C","mode":"taxi","status":"unavailable"}],
+             "notes":["带水"]}}
+            """.formatted(readyLeg);
+        MapDraftWire.Reply reply = MapDraftWire.parse(draft, selected);
+        require(reply.route.stops().get(0).id.equals("B"), "draft order wins");
+        require(reply.stopNotes.size() == 3 && reply.stopNotes.get(0) == null
+            && "先看湖边".equals(reply.stopNotes.get(1)) && reply.stopNotes.get(2) == null,
+            "per-stop notes retained in route order");
+        require(reply.legs.size() == 2 && "walk".equals(reply.legs.get(0).mode)
+            && "ready".equals(reply.legs.get(0).status)
+            && reply.legs.get(0).durationSeconds == 1500
+            && reply.legs.get(0).geometry.size() == 3
+            && reply.legs.get(0).geometry.get(1)[0] == 120.145
+            && reply.legs.get(0).geometry.get(1)[1] == 30.255,
+            "ready leg geometry and duration retained");
+        require("taxi".equals(reply.legs.get(1).mode)
+            && "unavailable".equals(reply.legs.get(1).status)
+            && reply.legs.get(1).geometry == null && reply.legs.get(1).durationSeconds == 0,
+            "unavailable leg mode retained without road evidence");
+
+        // Pending legs keep working exactly as before.
+        MapDraftWire.Reply pending = MapDraftWire.parse(
+            draft.replace(readyLeg, "{\"fromPlaceId\":\"B\",\"toPlaceId\":\"A\",\"mode\":\"publicTransit\",\"status\":\"pending\"}"),
+            selected);
+        require("pending".equals(pending.legs.get(0).status)
+            && "publicTransit".equals(pending.legs.get(0).mode), "pending leg accepted");
+
+        for (String bad : List.of(
+                // ready without its road evidence, or with invalid evidence
+                draft.replace(",\"geometry\":[[120.17,30.26],[120.145,30.255],[120.12,30.25]],\"durationSeconds\":1500", ""),
+                draft.replace("\"durationSeconds\":1500", "\"durationSeconds\":0"),
+                draft.replace("\"durationSeconds\":1500", "\"durationSeconds\":1.5"),
+                draft.replace("\"durationSeconds\":1500", "\"durationSeconds\":\"1500\""),
+                draft.replace("[[120.17,30.26],[120.145,30.255],[120.12,30.25]]", "[[120.17,30.26]]"),
+                draft.replace("[120.145,30.255]", "[190.145,30.255]"),
+                draft.replace("[120.145,30.255]", "[120.145,30.255,7]"),
+                draft.replace("[120.145,30.255]", "\"120.145,30.255\""),
+                // road evidence smuggled onto a non-ready leg, unknown status/mode
+                draft.replace("\"status\":\"unavailable\"", "\"status\":\"unavailable\",\"geometry\":[[120.12,30.25],[120.22,30.27]],\"durationSeconds\":600"),
+                draft.replace("\"status\":\"unavailable\"", "\"status\":\"done\""),
+                draft.replace("\"mode\":\"taxi\"", "\"mode\":\"jet\""))) {
+            expectFailure(OvsaClient.Problem.INVALID_REPLY, 200, () -> MapDraftWire.parse(bad, selected));
+        }
+
     }
 
     private static void checkNativeMilestones() throws Exception {
