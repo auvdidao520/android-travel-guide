@@ -30,7 +30,7 @@ async function scenario(t, options = {}) {
   assert.equal((await bridge.handle(envelope('start'))).ok, true);
   const url = 'http://127.0.0.1:' + bridge.server.address().port;
   return {
-    events, bridge,
+    events, bridge, url,
     start: (authorization, body = request, signal, road) => fetch(url + '/api/plan-trip', {
       method: 'POST', body: JSON.stringify(body), signal,
       headers: { 'content-type': 'application/json', prefer: 'respond-async', ...(authorization && { authorization }),
@@ -445,27 +445,46 @@ test('only the original receipt can cancel; releasing it waits for the valid nat
 });
 
 test('cancelling after artifact acceptance aborts only the downstream road lookup', async (t) => {
-  let entered;
+  let entered, walkCalls = 0;
   const started = new Promise((resolve) => { entered = resolve; });
   const s = await scenario(t, { roadLookup(binding, { signal }) {
     if (binding.mode !== 'walk') return null;
+    walkCalls++;
     return new Promise((complete) => entered({ binding, signal, complete }));
   } });
   const original = key(), latest = key();
   await expect(s.start(original, roadRequest, undefined, optIn), 202, waiting);
   const [event] = s.events;
   assert.equal((await s.mark(event)).ok, true);
-  const action = s.complete(event, { proposal: proposedRoute });
+  const { payload } = await s.prepare(event, { proposal: proposedRoute });
+  const action = s.bridge.handle(envelope('action', payload));
   const road = await started;
-  assert.equal((await action).received.ok, true);
+  const accepted = await action;
+  assert.equal(accepted.ok, true, accepted.error);
   await expect(s.status(original), 202, waiting);
   await expect(s.status(original, 'DELETE'), 200, cancelled);
   assert.equal(road.signal.aborted, true);
+  // Redelivering the already-accepted file stays a success confirmation,
+  // before and after the next receipt completes and replaces the
+  // temporary last-delivered ID; it must not restart the road lookup.
+  const redeliver = async (id) => {
+    const reply = await s.bridge.handle({ ...envelope('action', payload), id });
+    assert.equal(reply.request_id, id);
+    assert.deepEqual({ ok: reply.ok, result: reply.result }, { ok: true, result: accepted.result });
+  };
+  await redeliver('retry-before-next');
   await expect(s.start(latest), 202, waiting);
+  await redeliver('retry-while-next-pending');
   road.complete(success(road.binding));
   await new Promise((resume) => setImmediate(resume));
   await expect(s.status(original), 410, abandoned);
   await expect(s.status(latest), 202, waiting);
+  const newer = await s.complete(s.events[1]);
+  assert.equal(newer.received.ok, true, newer.received.error);
+  await redeliver('retry-after-next');
+  await expect(s.status(original), 410, abandoned);
+  await expect(s.status(latest), 200, { draft: newer.draft });
+  assert.equal(walkCalls, 1);
 });
 
 test('the original deadline still frees a cancelled slot without converting cancellation into timeout', async (t) => {
@@ -498,4 +517,80 @@ test('concurrent duplicate native replies share one delivery and settle the rece
   assert.equal(second.ok, true, second.error);
   assert.deepEqual(first.result, second.result);
   await expect(s.status(authorization), 200, { draft });
+});
+
+test('trusted native final failure ends only its receipt and releases the dispatch slot', async (t) => {
+  const s = await scenario(t);
+  const original = key(), another = key();
+  await expect(s.start(original), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  const fail = (overrides = {}) => s.bridge.handle(envelope('action', {
+    name: TRIP_PROGRESS_ACTION,
+    input: { message_id: event.message.id, revision: event.data.travel_plan_v1.revision,
+      task_id: 't1', state: 'failed', ...overrides },
+  }));
+  // A notice for another message, revision or task must not end this receipt.
+  for (const overrides of [{ message_id: 'another-message' }, { revision: 'older-revision' }, { task_id: 't2' }]) {
+    assert.equal((await fail(overrides)).ok, false);
+  }
+  await expect(s.status(original), 202, waiting);
+  await expect(s.start(another), 429, { error: 'itinerary_busy' });
+
+  assert.deepEqual((await fail()).result, { failed: true });
+  const terminal = await s.status(original);
+  assert.equal(terminal.headers.get(TRIP_PROGRESS_HEADER), null);
+  await expect(terminal, 502, { error: 'plan_trip_unavailable' });
+  await expect(s.start(original), 502, { error: 'plan_trip_unavailable' });
+
+  // The slot is free at once; the next receipt is unaffected by late notices
+  // or a late refusal for the failed task.
+  await expect(s.start(another), 202, waiting);
+  assert.equal((await fail()).ok, false);
+  const lateRefusal = await s.bridge.handle(envelope('action', {
+    name: 'message.reply',
+    input: { message_id: event.message.id, content: { type: 'markdown', text: 'TRIP_PLAN_UNAVAILABLE' } },
+  }));
+  assert.equal(lateRefusal.ok, true, lateRefusal.error);
+  await expect(s.status(another), 202, waiting);
+  const second = await s.complete(s.events[1], { taskId: 't2' });
+  assert.equal(second.received.ok, true, second.received.error);
+  await expect(s.status(another), 200, { draft: second.draft });
+  await expect(s.status(original), 502, { error: 'plan_trip_unavailable' });
+});
+
+test('native final failure drains a cancelled receipt without reviving it', async (t) => {
+  const s = await scenario(t);
+  const original = key(), another = key();
+  await expect(s.start(original), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  await expect(s.status(original, 'DELETE'), 200, cancelled);
+  await expect(s.start(another), 429, { error: 'itinerary_busy' });
+  const failed = await s.bridge.handle(envelope('action', {
+    name: TRIP_PROGRESS_ACTION,
+    input: { message_id: event.message.id, revision: event.data.travel_plan_v1.revision,
+      task_id: 't1', state: 'failed' },
+  }));
+  assert.deepEqual(failed.result, { failed: true });
+  await expect(s.status(original), 410, abandoned);
+  await expect(s.start(another), 202, waiting);
+});
+
+test('native final failure also ends a blocking draft request instead of its deadline', async (t) => {
+  const s = await scenario(t);
+  const response = fetch(s.url + '/api/plan-trip', {
+    method: 'POST', body: JSON.stringify(request),
+    headers: { 'content-type': 'application/json' },
+  });
+  for (let i = 0; i < 100 && s.events.length === 0; i++) await sleep(5);
+  assert.equal(s.events.length, 1);
+  const [event] = s.events;
+  const failed = await s.bridge.handle(envelope('action', {
+    name: TRIP_PROGRESS_ACTION,
+    input: { message_id: event.message.id, revision: event.data.travel_plan_v1.revision,
+      task_id: 't1', state: 'failed' },
+  }));
+  assert.deepEqual(failed.result, { failed: true });
+  await expect(response, 502, { error: 'plan_trip_unavailable' });
 });

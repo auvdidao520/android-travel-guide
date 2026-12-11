@@ -58,6 +58,8 @@ Connector 只读 OVSA 自己在 `tempDir/outbox/upload-*/` 生成的发送快照
 
 ## 测试和独立部署
 
+下方命令在源码仓库的 server 目录运行。若使用 CI 下载包，直接在解压后的目录运行 node --test 或 npm test，无需再切换到 server。下载包包含本地 HTTP、输入合同、规划工具与高德响应解析自检；这些用例均不要求凭证，也不调用真实模型或高德。
+
 ```powershell
 cd server
 node --test
@@ -110,6 +112,8 @@ CI 安装固定源码的依赖（禁用安装脚本），不会运行实际的�
 预览宿主把 `observeTripMilestones` 接到现有 OVSA `TaskManager.recordActivity` 回调，通过原生 Connector 进程发送内部 `travel.task_progress` 动作。只有已保存的原始行程事件能绑定到该 Task。创建阶段来自原生入库事件；开始阶段来自调度器进入 Worker 执行轮，不代表模型进程已启动成功、已开始生成或仍在运行。本动作不是模型工具，也没有 HTTP 写入口。宿主不接入时不会显示派工阶段，通知失败不阻塞本来的草案回传。
 
 持原回执发 `GET /api/plan-trip/status` 时，等待中的 HTTP 202 **可选**带回 `X-Travel-Native-Task: t1 created` 或 `t1 started`（`t1` 为示例）。不修改原 JSON 或初始 POST，旧版客户端可以继续使用。错误回执、原请求结束后和无有效里程碑时不返回该头。重复、迟到及旧请求不能回退或串到新请求。Android 此版尚未显示该字段；也不提供实时百分比、取消状态或跨重启恢复。
+
+同一观察者还转发原生工单的**最终失败**：宿主在 `task.reported`（`state=failed`）且工单行已为 `failed` 时，经同一内部动作发 `state=failed`，绑定原消息、工单和版本，不带 Worker 内部错误详情。Connector 据此把原回执结束为 `502 plan_trip_unavailable`（与明确拒绝相同）并立即释放派工槽，下一单可进入；已取消的回执保持 `410`，已收到合法草案的请求不受影响。单轮临时失败会在 TaskManager 内重试或换运行时，不发此通知——`task.turn_completed` 在重试判定之前触发，不能用作最终失败信号。宿主不接入观察者时，最终失败仍只能等原回执超时。用 `node server/check-ovsa-task.mjs /path/to/openviking --async --worker-tool --failure-fixture` 验证临时失败重试不提前结束、永久失败及时结束并释放槽位。
 
 ### Asynchronous map-draft receipt (local preview)
 

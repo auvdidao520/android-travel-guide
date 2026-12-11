@@ -27,11 +27,19 @@ export function nativeTravelOrigin(task, store, instance) {
  * In-process observer for the native TaskManager recordActivity hook. Install
  * only in the trusted host and use its Connector transport to send the notice.
  * Never expose this callback as a model tool or HTTP operation.
+ *
+ * Final failure is observed on task.reported with state 'failed', verified
+ * against the task row already being 'failed'. task.turn_completed fires
+ * before TaskManager decides on a transient retry or a runtime move, so it
+ * must never end a receipt; a failed report is only relayed once the task
+ * has actually ended as failed, with no draft or final reply on its way.
+ * The notice carries no Worker error detail.
  */
 export function observeTripMilestones({ tasks, store, send, instance = tripSource }) {
   return async (kind, info) => {
     const state = kind === 'task.created' ? 'created'
-      : kind === 'task.turn_started' ? 'started' : null;
+      : kind === 'task.turn_started' ? 'started'
+      : kind === 'task.reported' && info?.metadata?.state === 'failed' ? 'failed' : null;
     const id = info?.metadata?.task;
     if (!state || !nativeTravelId(id)) return false;
     try {
@@ -39,7 +47,9 @@ export function observeTripMilestones({ tasks, store, send, instance = tripSourc
       const task = tasks.get(id);
       if (!task || (state === 'created'
         ? task.status !== 'queued' || task.origin_seq !== info.inboundSeq
-        : task.status !== 'running' || task.turns !== info.metadata.turn)) return false;
+        : state === 'started'
+          ? task.status !== 'running' || task.turns !== info.metadata.turn
+          : task.status !== 'failed')) return false;
       const origin = nativeTravelOrigin(task, store, instance);
       if (!origin) return false;
       await send(TRIP_PROGRESS_ACTION, { message_id: origin.messageId, revision: origin.revision, task_id: id, state });
@@ -51,14 +61,33 @@ export function observeTripMilestones({ tasks, store, send, instance = tripSourc
   };
 }
 
+function boundTripNotice(slot, input) {
+  if (!fields(input, ['message_id', 'revision', 'task_id', 'state']) || !slot?.revision
+      || input.message_id !== slot.id || input.revision !== slot.revision || !nativeTravelId(input.task_id)) {
+    throw new Error('unknown_trip_milestone');
+  }
+  const previous = slot.receipt?.nativeMilestone;
+  if (previous && previous.id !== input.task_id) throw new Error('unknown_trip_milestone');
+}
+
 /** Store only the highest observed milestone on the same native task/receipt. */
 export function recordTripMilestone(slot, input) {
-  if (!fields(input, ['message_id', 'revision', 'task_id', 'state']) || !slot?.receipt
-      || input.message_id !== slot.id || input.revision !== slot.revision || !nativeTravelId(input.task_id)
-      || !['created', 'started'].includes(input.state)) throw new Error('unknown_trip_milestone');
+  if (!slot?.receipt || !['created', 'started'].includes(input?.state)) {
+    throw new Error('unknown_trip_milestone');
+  }
+  boundTripNotice(slot, input);
   const previous = slot.receipt.nativeMilestone;
-  if (previous && previous.id !== input.task_id) throw new Error('unknown_trip_milestone');
   if (previous?.state === 'started' || previous?.state === input.state) return { updated: false };
   slot.receipt.nativeMilestone = { id: input.task_id, state: input.state };
   return { updated: true };
+}
+
+/**
+ * Validate a trusted host's final-failure notice for the pending draft slot.
+ * The caller settles only this slot; nothing here reads Worker error detail.
+ */
+export function recordTripFailure(slot, input) {
+  if (input?.state !== 'failed') throw new Error('unknown_trip_milestone');
+  boundTripNotice(slot, input);
+  return { failed: true };
 }

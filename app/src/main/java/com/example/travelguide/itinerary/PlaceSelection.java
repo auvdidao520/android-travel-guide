@@ -18,20 +18,34 @@ final class PlaceSelection {
     record Selection(ArrayList<String> names, ArrayList<String> ids) {}
 
     static Selection normalize(List<String> names, List<String> ids, int maxPlaces) {
+        return select(names, ids, maxPlaces, true);
+    }
+
+    /**
+     * Rows offered by the place picker, deduped by original ID so the same
+     * place cannot be picked twice under two rows (which would normalize
+     * back below 3 and block sending). Display names stay as supplied;
+     * same-name branches with distinct IDs each keep their row.
+     */
+    static Selection options(List<String> names, List<String> ids, int maxOptions) {
+        return select(names, ids, maxOptions, false);
+    }
+
+    private static Selection select(List<String> names, List<String> ids, int max, boolean clean) {
         boolean paired = ids != null && names != null && ids.size() == names.size();
         ArrayList<String> keptNames = new ArrayList<>();
         ArrayList<String> keptIds = paired ? new ArrayList<>() : null;
         LinkedHashSet<String> seen = new LinkedHashSet<>();
-        if (names != null) for (int i = 0; i < names.size() && keptNames.size() < maxPlaces; i++) {
+        if (names != null) for (int i = 0; i < names.size() && keptNames.size() < max; i++) {
             String raw = names.get(i);
             if (raw == null || raw.trim().isEmpty()) continue;
             String name = raw.trim();
-            name = name.substring(0, name.offsetByCodePoints(0,
+            if (clean) name = name.substring(0, name.offsetByCodePoints(0,
                 Math.min(80, name.codePointCount(0, name.length()))));
             String id = paired ? ids.get(i) : null;
             String key = id != null && !id.trim().isEmpty() ? "id:" + id : "name:" + name;
             if (!seen.add(key)) continue;
-            keptNames.add(name);
+            keptNames.add(clean ? name : raw);
             if (paired) keptIds.add(id);
         }
         return new Selection(keptNames, keptIds);

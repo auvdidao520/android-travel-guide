@@ -80,6 +80,49 @@ final class TripMapPreviewHostTest {
             && blanks.ids().equals(List.of("poi-1", "poi-2", "poi-3")),
             "blanks skipped in lockstep and selection capped at 3");
 
+        // Issue #87 exact shape: two branches share the display name, the
+        // third differs; all three ID/name/coordinate triples survive in
+        // selection order, each exactly once, into the dispatched route.
+        var shaxian = PlaceSelection.normalize(
+            List.of("沙县小吃", "沙县小吃", "沙县小吃(IT公园13幢店)"),
+            List.of("poi-a", "poi-b", "poi-c"), 3);
+        check(shaxian.names().size() == 3 && shaxian.ids().equals(List.of("poi-a", "poi-b", "poi-c")),
+            "issue 87: same-name branches keep the selection at 3");
+        var candidates = List.of(
+            new ItineraryRoute.Stop("poi-c", "沙县小吃(IT公园13幢店)", 120.03, 30.03),
+            new ItineraryRoute.Stop("poi-a", "沙县小吃", 120.01, 30.01),
+            new ItineraryRoute.Stop("poi-b", "沙县小吃", 120.02, 30.02));
+        var dispatched = ItineraryRoute.ordered(candidates, shaxian.ids());
+        check(dispatched != null && dispatched.stops().stream().map(s -> s.id).toList()
+                .equals(List.of("poi-a", "poi-b", "poi-c"))
+            && dispatched.stops().get(0).longitude == 120.01
+            && dispatched.stops().get(1).longitude == 120.02
+            && dispatched.stops().get(2).longitude == 120.03,
+            "issue 87: dispatched route keeps each ID with its own coordinates, in order");
+
+        // The picker must not offer the same original ID twice: picking both
+        // rows plus a third place would normalize back down to 2 and block
+        // sending, the same symptom as issue #87. Same-name distinct IDs
+        // both stay pickable.
+        var options = PlaceSelection.options(
+            Arrays.asList("沙县小吃", "沙县小吃", "沙县小吃", " ", "沙县小吃(IT公园13幢店)"),
+            Arrays.asList("poi-a", "poi-a", "poi-b", "poi-x", "poi-c"), 30);
+        check(options.names().equals(List.of("沙县小吃", "沙县小吃", "沙县小吃(IT公园13幢店)"))
+            && options.ids().equals(List.of("poi-a", "poi-b", "poi-c")),
+            "picker options dedupe by original ID, not display name");
+
+        // A candidate list carrying the identical stop twice (same ID, name
+        // and coordinates) is one place, not an ambiguity that voids the
+        // whole route; conflicting coordinates for one ID still void it.
+        var withIdenticalDuplicate = new ArrayList<>(candidates);
+        withIdenticalDuplicate.add(new ItineraryRoute.Stop("poi-a", "沙县小吃", 120.01, 30.01));
+        check(ItineraryRoute.ordered(withIdenticalDuplicate, shaxian.ids()) != null,
+            "identical duplicate candidate does not void the route");
+        var withConflictingDuplicate = new ArrayList<>(candidates);
+        withConflictingDuplicate.add(new ItineraryRoute.Stop("poi-a", "沙县小吃", 121.01, 31.01));
+        check(ItineraryRoute.ordered(withConflictingDuplicate, shaxian.ids()) == null,
+            "conflicting coordinates for one ID still void the route");
+
         System.out.println("PASS_TRIP_MAP_PREVIEW " + assertions + " assertions");
     }
 

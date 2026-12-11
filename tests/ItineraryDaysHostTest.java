@@ -40,6 +40,34 @@ public final class ItineraryDaysHostTest {
         check(!two.rename(0, "以前", today.minusDays(1), route).keepsVisited(two, Set.of("A")), "visited date cannot change");
         check(two.rename(0, "之前", today, route).keepsVisited(two, Set.of("A")), "metadata name allowed");
         check(two.removeEmpty(1, route).days.size() == 1, "drop empty day");
+        // Issue #97: removing an empty day before a visited stop's day only
+        // shifts its index; the visited day itself (name/date/stops) is intact.
+        var dayAfter = tomorrow.plusDays(1);
+        var three = two.add("第三天", dayAfter, route).move("A", 2, route);
+        var dropped = three.removeEmpty(1, route);
+        check(dropped.keepsVisited(three, Set.of("A")), "remove empty day before dated visited day");
+        check(dropped.days.get(dropped.dayOf("A")).date.equals(dayAfter)
+            && dropped.days.get(0).stopIds.equals(List.of("B", "C")), "visited date and other stops unchanged");
+        var undated = original.add("第二天", null, route).add("第三天", null, route).move("A", 2, route);
+        check(undated.removeEmpty(1, route).keepsVisited(undated, Set.of("A")),
+            "remove empty day before undated visited day");
+        check(three.rename(2, "改名", dayAfter, route).removeEmpty(1, route).keepsVisited(three, Set.of("A")),
+            "rename visited day and remove empty day before it");
+        check(dropped.add("第四天", dayAfter.plusDays(1), route).keepsVisited(three, Set.of("A")),
+            "remove empty day before visited day, then add a day");
+        var emptied = two.move("A", 1, route).move("B", 1, route).move("C", 1, route);
+        check(emptied.removeEmpty(0, route).keepsVisited(two.move("A", 1, route), Set.of("A")),
+            "remove day emptied of unvisited stops before visited day");
+        // Genuinely moving a visited stop to another day stays blocked,
+        // including between undated days and into an earlier empty day.
+        var undatedTwo = original.add("第二天", null, route);
+        check(!undatedTwo.move("A", 1, route).keepsVisited(undatedTwo, Set.of("A")),
+            "visited stop cannot move to a later undated day");
+        var visitedLater = undatedTwo.move("B", 1, route).move("A", 1, route).move("C", 1, route);
+        check(!visitedLater.move("A", 0, route).keepsVisited(visitedLater, Set.of("A")),
+            "visited stop cannot move into an earlier empty undated day");
+        check(!three.move("A", 1, route).keepsVisited(three, Set.of("A")),
+            "visited stop cannot move into an earlier empty dated day");
         rejects(() -> moved.removeEmpty(1, route));
         rejects(() -> two.add("错误", today, route));
         rejects(() -> two.add("  ", null, route));

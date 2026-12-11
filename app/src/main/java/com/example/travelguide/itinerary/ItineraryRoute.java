@@ -48,7 +48,13 @@ public final class ItineraryRoute {
         Map<String, Stop> byId = new HashMap<>();
         Set<String> ambiguous = new HashSet<>();
         for (Stop candidate : candidates) {
-            if (candidate != null && byId.putIfAbsent(candidate.id, candidate) != null) {
+            if (candidate == null) continue;
+            Stop prior = byId.putIfAbsent(candidate.id, candidate);
+            // The identical stop listed twice is one place; only a same-ID
+            // candidate disagreeing on name or coordinates is ambiguous.
+            if (prior != null && (!prior.name.equals(candidate.name)
+                    || prior.longitude != candidate.longitude
+                    || prior.latitude != candidate.latitude)) {
                 ambiguous.add(candidate.id);
             }
         }
