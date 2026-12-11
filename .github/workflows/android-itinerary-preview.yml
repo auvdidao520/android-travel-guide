@@ -99,8 +99,12 @@ jobs:
           root = ET.parse("/tmp/ui.xml")
           for node in root.iter("node"):
               query = sys.argv[1]
-              matched = (node.attrib.get("class") == query[7:]) if query.startswith("@class:") else (
-                  query in (node.attrib.get("text"), node.attrib.get("content-desc")))
+              if query.startswith("@class:"):
+                  matched = node.attrib.get("class") == query[7:]
+              elif query.startswith("@prefix:"):
+                  matched = node.attrib.get("text", "").startswith(query[8:])
+              else:
+                  matched = query in (node.attrib.get("text"), node.attrib.get("content-desc"))
               if matched:
                   x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
                   if x2 > x1 and y2 > y1:
@@ -119,6 +123,7 @@ jobs:
               fi
               sleep 1
             done
+            echo "UI node not found: $1" >&2
             return 1
           }
           # Absence only counts on a successfully dumped hierarchy, so a failed
@@ -216,7 +221,7 @@ jobs:
           find_text '美食'
           find_text '住宿'
           tap_text '美食'
-          find_text '示例：餐饮（杭州固定数据，不是实时结果）'
+          find_text '@prefix:示例：餐饮（杭州固定数据，不是实时结果） · '
           adb shell input keyevent 4
           tap_text '对话'
           find_text '今天想怎么逛？'
@@ -341,8 +346,9 @@ jobs:
           adb shell am instrument -w -e map_draft true com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/map-draft-result.txt
           grep -F PASS_MAP_DRAFT_CONVERSATION /tmp/map-draft-result.txt
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: android-itinerary-preview
           path: preview/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
