@@ -584,6 +584,10 @@ public final class ItineraryActivity extends Activity {
         plannedRoute = edit;
         // Recommendations for the original order are no longer current.
         rows = draftRows(edit);
+        // The map gets the same edited route (#123): changed legs lose their
+        // old-direction road at once and are re-queried when the map shows
+        // them. Cancelling returns above, leaving the drawn trip untouched.
+        TripMapPreview.publishEdited(edit);
         showBottom();
     }
 

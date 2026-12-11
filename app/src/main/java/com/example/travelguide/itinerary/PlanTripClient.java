@@ -77,10 +77,30 @@ final class PlanTripClient {
         long deadline=System.nanoTime()+TIMEOUT_MS*1_000_000L;
         try {
             // Do not resend the POST. Poll only the exact capability formed for this submission.
-            call(submit,authorization,request,deadline,progress);
+            boolean pollImmediately=false;
+            try {
+                call(submit,authorization,request,deadline,progress);
+            } catch (OvsaClient.Failure explicitRejection) {
+                // The server answered with a definite HTTP status: report
+                // it at once, never poll a receipt it refused.
+                throw explicitRejection;
+            } catch (IOException | JSONException uncertain) {
+                // No definite answer (the accepted 202 body stalled past
+                // the read timeout, the connection dropped, the reply was
+                // truncated): the submission may already be accepted, so
+                // keep the original receipt and ask it directly, exactly
+                // like AsyncMapDraft.startOnce. If the receipt does not
+                // exist, the GET's own status says so below; acceptance
+                // is never assumed here.
+                if (System.nanoTime()>=deadline) throw new SocketTimeoutException();
+                pollImmediately=true;
+            }
             while (true) {
                 if (Thread.interrupted()) throw new InterruptedException();
-                Thread.sleep(Math.min(2_000, OvsaClient.remaining(deadline)));
+                // After an uncertain submission the receipt is checked at
+                // once; a confirmed submission keeps the 2 s pacing.
+                if (pollImmediately) pollImmediately=false;
+                else Thread.sleep(Math.min(2_000, OvsaClient.remaining(deadline)));
                 JSONObject result;
                 try {
                     result=call(status,authorization,null,deadline,progress);
@@ -101,7 +121,7 @@ final class PlanTripClient {
             }
         } catch (SocketTimeoutException e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT,0);
-        } catch (JSONException | java.nio.charset.CharacterCodingException | StackOverflowError e) {
+        } catch (JSONException | StackOverflowError e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REPLY,200);
         }
     }
