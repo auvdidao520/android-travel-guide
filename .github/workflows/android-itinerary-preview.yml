@@ -12,6 +12,8 @@ on:
       - 'app/src/main/java/com/example/travelguide/MainActivity.java'
       - 'app/src/main/java/com/example/travelguide/DeviceProfileActivity.java'
       - 'app/src/androidTest/**'
+      - 'tests/map-draft-ci-fixture.mjs'
+      - 'app/build.gradle'
       - '.github/workflows/android-itinerary-preview.yml'
   workflow_dispatch:
 
@@ -263,13 +265,25 @@ jobs:
           adb shell pkill -INT -x screenrecord || true
           wait "$recorder" || true
           adb pull /sdcard/travel-navigation.mp4 preview/06-navigation.mp4 || true
+      - name: Checkout the tested native receipt backend
+        uses: actions/checkout@v4
+        with:
+          repository: auvdidao520/android-travel-guide
+          ref: 73a846140d30543083d4be3555e099e0c49952e8
+          path: .receipt-fixture
+          persist-credentials: false
       - name: Verify edit and explicit save of a map draft
         run: |
           set -euo pipefail
-          sh ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PovsaMapDraftUrl=http://127.0.0.1:9096/api/plan-trip
-          node tests/map-draft-ci-fixture.mjs &
+          sh ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PovsaMapDraftUrl=http://127.0.0.1:9096/api/plan-trip -PovsaAsyncMapDraft=true
+          node tests/map-draft-ci-fixture.mjs .receipt-fixture/server/bridge.mjs &
           fixture=$!
           trap 'kill "$fixture" 2>/dev/null || true' EXIT
+          for tick in {1..30}; do
+            if curl -fsS http://127.0.0.1:9096/test/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:9096/test/health >/dev/null
           adb reverse tcp:9096 tcp:9096
           adb install -r app/build/outputs/apk/debug/app-debug.apk
           adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk

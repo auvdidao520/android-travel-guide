@@ -1,9 +1,11 @@
 package com.example.travelguide.itinerary;
 
 import android.app.Activity;
+import android.app.Application;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
@@ -17,6 +19,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
@@ -25,9 +29,10 @@ final class MapDraftFlowCheck {
 
     MapDraftFlowCheck(Instrumentation test) { this.test = test; }
 
-    void run() throws IOException {
+    void run() throws IOException, InterruptedException {
         Context app = test.getTargetContext();
-        require(BuildConfig.DEBUG && "http://127.0.0.1:9096/api/plan-trip".equals(BuildConfig.OVSA_MAP_DRAFT_URL),
+        require(BuildConfig.DEBUG && BuildConfig.OVSA_ASYNC_MAP_DRAFT
+                && "http://127.0.0.1:9096/api/plan-trip".equals(BuildConfig.OVSA_MAP_DRAFT_URL),
             "test requires dedicated debug loopback build");
         require(entries(app).isEmpty(), "test must run on a fresh installation");
 
@@ -40,13 +45,28 @@ final class MapDraftFlowCheck {
             submit(chat, "坐标异常");
             waitFor(chat, "行程返回不完整，请重试。", false);
 
+            submit(chat, "回执未知");
+            waitFor(chat, "找不到上次回执，无法确认任务结果。未重新发送。", false);
+            require(fixtureStatus("GET", "missing-once") == 200, "unknown receipt is not re-submitted");
+
+            submit(chat, "旋转及重连");
+            waitFor(chat, "已受理，等待行程草案…", false);
+            chat = recreate(chat);
+            require(fixtureStatus("POST", "begin-reconnect") == 204, "drop polling connections");
+            waitFor(chat, "连接中断，正在查询同一回执…", false);
+            require(fixtureStatus("GET", "rotated-once") == 200, "recreating chat cannot start a second HTTP POST");
+            require(fixtureStatus("POST", "finish-rotation") == 204, "reconnect and release the same native draft");
+            waitFor(chat, "Vika 地图草案", false);
+            require(entries(app).isEmpty(), "recovered drafts are not saved automatically");
+
             submit(chat, "旧请求");
-            waitFor(chat, "正在规划…", false);
+            waitFor(chat, "已受理，等待行程草案…", false);
             for (int i = 0; i < 30 && fixtureStatus("GET", "old-in-flight") != 200; i++) SystemClock.sleep(50);
             require(fixtureStatus("GET", "old-in-flight") == 200, "old request must be on the wire");
-            test.runOnMainSync(() -> chat.onNewIntent(selection(List.of(b, c))));
-            submit(chat, "按顺序试跑");
+            ItineraryActivity current = chat;
+            test.runOnMainSync(() -> current.onNewIntent(selection(List.of(b, c))));
             require(fixtureStatus("POST", "release-old") == 204, "let the earlier reply arrive");
+            submit(chat, "按顺序试跑");
             waitFor(chat, "Vika 地图草案", false);
             waitFor(chat, "丙测试点", false);
             // The context panel follows the draft order, not the original selection.
@@ -100,6 +120,33 @@ final class MapDraftFlowCheck {
         }
     }
 
+    private ItineraryActivity recreate(ItineraryActivity old) throws InterruptedException {
+        var ready = new CountDownLatch(1);
+        var newPage = new AtomicReference<ItineraryActivity>();
+        Application app = old.getApplication();
+        Application.ActivityLifecycleCallbacks observer = new Application.ActivityLifecycleCallbacks() {
+            @Override public void onActivityCreated(Activity a, Bundle state) { }
+            @Override public void onActivityStarted(Activity a) { }
+            @Override public void onActivityResumed(Activity a) {
+                if (a != old && a instanceof ItineraryActivity) {
+                    newPage.set((ItineraryActivity) a);
+                    ready.countDown();
+                }
+            }
+            @Override public void onActivityPaused(Activity a) { }
+            @Override public void onActivityStopped(Activity a) { }
+            @Override public void onActivitySaveInstanceState(Activity a, Bundle out) { }
+            @Override public void onActivityDestroyed(Activity a) { }
+        };
+        test.runOnMainSync(() -> { app.registerActivityLifecycleCallbacks(observer); old.recreate(); });
+        try {
+            require(ready.await(10, TimeUnit.SECONDS), "chat must recreate");
+            return newPage.get();
+        } finally {
+            test.runOnMainSync(() -> app.unregisterActivityLifecycleCallbacks(observer));
+        }
+    }
+
     private static int fixtureStatus(String method, String command) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL("http://127.0.0.1:9096/test/" + command)
             .openConnection(java.net.Proxy.NO_PROXY);
@@ -142,7 +189,7 @@ final class MapDraftFlowCheck {
     }
 
     private View waitFor(Activity activity, Predicate<View> match, String label) {
-        long expires = SystemClock.elapsedRealtime() + 10_000;
+        long expires = SystemClock.elapsedRealtime() + 14_000;
         do {
             View view = find(activity, match);
             if (view != null) return view;

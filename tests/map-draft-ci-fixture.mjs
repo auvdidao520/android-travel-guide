@@ -1,56 +1,127 @@
-// Test-only loopback server. Never deploy this or present it as a model/road integration.
-import { createServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
+// Test stub for the Worker only; the HTTP endpoints are the pinned Connector implementation.
+import { createServer, request as httpRequest } from 'node:http';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { buildPlanTripDraft } from '../server/plan-trip-contract.mjs';
-let releaseOld;
 
-createServer(async (req, res) => {
-  if (req.method === 'GET' && req.url === '/test/old-in-flight') {
-    return res.writeHead(releaseOld ? 200 : 404).end();
-  }
-  if (req.method === 'POST' && req.url === '/test/release-old') {
-    releaseOld?.();
-    return res.writeHead(204).end();
-  }
-  if (req.method !== 'POST' || req.url !== '/api/plan-trip') {
-    res.writeHead(404).end();
-    return;
-  }
+const { createBridge } = await import(pathToFileURL(resolve(process.argv[2])));
+const root = await mkdtemp(join(tmpdir(), 'async-draft-device-test-'));
+const outbox = join(root, 'outbox');
+await mkdir(outbox);
+const frames = new Map(), authorizationFor = new Map(), submissions = new Map();
+const frame = (operation, payload) => ({ type: 'REQUEST', protocol_version: '0.2', id: operation, operation, payload });
+let dropPolls = false, droppedPolls = 0;
+let bridge;
+async function complete(goal, event, request, revision) {
+  const stops = request.selectedPlaces.map(({ placeId }) => ({ placeId })).reverse();
+  const proposalText = JSON.stringify({ stops, modes: stops.slice(1).map(() => 'walk'), notes: [] });
+  const draft = buildPlanTripDraft({ request, proposalText, revision });
+  const path = join(await mkdtemp(join(outbox, 'upload-')), 'map-draft.json');
+  await writeFile(path, JSON.stringify({ taskId: 't1', draft }));
+  const result = await bridge.handle(frame('action', {
+    name: 'message.reply', input: { message_id: event.message.id, content: { type: 'file', name: 'map-draft.json', path } },
+  }));
+  if (!result.ok) throw new Error(result.error);
+  frames.delete(goal);
+}
+
+bridge = createBridge({ artifactTempDir: root, port: 0, emit(event) {
+  const { request, revision } = JSON.parse(event.content.text.split('\n').at(-1));
+  const goal = request.goal;
+  const release = () => complete(goal, event, request, revision);
+  frames.set(goal, release);
+  if (!['旧请求', '旋转及重连', '回执未知'].includes(goal)) return release();
+} });
+if (!(await bridge.handle(frame('start'))).ok) throw new Error('cannot start real test Connector');
+const port = bridge.server.address().port;
+const respond = (res, status, value) => {
+  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+};
+
+const proxy = createServer(async (req, res) => {
+  const goal = authorizationFor.get(req.headers.authorization);
   try {
-    let raw = '';
-    for await (const chunk of req) {
-      raw += chunk;
-      if (raw.length > 8_192) return res.writeHead(413).end();
+    if (req.url === '/test/health') return respond(res, 200, {});
+    if (req.url === '/test/old-in-flight') return respond(res, frames.has('旧请求') ? 200 : 404, {});
+    if (req.url === '/test/release-old') {
+      await frames.get('旧请求')?.();
+      return res.writeHead(204).end();
     }
-    const request = JSON.parse(raw);
-    const stops = request.selectedPlaces.map(({ placeId }) => ({ placeId })).reverse();
-    if (request.goal === '道路已返回' && stops.length) stops[0] = { ...stops[0], note: '先看湖边日落' };
-    const proposalText = JSON.stringify({ stops, modes: stops.slice(1).map(() => 'walk'), notes: [] });
-    const revision = randomUUID();
-    // '道路已返回' exercises the ready-leg contract: trusted evidence for the first
-    // leg, and evidence that fails validation for the second (when present), which
-    // the contract reports as unavailable. Other goals stay pending.
-    const byId = new Map(request.selectedPlaces.map((place) => [place.placeId, place]));
-    const evidence = (index, durationSeconds) => {
-      const from = byId.get(stops[index].placeId), to = byId.get(stops[index + 1].placeId);
-      const endpoint = ({ placeId, longitude, latitude }) => ({ placeId, longitude, latitude });
-      return { revision, coordinateSystem: 'GCJ-02', from: endpoint(from), to: endpoint(to),
-        mode: 'walk', status: 'ready',
-        geometry: [[from.longitude, from.latitude], [to.longitude, to.latitude]], durationSeconds };
-    };
-    const trustedRoadResults = request.goal !== '道路已返回' || stops.length < 2 ? []
-      : [evidence(0, 1500), ...(stops.length > 2 ? [evidence(1, 0)] : [])];
-    const draft = buildPlanTripDraft({ request, proposalText, revision, trustedRoadResults });
-    if (request.goal === '旧请求') {
-      await new Promise((done) => {
-        const limit = setTimeout(done, 12000);
-        releaseOld = () => { clearTimeout(limit); done(); };
+    if (req.url === '/test/rotated-once') {
+      return respond(res, submissions.get('旋转及重连') === 1 ? 200 : 409, {});
+    }
+    if (req.url === '/test/begin-reconnect') {
+      dropPolls = true;
+      return res.writeHead(204).end();
+    }
+    if (req.url === '/test/finish-rotation') {
+      if (!frames.has('旋转及重连') || droppedPolls === 0) return respond(res, 409, {});
+      dropPolls = false;
+      await frames.get('旋转及重连')();
+      return res.writeHead(204).end();
+    }
+    if (req.url === '/test/missing-once') {
+      return respond(res, submissions.get('回执未知') === 1 ? 200 : 409, {});
+    }
+    if (req.url === '/api/plan-trip/status' && req.method === 'GET') {
+      if (goal === '回执未知') {
+        await frames.get(goal)?.();
+        return respond(res, 404, { error: 'trip_receipt_unknown' });
+      }
+      if (goal === '旋转及重连' && dropPolls) {
+        droppedPolls++;
+        req.socket.destroy();
+        return;
+      }
+    }
+    let body;
+    if (req.url === '/api/plan-trip' && req.method === 'POST') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      body = Buffer.concat(chunks);
+      const { goal } = JSON.parse(body);
+      submissions.set(goal, (submissions.get(goal) ?? 0) + 1);
+      authorizationFor.set(req.headers.authorization, goal);
+    }
+    const upstream = httpRequest({ host: '127.0.0.1', port, path: req.url, method: req.method, headers: req.headers }, (reply) => {
+      if (!['坐标异常', '道路已返回'].includes(goal) || reply.statusCode !== 200 || req.url !== '/api/plan-trip/status') {
+        res.writeHead(reply.statusCode, reply.headers);
+        reply.pipe(res);
+        return;
+      }
+      const chunks = [];
+      reply.on('data', (chunk) => chunks.push(chunk));
+      reply.on('end', () => {
+        const output = JSON.parse(Buffer.concat(chunks));
+        if (goal === '坐标异常') {
+          output.draft.stops[0].longitude += 0.01;
+        } else {
+          // The pinned Connector cannot authenticate road evidence in a draft
+          // file, so inject the ready leg at this HTTP layer, as the earlier
+          // sync fixture did: trusted evidence for the first leg plus the
+          // per-stop note, exercising the client's ready-leg rendering.
+          const [from, to] = output.draft.stops;
+          from.note = '先看湖边日落';
+          Object.assign(output.draft.legs[0], {
+            status: 'ready',
+            geometry: [[from.longitude, from.latitude], [to.longitude, to.latitude]],
+            durationSeconds: 1500,
+          });
+        }
+        respond(res, 200, output);
       });
-      releaseOld = undefined;
-    }
-    if (request.goal === '坐标异常') draft.stops[0].longitude += 0.01;
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ draft }));
-  } catch {
-    res.writeHead(400).end();
-  }
+    });
+    upstream.on('error', () => { if (!res.headersSent) respond(res, 502, {}); else res.destroy(); });
+    res.on('close', () => { if (!res.writableFinished) upstream.destroy(); });
+    upstream.end(body);
+  } catch { if (!res.headersSent) respond(res, 400, {}); }
 }).listen(9096, '127.0.0.1');
+
+process.once('SIGTERM', async () => {
+  proxy.close();
+  proxy.closeAllConnections();
+  await bridge.close();
+  await rm(root, { recursive: true, force: true });
+});
