@@ -27,7 +27,7 @@ PLACES = (ROOT / 'app/src/main/java/com/example/travelguide/places/PlacesActivit
 
 class SavedPlaceLinks(unittest.TestCase):
     def test_invalid_place_is_skipped_individually(self):
-        body = re.search(r'forNotebook.*?\n    }', LINKS, re.S).group(0)
+        body = re.search(r'List<NotesStore\.Pin> forNotebook\(.*?\n    }', LINKS, re.S).group(0)
         self.assertIn('catch (IllegalArgumentException ignored)', body)
         self.assertIn('new NotesStore.Pin(place.id, pinLabel(place.name))', body)
 
@@ -49,7 +49,7 @@ class SavedPlaceLinks(unittest.TestCase):
         # 101/104 saved places count as 101/104, not the 100-pin cap; and
         # no coordinates filter, which the saved list does not apply either.
         self.assertIn('List<Place> marks = store.list();', PLACES)
-        body = re.search(r'savedCount.*?\n    }', LINKS, re.S).group(0)
+        body = re.search(r'int savedCount\(.*?\n    }', LINKS, re.S).group(0)
         self.assertIn('return db.list().size();', body)
         self.assertNotIn('100', body)
         self.assertNotIn('hasCoordinates', body)

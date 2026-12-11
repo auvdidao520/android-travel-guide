@@ -16,6 +16,18 @@ import java.util.List;
 public final class SavedPlaceLinks {
     private SavedPlaceLinks() {}
 
+    /**
+     * Exact saved-places total, matching the list PlacesActivity renders.
+     * forNotebook() is not a total: it drops places without coordinates and
+     * stops at the 100-pin notebook cap, so counting it under-reported any
+     * collection over 100 (issue #172).
+     */
+    public static int savedCount(Context app) throws JSONException {
+        try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
+            return db.list().size();
+        }
+    }
+
     public static List<NotesStore.Pin> forNotebook(Context app) throws JSONException {
         List<NotesStore.Pin> pins = new ArrayList<>();
         try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
