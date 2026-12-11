@@ -131,6 +131,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanRow.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanTripClient.java \
+            app/src/main/java/com/example/travelguide/itinerary/AsyncPlanTrip.java \
             app/src/main/java/com/example/travelguide/itinerary/AsyncMapDraft.java \
             app/src/main/java/com/example/travelguide/itinerary/TripMapPreview.java \
             app/src/main/java/com/example/travelguide/itinerary/PlannerEntry.java \
