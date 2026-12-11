@@ -423,6 +423,58 @@ final class TripMapPreviewHostTest {
                 .contains(PlanRow.transport("建议打车 · 路线待查询")),
             "issue 148: unchanged pending leg keeps its mode and pending state");
 
+        // Issue #162: the changed leg's fresh road result must reach the
+        // session rows, not only the map geometry. While it is pending the
+        // session says so; once the query lands, the leg shows the mode it
+        // was queried in and the real duration; a failed query says no
+        // road was found instead of inventing a time. The untouched leg
+        // keeps its label throughout, and a stale draft syncs nothing.
+        TripMapPreview.clear();
+        TripMapPreview.publish(taxiDraft);
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(replacedFirst), "issue 162: edit published");
+        var editedPreview = TripMapPreview.take();
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, editedPreview).equals(List.of(
+                PlanRow.stop("杭州植物园"),
+                PlanRow.transport("建议步行 · 路线待查询"),
+                PlanRow.stop("灵隐寺"),
+                PlanRow.transport("建议打车 · 高德约 7 分钟"),
+                PlanRow.stop("龙井村"))),
+            "issue 162: pending new leg is labelled pending, untouched leg kept");
+        var lineGarden = new TripMapPreview.Line("garden", "lingyin", true,
+            List.of(new TripMapPreview.Point(30.26, 120.12),
+                    new TripMapPreview.Point(30.24, 120.10)));
+        check(TripMapPreview.publishRoadResult(editedPreview,
+                editedPreview.pendingRoads().get(0), List.of(lineGarden), 420),
+            "issue 162: queried road with duration accepted");
+        TripMapPreview.take();
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
+                .equals(List.of(
+                    PlanRow.stop("杭州植物园"),
+                    PlanRow.transport("建议步行 · 高德约 7 分钟"),
+                    PlanRow.stop("灵隐寺"),
+                    PlanRow.transport("建议打车 · 高德约 7 分钟"),
+                    PlanRow.stop("龙井村"))),
+            "issue 162: session rows gain the new leg mode and real duration");
+        check(PlanRow.withRoadResults(westRoute, taxiDraft.rows(),
+                TripMapPreview.retained()) == null,
+            "issue 162: a stale draft's rows are not synced from the edited preview");
+
+        // Same edit, query finds no road: explicit unavailable, no time.
+        TripMapPreview.clear();
+        TripMapPreview.publish(taxiDraft);
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(replacedFirst), "issue 162: edit republished");
+        var failedPreview = TripMapPreview.take();
+        check(TripMapPreview.publishRoadResult(failedPreview,
+                failedPreview.pendingRoads().get(0), List.of(), 0),
+            "issue 162: unavailable road result accepted");
+        TripMapPreview.take();
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
+                .contains(PlanRow.transport("建议步行 · 暂无高德路线")),
+            "issue 162: failed query is labelled unavailable without a fabricated duration");
+        TripMapPreview.clear();
+
         // Rows that do not align with the pre-edit route (or are absent) are
         // never trusted to attribute a label to a leg: names only.
         var misaligned = List.of(PlanRow.stop("别处"), PlanRow.transport("建议打车 · 高德约 7 分钟"),
