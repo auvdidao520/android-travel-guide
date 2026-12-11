@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteConstraintException;
 import android.database.sqlite.SQLiteOpenHelper;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -189,7 +190,18 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         row.put("created_at", trip.createdAt);
         row.put("route_edited", trip.routeEdited ? 1 : 0);
         if (trip.route != null) row.put("route_json", trip.route.toJson());
-        return getWritableDatabase().insertOrThrow("trips", null, row);
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            long id = db.insertOrThrow("trips", null, row);
+            // The copy carries the file's visit progress under its own new id;
+            // the source record's marks are never touched (#132).
+            for (String stopId : trip.visited) ItineraryVisitRows.set(db, id, stopId, true);
+            db.setTransactionSuccessful();
+            return id;
+        } finally {
+            db.endTransaction();
+        }
     }
 
     boolean updateRoute(long id, String expectedJson, ItineraryRoute edited) {
@@ -249,8 +261,21 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         final boolean routeEdited;
 
         ItineraryExchange.Trip forExchange() throws ItineraryExchange.BadFile {
+            return forExchange(Set.of());
+        }
+
+        ItineraryExchange.Trip forExchange(Set<String> visited) throws ItineraryExchange.BadFile {
             if (routeJson != null && route == null) throw new ItineraryExchange.BadFile(ItineraryExchange.Problem.INVALID);
-            return new ItineraryExchange.Trip(title, preferences, snapshot, demo, createdAt, routeEdited, route);
+            // Only marks for stops still on the route travel; a stale mark for a
+            // removed stop is local residue, not progress on this route.
+            Set<String> marks = new HashSet<>();
+            if (route != null && visited != null) {
+                for (ItineraryRoute.Stop stop : route.stops()) {
+                    if (visited.contains(stop.id)) marks.add(stop.id);
+                }
+            }
+            return new ItineraryExchange.Trip(title, preferences, snapshot, demo, createdAt, routeEdited, route,
+                marks);
         }
 
         public Entry(String title, String preferences, String snapshot, boolean demo, long createdAt) {

@@ -333,7 +333,7 @@ public final class ItineraryHistoryActivity extends Activity {
                 // day-scheduled trip would silently drop its layout, so refuse.
                 dayLayout = ItineraryDayStore.hasSchedule(store, id);
                 DeviceItineraryStore.Entry item = dayLayout ? null : store.get(id);
-                if (item != null) data = ItineraryExchange.encode(item.forExchange());
+                if (item != null) data = ItineraryExchange.encode(item.forExchange(store.visits(id)));
             } catch (IOException | RuntimeException ignored) { /* Report without exposing saved text. */ }
             byte[] prepared = data;
             boolean refusedForLayout = dayLayout;
