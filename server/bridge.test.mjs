@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { request as httpRequest } from 'node:http';
 import { createBridge, runConnector } from './bridge.mjs';
 import { buildPlanTripDraft } from './plan-trip-contract.mjs';
 import { validateReply } from './contract.mjs';
@@ -265,4 +266,90 @@ test('concurrent duplicate draft replies share one delivery instead of failing t
   const delivered = await response;
   assert.equal(delivered.status, 200);
   assert.deepEqual(await delivered.json(), { draft });
+});
+
+test('accept a case-insensitive localhost Host header', async (t) => {
+  const { bridge } = await start(t);
+  const port = bridge.server.address().port;
+  const status = await new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: '127.0.0.1', port, path: '/health', headers: { host: `LOCALHOST:${port}` } },
+      (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }
+    );
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(status, 200);
+});
+
+test('oversized protocol line settles the pending request with 502 instead of hanging', async (t) => {
+  const { itinerary, event, bridge } = await start(t);
+  const result = itinerary();
+  const sent = await event();
+  const huge = JSON.stringify(answer(sent.message.id, 'x'.repeat(64_001)));
+  assert.ok(huge.length > 64_000);
+  const res = bridge.handleOversizedLine(huge);
+  assert.equal(res.type, 'RESULT');
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'request_too_large');
+  await checkError(await result, 502, 'ovsa_reply_too_large');
+  // The slot is free again: a fresh trip is accepted and can be answered.
+  const retry = itinerary();
+  const resent = await event();
+  await bridge.handle(answer(resent.message.id, JSON.stringify(fixture)));
+  assert.equal((await retry).status, 200);
+});
+
+test('oversized replies from the previous trip and unrelated operations do not finish the current trip', async (t) => {
+  const { itinerary, event, bridge } = await start(t);
+  const first = itinerary();
+  const previous = await event();
+  await bridge.handle(answer(previous.message.id, JSON.stringify(fixture)));
+  assert.equal((await first).status, 200);
+
+  const result = itinerary();
+  const current = await event();
+  const large = 'x'.repeat(64_001);
+  for (const operation of [answer(previous.message.id, large), req('pause', { note: large })]) {
+    assert.deepEqual(bridge.handleOversizedLine(JSON.stringify(operation)), {
+      protocol_version: '0.2', type: 'RESULT', request_id: operation.id, ok: false, error: 'request_too_large'
+    });
+    await checkError(await itinerary(), 429, 'itinerary_busy');
+  }
+  await bridge.handle(answer(current.message.id, JSON.stringify(fixture)));
+  const response = await result;
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), fixture);
+});
+
+test('unparseable or over-budget diagnostics cannot settle an itinerary', async (t) => {
+  const { itinerary, event, bridge } = await start(t);
+  const result = itinerary();
+  const current = await event();
+  const broken = JSON.stringify(answer(current.message.id, 'x'.repeat(64_001))).slice(0, -1);
+  const overBudget = JSON.stringify(answer(current.message.id, 'x'.repeat(128 * 1024)));
+  for (const line of [broken, overBudget]) {
+    assert.equal(bridge.handleOversizedLine(line), undefined);
+    await checkError(await itinerary(), 429, 'itinerary_busy');
+  }
+  await bridge.handle(answer(current.message.id, JSON.stringify(fixture)));
+  assert.equal((await result).status, 200);
+});
+
+test('oversized stdin line gets an error RESULT, not silence', async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  const flow = runConnector({ input, output, port: 0 });
+  const lines = createInterface({ input: output })[Symbol.asyncIterator]();
+  const huge = JSON.stringify({ ...req('action'), payload: { blob: 'x'.repeat(64_001) } });
+  input.write(huge + '\n');
+  const res = JSON.parse((await lines.next()).value);
+  assert.equal(res.type, 'RESULT');
+  assert.equal(res.request_id, 'action');
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'request_too_large');
+  input.write(JSON.stringify(req('stop')) + '\n');
+  assert.equal(JSON.parse((await lines.next()).value).ok, true);
+  await flow;
+  output.end();
+  await lines.return();
 });

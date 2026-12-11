@@ -1,0 +1,206 @@
+package com.example.travelguide.itinerary;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONTokener;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+
+/** One complete single-day history entry, intentionally independent of account/device identity. */
+final class ItineraryExchange {
+    static final int MAX_BYTES = 96 * 1024;
+    private static final String FORMAT = "android-travel-guide/itinerary";
+    private static final int VERSION = 1;
+    private static final long MAX_DATE = 253402300799999L; // 9999-12-31
+    private static final String[] FIELDS = {
+        "format", "version", "title", "preferences", "snapshot", "demo", "createdAt", "routeEdited", "stops"
+    };
+    private static final String[] STOP_FIELDS = {"id", "name", "lon", "lat"};
+
+    private ItineraryExchange() {}
+
+    enum Problem { TOO_LARGE, INVALID, VERSION }
+
+    static final class BadFile extends IOException {
+        final Problem problem;
+        BadFile(Problem problem) { super(problem.name()); this.problem = problem; }
+    }
+
+    static final class Trip {
+        final String title, preferences, snapshot;
+        final boolean demo, routeEdited;
+        final long createdAt;
+        final ItineraryRoute route;
+
+        Trip(String title, String preferences, String snapshot, boolean demo, long createdAt,
+                boolean routeEdited, ItineraryRoute route) throws BadFile {
+            this.title = validText(title, 500, false);
+            this.preferences = validText(preferences, 500, true);
+            this.snapshot = validText(snapshot, 10_000, false);
+            if (createdAt <= 0 || createdAt > MAX_DATE || (demo && route != null)
+                    || (routeEdited && route == null)) throw new BadFile(Problem.INVALID);
+            if (route != null) for (ItineraryRoute.Stop stop : route.stops()) {
+                validText(stop.id, 128, false);
+                validText(stop.name, 160, false);
+            }
+            this.demo = demo;
+            this.createdAt = createdAt;
+            this.routeEdited = routeEdited;
+            this.route = route;
+        }
+    }
+
+    static byte[] encode(Trip trip) throws BadFile {
+        try {
+            Object stops = trip.route == null ? JSONObject.NULL : new JSONArray(trip.route.toJson());
+            JSONObject json = new JSONObject().put("format", FORMAT).put("version", VERSION)
+                .put("title", trip.title).put("preferences", trip.preferences).put("snapshot", trip.snapshot)
+                .put("demo", trip.demo).put("createdAt", trip.createdAt)
+                .put("routeEdited", trip.routeEdited).put("stops", stops);
+            ByteBuffer bytes = StandardCharsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).encode(CharBuffer.wrap(json.toString()));
+            if (bytes.remaining() > MAX_BYTES) throw new BadFile(Problem.TOO_LARGE);
+            byte[] payload = new byte[bytes.remaining()];
+            bytes.get(payload);
+            return payload;
+        } catch (JSONException | CharacterCodingException invalid) {
+            throw new BadFile(Problem.INVALID);
+        }
+    }
+
+    static Trip read(InputStream input) throws IOException {
+        if (input == null) throw new BadFile(Problem.INVALID);
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int len;
+        // Read at most one byte beyond the cap, even from a provider that cannot report file size.
+        while ((len = input.read(buffer, 0, Math.min(buffer.length, MAX_BYTES + 1 - data.size()))) != -1) {
+            if (len == 0) {
+                int next = input.read();
+                if (next == -1) break;
+                data.write(next);
+            } else data.write(buffer, 0, len);
+            if (data.size() > MAX_BYTES) throw new BadFile(Problem.TOO_LARGE);
+        }
+        return decode(data.toByteArray());
+    }
+
+    static Trip decode(byte[] bytes) throws BadFile {
+        if (bytes == null) throw new BadFile(Problem.INVALID);
+        if (bytes.length > MAX_BYTES) throw new BadFile(Problem.TOO_LARGE);
+        try {
+            String text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+            if (text.startsWith("\uFEFF")) text = text.substring(1);
+            // This exchange has only one object and one flat station list. Reject unexpectedly
+            // deep files before the recursive JSON parser so malformed input cannot exhaust its stack.
+            int fields = countFields(text);
+            if (fields < 0) throw new BadFile(Problem.INVALID);
+            JSONTokener token = new JSONTokener(text);
+            Object value = token.nextValue();
+            if (!(value instanceof JSONObject) || token.nextClean() != 0) throw new BadFile(Problem.INVALID);
+            JSONObject json = (JSONObject) value;
+            if (!FORMAT.equals(json.get("format"))) throw new BadFile(Problem.INVALID);
+            if (integer(json.get("version")) != VERSION) throw new BadFile(Problem.VERSION);
+            // Reject extra payload instead of losing data from a foreign or extended file.
+            if (!exactFields(json, FIELDS)) throw new BadFile(Problem.VERSION);
+            ItineraryRoute route = parseStops(json.get("stops"));
+            int expected = FIELDS.length + (route == null ? 0 : route.stops().size() * STOP_FIELDS.length);
+            if (fields != expected) throw new BadFile(Problem.INVALID); // No duplicated fields.
+            return new Trip(string(json.get("title")), string(json.get("preferences")),
+                string(json.get("snapshot")), bool(json.get("demo")), integer(json.get("createdAt")),
+                bool(json.get("routeEdited")), route);
+        } catch (JSONException | CharacterCodingException invalid) {
+            throw new BadFile(Problem.INVALID);
+        }
+    }
+
+    private static ItineraryRoute parseStops(Object value) throws BadFile, JSONException {
+        if (value == JSONObject.NULL) return null;
+        if (!(value instanceof JSONArray)) throw new BadFile(Problem.INVALID);
+        JSONArray stops = (JSONArray) value;
+        if (stops.length() < 1 || stops.length() > 3) throw new BadFile(Problem.INVALID);
+        for (int i = 0; i < stops.length(); i++) {
+            JSONObject stop = stops.getJSONObject(i);
+            if (!exactFields(stop, STOP_FIELDS)) throw new BadFile(Problem.VERSION);
+            validText(string(stop.get("id")), 128, false);
+            validText(string(stop.get("name")), 160, false);
+        }
+        ItineraryRoute route = ItineraryRoute.parse(stops.toString());
+        if (route == null) throw new BadFile(Problem.INVALID);
+        return route;
+    }
+
+    private static boolean exactFields(JSONObject value, String[] keys) {
+        if (value.length() != keys.length) return false;
+        for (String key : keys) if (!value.has(key)) return false;
+        return true;
+    }
+
+    private static long integer(Object value) throws BadFile {
+        if (!(value instanceof Integer) && !(value instanceof Long)) throw new BadFile(Problem.INVALID);
+        return ((Number) value).longValue();
+    }
+
+    private static boolean bool(Object value) throws BadFile {
+        if (!(value instanceof Boolean)) throw new BadFile(Problem.INVALID);
+        return (Boolean) value;
+    }
+
+    private static String string(Object value) throws BadFile {
+        if (!(value instanceof String)) throw new BadFile(Problem.INVALID);
+        return (String) value;
+    }
+
+    private static String validText(String value, int limit, boolean allowEmpty) throws BadFile {
+        if (value == null || value.length() > limit || (!allowEmpty && value.trim().isEmpty())) {
+            throw new BadFile(Problem.INVALID);
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                if (++i == value.length() || !Character.isLowSurrogate(value.charAt(i))) {
+                    throw new BadFile(Problem.INVALID);
+                }
+            } else if (Character.isLowSurrogate(c) || c == 0) throw new BadFile(Problem.INVALID);
+        }
+        return value;
+    }
+
+    private static int countFields(String text) {
+        boolean quoted = false;
+        int depth = 0, fields = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quoted) {
+                if (c == '\\') {
+                    if (++i == text.length()) return -1;
+                    char escaped = text.charAt(i);
+                    if ("\"\\/bfnrtu".indexOf(escaped) < 0) return -1;
+                    if (escaped == 'u') {
+                        for (int digit = 0; digit < 4; digit++) {
+                            if (++i == text.length() || "0123456789abcdefABCDEF".indexOf(text.charAt(i)) < 0)
+                                return -1;
+                        }
+                    }
+                } else if (c == '"') quoted = false;
+                else if (c < 32) return -1;
+            } else if (c == '"') quoted = true;
+            else if (c == '{' || c == '[') {
+                if (++depth > 5) return -1; // Includes room to recognize a future "days" payload.
+            } else if (c == '}' || c == ']') {
+                if (--depth < 0) return -1;
+            } else if (c == ':') fields++;
+            else if ("0123456789+-.Ee,truefalsn \t\r\n".indexOf(c) < 0) return -1;
+        }
+        return depth == 0 && !quoted ? fields : -1;
+    }
+}

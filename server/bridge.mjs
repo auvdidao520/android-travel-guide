@@ -18,6 +18,15 @@ const manifest = {
 };
 
 const maxBody = 8 * 1024;
+const maxProtocolLine = 64_000;
+// Recover a trustworthy request ID from modestly oversized envelopes only.
+const maxDiagnosticLine = 128 * 1024;
+
+function isConnectorRequest(req) {
+  return req !== null && typeof req === 'object' && req.protocol_version === version
+    && req.type === 'REQUEST' && typeof req.id === 'string' && req.id.length > 0 && req.id.length <= 200;
+}
+
 function respond(res, status, body) {
   if (res.writableEnded || res.destroyed) return;
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -52,7 +61,7 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000, artifactTe
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, async (req, res) => {
     try {
       const host = req.headers.host ?? '';
-      if (!/^(127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d{1,5})?$/.test(host) || req.headers.origin) {
+      if (!/^(127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d{1,5})?$/i.test(host) || req.headers.origin) {
         throw new RequestFault(403, 'local_clients_only');
       }
       if (req.method === 'GET' && req.url === '/health') {
@@ -116,8 +125,7 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000, artifactTe
   }
 
   async function handle(req) {
-    if (req === null || typeof req !== 'object' || req.protocol_version !== version
-      || req.type !== 'REQUEST' || typeof req.id !== 'string' || !req.id || req.id.length > 200) return;
+    if (!isConnectorRequest(req)) return;
     let result;
     try {
       switch (req.operation) {
@@ -216,7 +224,21 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000, artifactTe
     }
   }
 
-  return { server, handle, close };
+  function handleOversizedLine(line) {
+    if (line.length > maxDiagnosticLine) return;
+    let req;
+    try { req = JSON.parse(line); } catch { return; }
+    if (!isConnectorRequest(req)) return;
+    // Reject the envelope without dispatching it. Only the live trip's own
+    // reply may fail its HTTP request; late replies and control frames may not.
+    if (pending && req.operation === 'action' && req.payload?.name === 'message.reply'
+      && req.payload.input?.message_id === pending.id) {
+      settle(502, { error: 'ovsa_reply_too_large' });
+    }
+    return { protocol_version: version, type: 'RESULT', request_id: req.id, ok: false, error: 'request_too_large' };
+  }
+
+  return { server, handle, close, handleOversizedLine };
 }
 
 function resultEnvelope(id, result) {
@@ -234,7 +256,11 @@ export async function runConnector({ input = process.stdin, output = process.std
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
-      if (line.length > 64_000) continue;
+      if (line.length > maxProtocolLine) {
+        const res = bridge.handleOversizedLine(line);
+        if (res) await emit(res);
+        continue;
+      }
       let req;
       try { req = JSON.parse(line); } catch { continue; }
       const res = await bridge.handle(req);
