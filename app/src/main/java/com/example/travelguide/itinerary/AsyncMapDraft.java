@@ -8,7 +8,7 @@ import java.util.function.Consumer;
 
 /** One process-local request. Only GET is retried, never a new submission. */
 final class AsyncMapDraft {
-    enum Progress { ACCEPTED, RECONNECTING }
+    enum Progress { ACCEPTED, TASK_CREATED, TASK_STARTED, RECONNECTING }
     private static final long WAIT_NS = TimeUnit.MINUTES.toNanos(5) + TimeUnit.SECONDS.toNanos(15);
     final String goal;
     private final ItineraryRoute selected;
@@ -17,6 +17,9 @@ final class AsyncMapDraft {
     private boolean started;
     private MapDraftWire.Step initial;
     private OvsaClient.Failure submitFailure;
+    private volatile MapDraftWire.NativeTask nativeTask;
+
+    MapDraftWire.NativeTask nativeTask() { return nativeTask; }
 
     AsyncMapDraft(ItineraryRoute selected, String goal) {
         this.selected = selected;
@@ -36,7 +39,7 @@ final class AsyncMapDraft {
             if (step != null && step.reply != null) return step.reply;
             if (step != null) {
                 retryMs = 2_000;
-                report.accept(Progress.ACCEPTED);
+                report.accept(observe(step.nativeTask));
                 pause(step.waitMs);
             }
             if (!active.getAsBoolean()) return null;
@@ -52,6 +55,13 @@ final class AsyncMapDraft {
             }
         }
         return null;
+    }
+
+    // An overlapping poll during recreation may arrive late, but cannot replace the task or roll back a stage.
+    private synchronized Progress observe(MapDraftWire.NativeTask candidate) {
+        nativeTask = MapDraftWire.NativeTask.advance(nativeTask, candidate);
+        if (nativeTask == null) return Progress.ACCEPTED;
+        return nativeTask.stage == MapDraftWire.Stage.CREATED ? Progress.TASK_CREATED : Progress.TASK_STARTED;
     }
 
     // A recreated Activity may arrive while the response to POST is still in flight.

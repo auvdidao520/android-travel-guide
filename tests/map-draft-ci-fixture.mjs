@@ -1,4 +1,4 @@
-// Test stub for the Worker only; the HTTP endpoints are the pinned Connector implementation.
+// Scripted TaskManager notices and Worker reply; the HTTP endpoint is the pinned Connector.
 import { createServer, request as httpRequest } from 'node:http';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,7 +6,9 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildPlanTripDraft } from '../server/plan-trip-contract.mjs';
 
-const { createBridge } = await import(pathToFileURL(resolve(process.argv[2])));
+const bridgeUrl = pathToFileURL(resolve(process.argv[2]));
+const { createBridge } = await import(bridgeUrl);
+const { TRIP_PROGRESS_ACTION } = await import(new URL('./plan-trip-native.mjs', bridgeUrl));
 const root = await mkdtemp(join(tmpdir(), 'async-draft-device-test-'));
 const outbox = join(root, 'outbox');
 await mkdir(outbox);
@@ -31,7 +33,14 @@ bridge = createBridge({ artifactTempDir: root, port: 0, emit(event) {
   const { request, revision } = JSON.parse(event.content.text.split('\n').at(-1));
   const goal = request.goal;
   const release = () => complete(goal, event, request, revision);
-  frames.set(goal, release);
+  const publishMilestone = async (state) => {
+    const result = await bridge.handle(frame('action', {
+      name: TRIP_PROGRESS_ACTION,
+      input: { message_id: event.message.id, revision, task_id: 't1', state },
+    }));
+    if (!result.ok) throw new Error(result.error);
+  };
+  frames.set(goal, { release, publishMilestone });
   if (!['旧请求', '旋转及重连', '回执未知'].includes(goal)) return release();
 } });
 if (!(await bridge.handle(frame('start'))).ok) throw new Error('cannot start real test Connector');
@@ -46,20 +55,33 @@ const proxy = createServer(async (req, res) => {
     if (req.url === '/test/health') return respond(res, 200, {});
     if (req.url === '/test/old-in-flight') return respond(res, frames.has('旧请求') ? 200 : 404, {});
     if (req.url === '/test/release-old') {
-      await frames.get('旧请求')?.();
+      await frames.get('旧请求')?.release();
       return res.writeHead(204).end();
     }
     if (req.url === '/test/rotated-once') {
       return respond(res, submissions.get('旋转及重连') === 1 ? 200 : 409, {});
     }
+    if (req.method === 'POST' && req.url === '/test/native-created') {
+      const trip = frames.get('旋转及重连');
+      if (!trip) return respond(res, 409, {});
+      await trip.publishMilestone('created');
+      return res.writeHead(204).end();
+    }
     if (req.url === '/test/begin-reconnect') {
       dropPolls = true;
+      return res.writeHead(204).end();
+    }
+    if (req.method === 'POST' && req.url === '/test/native-started') {
+      const trip = frames.get('旋转及重连');
+      if (!trip || droppedPolls === 0) return respond(res, 409, {});
+      await trip.publishMilestone('started');
+      dropPolls = false;
       return res.writeHead(204).end();
     }
     if (req.url === '/test/finish-rotation') {
       if (!frames.has('旋转及重连') || droppedPolls === 0) return respond(res, 409, {});
       dropPolls = false;
-      await frames.get('旋转及重连')();
+      await frames.get('旋转及重连').release();
       return res.writeHead(204).end();
     }
     if (req.url === '/test/missing-once') {
@@ -67,7 +89,7 @@ const proxy = createServer(async (req, res) => {
     }
     if (req.url === '/api/plan-trip/status' && req.method === 'GET') {
       if (goal === '回执未知') {
-        await frames.get(goal)?.();
+        await frames.get(goal)?.release();
         return respond(res, 404, { error: 'trip_receipt_unknown' });
       }
       if (goal === '旋转及重连' && dropPolls) {

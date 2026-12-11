@@ -21,6 +21,7 @@ public final class ContractCheck {
         new OvsaClient.Poi("poi:longjing.village", "龙井村")
     );
     private static final String PREF = "下午出发，少走路";
+    private static final String PENDING = "{\"state\":\"awaiting_reply\"}";
     private static final String VALID_RESPONSE = """
         {"stops":[{"placeId":"B0_Al-08","arrival":"09:00","departure":"10:00"},
                   {"placeId":"B0-AZS:8","arrival":"10:30","departure":"11:00"},
@@ -39,6 +40,7 @@ public final class ContractCheck {
             return;
         }
 
+        checkNativeMilestones();
         expectArgument(() -> OvsaClient.forDemo("http://127.0.0.1:8789/api/itinerary", false));
         for (String url : List.of("http://example.org/api/itinerary", "http://127.0.0.1.example.org/api/itinerary",
                 "http://someone@localhost/api/itinerary", "http://localhost/api/itinerary?next=anything",
@@ -145,6 +147,52 @@ public final class ContractCheck {
             server.stop(0);
         }
         System.out.println("PASS: endpoints, POI and preference, response validation, max size, timeout, status and redirect");
+    }
+
+    private static void checkNativeMilestones() throws Exception {
+        var route = ItineraryRoute.ordered(List.of(new ItineraryRoute.Stop("A", "甲测试点", 120.12, 30.25)), List.of("A"));
+        var rawHeader = new AtomicReference<>("t42 created");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/plan-trip", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().set("x-travel-native-task", "t99 started");
+            send(exchange, 202, "application/json", PENDING.getBytes(StandardCharsets.UTF_8), false);
+        });
+        server.createContext("/api/plan-trip/status", exchange -> {
+            if (rawHeader.get() != null) exchange.getResponseHeaders().set("x-travel-native-task", rawHeader.get());
+            exchange.getResponseHeaders().set("Retry-After", "3");
+            send(exchange, 202, "application/json", PENDING.getBytes(StandardCharsets.UTF_8), false);
+        });
+        server.start();
+        try {
+            OvsaClient client = OvsaClient.forMapDraft(
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/api/plan-trip", true);
+            String receipt = "A".repeat(43);
+            require(client.beginDraftReceipt(route, "测试", receipt).nativeTask == null, "POST cannot publish a milestone");
+            var pending = client.checkDraftReceipt(route, receipt);
+            require(pending.waitMs == 3000 && pending.nativeTask != null
+                && "t42".equals(pending.nativeTask.id) && pending.nativeTask.stage == MapDraftWire.Stage.CREATED,
+                "valid GET does not replace the retry interval");
+            var created = pending.nativeTask;
+            for (String value : Arrays.asList(null, "t42 waiting", "t42 created started", "t1234567 started", "t42  started", "t42, started")) {
+                rawHeader.set(value);
+                var ignored = client.checkDraftReceipt(route, receipt);
+                require(ignored.nativeTask == null && ignored.reply == null && ignored.waitMs == 3000,
+                    "legacy or invalid header keeps the valid pending response");
+                require(MapDraftWire.NativeTask.advance(created, ignored.nativeTask) == created, "missing status does not erase progress");
+            }
+            rawHeader.set("t43 started");
+            require(MapDraftWire.NativeTask.advance(created, client.checkDraftReceipt(route, receipt).nativeTask) == created,
+                "another task cannot replace the bound task");
+            rawHeader.set("t42 started");
+            var started = MapDraftWire.NativeTask.advance(created, client.checkDraftReceipt(route, receipt).nativeTask);
+            require(started.stage == MapDraftWire.Stage.STARTED && "t42".equals(started.id), "same task advances");
+            require(MapDraftWire.NativeTask.advance(started, created) == started, "late queued reply cannot roll back a started task");
+            require(MapDraftWire.NativeTask.advance(started, client.checkDraftReceipt(route, receipt).nativeTask) == started,
+                "duplicate milestones make no change");
+        } finally {
+            server.stop(0);
+        }
     }
 
     private static void checkPlan(OvsaClient.Plan plan) {

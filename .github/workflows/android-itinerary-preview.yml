@@ -261,10 +261,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: auvdidao520/android-travel-guide
-          ref: 73a846140d30543083d4be3555e099e0c49952e8
+          ref: 48c8b0c13c1a12095fc8f93524f44e1ba24f4904
           path: .receipt-fixture
           persist-credentials: false
-      - name: Verify edit and explicit save of a map draft
+      - name: Verify native milestones, map draft edit and explicit save
         run: |
           set -euo pipefail
           sh ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PovsaMapDraftUrl=http://127.0.0.1:9096/api/plan-trip -PovsaAsyncMapDraft=true
