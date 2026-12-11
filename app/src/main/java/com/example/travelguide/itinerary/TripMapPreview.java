@@ -165,17 +165,22 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
      * (same route instance) with that leg still pending, so a late answer for a
      * superseded edit or an old direction can never redraw a stale road.
      * Parallel queries for different legs of the same edit merge one by one.
-     * Returns the merged trip, or null when the result was rejected.
+     * Delivery is single-channel through {@link #publish(TripMapPreview)}:
+     * the foreground listener receives the merged trip at once, or it stays
+     * pending for the map page's next resume. The merged trip is deliberately
+     * not returned, so the querying caller cannot hand the same result to the
+     * map a second time and redraw it twice (#147). Returns whether the
+     * result was accepted.
      */
-    static TripMapPreview publishRoadResult(TripMapPreview expected,Leg leg,List<Line> road) {
+    static boolean publishRoadResult(TripMapPreview expected,Leg leg,List<Line> road) {
         TripMapPreview current=pending.get();
         if(current==null)current=retained.get();
-        if(current==null||expected==null||current.route()!=expected.route())return null;
+        if(current==null||expected==null||current.route()!=expected.route())return false;
         TripMapPreview next=current.withRoad(leg,road);
-        if(next==null)return null;
+        if(next==null)return false;
         retained.set(next);
         publish(next);
-        return next;
+        return true;
     }
 
     /** This trip with one pending leg resolved (empty road = query unavailable). */
