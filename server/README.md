@@ -54,7 +54,7 @@ OVSA 协议行超过 64,000 个 UTF-16 代码单元时不会执行。可在诊�
 
 Connector 只读 OVSA 自己在 `tempDir/outbox/upload-*/` 生成的发送快照（16 KiB 上限），检查版本、原请求的地点和访问锁定，不转发文件路径或未经验证的工单 ID。可返回站点及 `pending` / `unavailable` 的邻接路段；这一步还没有可信道路回执，所以文件里即使出现 `ready`、几何或用时也不接收。无效或过期回包不会替下一条请求交付结果。
 
-请求仍为单次 HTTP 等待，未接实时工单状态。此接口没有对外暴露，不添加第二套登录；还需要现有 OVSA Router 同意原生派工、Worker 注册工具，以及 Android 读取并呈现 `{ "draft": ... }`。
+默认仍为单次 HTTP 等待，也可用本页下方的异步回执。回执不能证明已经派工，暂不提供实时工单状态。接口没有对外暴露，也不新增登录。
 
 ## 测试和独立部署
 
@@ -77,7 +77,13 @@ node check-ovsa-interop.mjs C:/absolute/path/openviking
 [`20011d8`](https://github.com/volcengine/OpenViking/commit/20011d8db4f3ffba82ffe31d7f4657b3b5c63569)
 的 `ConnectorProcess`、`ActionService`、`TaskManager` 和 SQLite：通过实际回环 HTTP 启动规划请求、创建原生 Task、拒绝重复占用和 Worker 直接发送、运行结构化 `plan_trip`、用原生 Worker 权限报一个本地草案文件、再由 Router 沿原消息回传并结清报告。
 探针只使用临时目录；Router 决策、Worker 提议和道路查询由测试预设，Connector 和 HTTP 收件运行真实代码。此回归不证明线上 Worker 已注册工具、安卓已显示草案或地图已接入真正的路网。
-CI 安装固定源码的依赖（禁用安装脚本），不会运行实际的 OVSA runtime、启动钉钉或读取部署配置。
+CI 安装固定源码的依赖（禁用安装脚本），不会运行实际的模型、启动钉钉或读取部署配置。
+
+### 原生 MCP 上的行程工具（宿主预览）
+
+`node server/check-ovsa-task.mjs /path/to/openviking --async --worker-tool` 在临时 OVSA 宿主里把 `withPlanTripWorker` 接到官方 `startActionApi`，让官方 MCP 子进程发现并调用 `plan_trip`。代替模型的测试客户端只传站点顺序、交通方式和备注。适配器从原生 Worker 的本轮身份、工单及原始 Connector 事件绑定地点和版本，不读模型正文里的身份，不接受模型提供的坐标、工单号或输出路径。只给有原始草案请求的一轮 Worker 暴露；Router、无草案的 Worker 和结束后的 Worker 均不可用。生成的文件不会覆盖已有产物，后续仍由原生 `task_report` 和 `reply_message` 回到原请求。
+
+这是 Linux 测试宿主的集成入口，不是 OVSA 生产安装脚本。仅配置 `externalConnectors` 不会给现有 Worker 注册该工具；当前固定的上游版本没有用于这个目的的 Connector 注册项。不得把此回归当成生产 Worker 已启用、真实模型已执行或高德路线已验证。若沙箱禁止 Unix socket，可将 `--worker-tool` 换成 `--worker-tool-local` 测试相同的宿主调用，但它不验证 MCP 子进程。有效草案只含所选站点，路段标为不可用，不生成路线或用时。
 
 若要真实联调，使用一个有授权的**独立课程 OVSA 实例**，带独立数据目录、工作目录和模型配置；不要附加到日常聊天或生产实例。OVSA 对话状态归实例管理，本 HTTP adapter 不存用户会话，但不声称 OVSA 不记录请求。仅发送公开示例 POI，勿使用真实用户信息。HTTP 仅绑 `127.0.0.1`，没有面向多用户的认证，不要公网暴露。
 

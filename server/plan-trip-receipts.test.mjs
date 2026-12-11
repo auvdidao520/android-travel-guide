@@ -38,7 +38,7 @@ async function scenario(t, options = {}) {
       headers: authorization ? { authorization } : {},
     }),
     async prepare(event) {
-      const { request: incoming, revision } = JSON.parse(event.content.text.split('\n').at(-1));
+      const { request: incoming, revision } = event.data.travel_plan_v1;
       const proposalText = JSON.stringify({ stops: [{ placeId: 'lake' }], modes: [], notes: [] });
       const draft = buildPlanTripDraft({ request: incoming, revision, proposalText });
       const outbox = join(folder, 'outbox');

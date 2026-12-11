@@ -125,6 +125,7 @@ export function createBridge({
             subject: { type: 'conversation', id: conversationId },
             actor: { type: 'user', id: owner },
             content: { text: draftRequest ? taskPrompt(itinerary, revision) : itineraryPrompt(itinerary) },
+            ...(draftRequest && { data: { travel_plan_v1: { request: itinerary, revision } } }),
             conversation: { id: conversationId, type: 'p2p' },
             message: { id, type: 'text' },
             reply_route: { action: 'message.reply', input: { message_id: id } }
