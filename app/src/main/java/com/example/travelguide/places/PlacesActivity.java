@@ -3,16 +3,22 @@ package com.example.travelguide.places;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.content.res.ColorStateList;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputFilter;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -29,6 +35,8 @@ import javax.net.ssl.HttpsURLConnection;
 
 import com.example.travelguide.itinerary.ItineraryActivity;
 import com.example.travelguide.itinerary.ItineraryRoute;
+import com.example.travelguide.ui.GlassDetails;
+import com.example.travelguide.ui.TravelUi;
 
 public final class PlacesActivity extends Activity {
     public static final String EXTRA_ACCOUNT_ID = "account_id";
@@ -39,13 +47,16 @@ public final class PlacesActivity extends Activity {
     private final List<Place> displayed = new ArrayList<>();
     private int revision;
     private Future<?> query;
-    private boolean live, saved;
+    private boolean saved;
     private PlaceStore store;
-    private String mapKey;
     private LinearLayout controls, results;
+    private View controlsWrap;
     private EditText city, keyword;
     private TextView status;
-    private Button modeButton, mapButton, searchButton, savedButton;
+    private Button mapButton, searchButton, savedButton;
+    private LinearLayout suggestions;
+    private static final String SEARCH_PREFS = "place_search";
+    private static final String SEARCH_HISTORY = "history";
     private Button[] categoryButtons;
 
     @Override public void onCreate(Bundle state) {
@@ -63,40 +74,62 @@ public final class PlacesActivity extends Activity {
             catch (IllegalArgumentException ignored) { category = PoiSearch.Category.SIGHT; }
         }
         store = new PlaceStore(getApplicationContext(), account);
-        mapKey = AmapGate.apiKey(this);
-        live = !mapKey.isEmpty() && sdkConsent();
         LinearLayout page = column();
-        page.setPadding(dp(16), dp(12), dp(16), dp(12));
-        page.addView(text("旅行地点", 24, true));
+        TravelUi.inset(this, page);
+
+        // Hero banner: deep-lake gradient, title, glass segmented nav sampling the cover.
+        FrameLayout heroWrap = new FrameLayout(this);
+        GradientDrawable hero = TravelUi.hero();
+        hero.setCornerRadius(dp(28));
+        // A MATCH_PARENT decoration inside a wrap-content hero can set
+        // its measured height to the whole viewport. A background does not
+        // participate in measure, so the search controls remain visible.
+        heroWrap.setBackground(hero);
+        LinearLayout heroContent = column();
+        heroContent.setPadding(dp(20), dp(18), dp(20), dp(42));
+        TextView title = TravelUi.heading(this, "旅行地点", 28);
+        title.setTextColor(TravelUi.WHITE);
+        heroContent.addView(title);
         LinearLayout nav = row();
+        nav.setPadding(dp(4), dp(4), dp(4), dp(4));
         searchButton = action("地点搜索", this::search);
         savedButton = action("我的地图标记点", this::loadSaved);
         weight(nav, searchButton); weight(nav, savedButton);
-        page.addView(nav);
+        LinearLayout.LayoutParams navParams = new LinearLayout.LayoutParams(-1, -2);
+        navParams.topMargin = dp(14);
+        heroContent.addView(TravelUi.glassWrap(this, null, nav, 22), navParams);
+        heroWrap.addView(heroContent, new FrameLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams heroParams = new LinearLayout.LayoutParams(-1, -2);
+        heroParams.setMargins(dp(16), dp(12), dp(16), 0);
+        page.addView(heroWrap, heroParams);
 
+        // Glass search panel pressed over the hero's lower edge.
         controls = column();
-        modeButton = action("", () -> {
-            if (!live && mapKey.isEmpty()) {
-                notice("未配置真实搜索", "高德 Android SDK Key 未配置。可继续用明确标记的示例，真实地点搜索不会使用示例代替。");
-                return;
-            }
-            if (!live && !sdkConsent()) { askSearchConsent(); return; }
-            live = !live;
-            setMode();
-            search();
-        });
-        controls.addView(modeButton);
+        controls.setPadding(dp(16), dp(14), dp(16), dp(16));
         city = new EditText(this);
         city.setSingleLine(true);
         city.setHint("城市，如杭州");
         city.setText("杭州");
         city.setFilters(new InputFilter[]{new InputFilter.LengthFilter(24)});
-        controls.addView(city);
+        styleInput(city);
+        controls.addView(city, spaced(10));
         keyword = new EditText(this);
         keyword.setSingleLine(true);
         keyword.setHint("关键词，可留空按分类查询");
         keyword.setFilters(new InputFilter[]{new InputFilter.LengthFilter(50)});
-        controls.addView(keyword);
+        styleInput(keyword);
+        controls.addView(keyword, spaced(10));
+        suggestions = buildSuggestions();
+        suggestions.setVisibility(View.GONE);
+        controls.addView(suggestions, spaced(10));
+        keyword.setOnFocusChangeListener((v, focused) -> {
+            if (focused) refreshSuggestions();
+            suggestions.setVisibility(focused ? View.VISIBLE : View.GONE);
+        });
+        keyword.setOnClickListener(v -> {
+            refreshSuggestions();
+            suggestions.setVisibility(View.VISIBLE);
+        });
         LinearLayout tabs = row();
         PoiSearch.Category[] categories = PoiSearch.Category.values();
         categoryButtons = new Button[categories.length];
@@ -105,14 +138,31 @@ public final class PlacesActivity extends Activity {
             categoryButtons[i] = action(option.label, () -> { category = option; search(); });
             weight(tabs, categoryButtons[i]);
         }
-        controls.addView(tabs);
-        controls.addView(action("搜索当前分类", this::search));
-        page.addView(controls);
-        status = text("", 14, false);
-        page.addView(status);
+        controls.addView(tabs, spaced(12));
+        Button searchNow = action("搜索当前分类", this::search);
+        TravelUi.soften(this, searchNow, 0xe60a6e7e, TravelUi.WHITE, 20);
+        searchNow.setTextSize(15);
+        searchNow.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        controls.addView(searchNow, spaced(12));
+        controlsWrap = TravelUi.glassWrap(this, null, controls, 26);
+        LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(-1, -2);
+        controlsParams.setMargins(dp(28), -dp(28), dp(28), 0);
+        page.addView(controlsWrap, controlsParams);
+
+        status = text("", 13, true);
+        status.setTextColor(TravelUi.SECONDARY);
+        status.setLetterSpacing(.08f);
+        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, -2);
+        statusParams.setMargins(dp(22), dp(16), dp(22), dp(10));
+        page.addView(status, statusParams);
+
+        LinearLayout actions = row();
         mapButton = action("在地图上查看当前列表", () -> showMap(new ArrayList<>(displayed)));
-        page.addView(mapButton);
-        page.addView(action("从当前列表选地点排行程", () -> {
+        TravelUi.soften(this, mapButton, 0xe60a6e7e, TravelUi.WHITE, 20);
+        mapButton.setTextSize(14);
+        mapButton.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        weight(actions, mapButton);
+        Button itinerary = action("从当前列表选地点排行程", () -> {
             ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
             List<ItineraryRoute.Stop> stops = new ArrayList<>();
             for (Place place : displayed) {
@@ -122,13 +172,25 @@ public final class PlacesActivity extends Activity {
                 if (stop != null) stops.add(stop);
             }
             ItineraryActivity.chooseFrom(this, names, ids, stops);
-        }));
+        });
+        itinerary.setTextSize(14);
+        weight(actions, itinerary);
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(-1, -2);
+        actionsParams.setMargins(dp(16), 0, dp(16), dp(12));
+        page.addView(actions, actionsParams);
+
         ScrollView scroll = new ScrollView(this);
+        scroll.setPadding(dp(16), 0, dp(16), dp(16));
+        scroll.setClipToPadding(false);
         results = column();
         scroll.addView(results);
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(page);
-        setMode();
+        // Chrome rises top-to-bottom; result cards stagger in render().
+        TravelUi.reveal(heroWrap);
+        TravelUi.reveal(controlsWrap, TravelUi.STAGGER_STEP_MS);
+        TravelUi.reveal(status, 2 * TravelUi.STAGGER_STEP_MS);
+        TravelUi.reveal(actions, 3 * TravelUi.STAGGER_STEP_MS);
         search();
     }
 
@@ -146,25 +208,39 @@ public final class PlacesActivity extends Activity {
                 }).setNegativeButton("不同意", null)
                 .setPositiveButton("同意并搜索", (d, w) -> {
                     AmapGate.grantConsent(this);
-                    live = true;
-                    setMode();
                     search();
                 }).show();
     }
 
-    private void setMode() {
-        city.setEnabled(live);
-        modeButton.setText(live ? "真实高德搜索 · 切换到示例" :
-                (mapKey.isEmpty() ? "示例模式 · 真实搜索未配置" : "示例模式 · 切换到高德"));
-    }
-
     private void selectScreen(boolean showSaved) {
         saved = showSaved;
-        controls.setVisibility(showSaved ? View.GONE : View.VISIBLE);
+        controlsWrap.setVisibility(showSaved ? View.GONE : View.VISIBLE);
         searchButton.setEnabled(showSaved);
         savedButton.setEnabled(!showSaved);
+        styleSegment(searchButton, !showSaved);
+        styleSegment(savedButton, showSaved);
         PoiSearch.Category[] categories = PoiSearch.Category.values();
-        for (int i = 0; i < categories.length; i++) categoryButtons[i].setEnabled(categories[i] != category);
+        for (int i = 0; i < categories.length; i++) {
+            boolean selected = categories[i] == category;
+            categoryButtons[i].setEnabled(!selected);
+            if (selected) {
+                TravelUi.soften(this, categoryButtons[i], 0xe60a6e7e, TravelUi.WHITE, 18);
+            } else {
+                glassButton(categoryButtons[i], 18, TravelUi.INK);
+            }
+            categoryButtons[i].setTextSize(14);
+            categoryButtons[i].setTypeface(Typeface.DEFAULT,
+                selected ? Typeface.BOLD : Typeface.NORMAL);
+            categoryButtons[i].setMinHeight(dp(42));
+        }
+    }
+
+    private void styleSegment(Button button, boolean active) {
+        if (active) glassButton(button, 18, TravelUi.BLUE);
+        else TravelUi.soften(this, button, 0x00ffffff, TravelUi.WHITE, 18);
+        button.setTextSize(14);
+        button.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+        button.setMinHeight(dp(42));
     }
 
     private void search() {
@@ -172,9 +248,17 @@ public final class PlacesActivity extends Activity {
         int token = newRevision();
         String wantedCity = city.getText().toString().trim();
         String words = keyword.getText().toString().trim();
+        if (!words.isEmpty()) recordSearch(words);
+        if (suggestions != null) suggestions.setVisibility(View.GONE);
         PoiSearch.Category wantedCategory = category;
-        if (!live) {
-            render(PoiSearch.demo(wantedCategory, words), "示例：" + wantedCategory.label + "（杭州固定数据，不是实时结果）");
+        if (!AmapGate.hasConfiguredKey(this)) {
+            status.setText("高德地点搜索未配置。");
+            return;
+        }
+        if (!sdkConsent()) {
+            status.setText("启用高德后才能搜索真实地点。");
+            results.addView(GlassDetails.emptyCard(this, "", "搜索会发送您输入的城市和关键词。",
+                    "启用高德搜索", v -> askSearchConsent()), cardParams());
             return;
         }
         if (wantedCity.isEmpty()) {
@@ -182,16 +266,25 @@ public final class PlacesActivity extends Activity {
             return;
         }
         status.setText("正在搜索高德地点…");
+        results.addView(GlassDetails.skeletonCard(this, "正在搜索高德地点…"), cardParams());
+        results.addView(GlassDetails.skeletonCard(this, "正在搜索高德地点…"), cardParams());
         query = network.submit(() -> {
             try {
                 List<Place> places = PoiSearch.live(getApplicationContext(), wantedCategory, wantedCity, words);
                 deliver(token, () -> render(places, "高德搜索：" + wantedCity + " · " + wantedCategory.label));
             } catch (com.amap.api.services.core.AMapException error) {
-                deliver(token, () -> status.setText("高德搜索失败（错误码 " + error.getErrorCode() + "）。可重试，也可手动切换到示例。"));
+                deliver(token, () -> searchFailed("高德搜索失败（错误码 " + error.getErrorCode() + "）。"));
             } catch (Exception | LinkageError error) {
-                deliver(token, () -> status.setText("无法读取高德搜索结果。请检查网络或配置后重试。"));
+                deliver(token, () -> searchFailed("无法读取高德搜索结果。请检查网络或配置。"));
             }
         });
+    }
+
+    private void searchFailed(String reason) {
+        results.removeAllViews();
+        status.setText(reason);
+        results.addView(GlassDetails.emptyCard(this, "", "本次没有拿到地点结果。",
+                "重试搜索", v -> search()), cardParams());
     }
 
     private int newRevision() {
@@ -210,6 +303,8 @@ public final class PlacesActivity extends Activity {
         selectScreen(true);
         int token = newRevision();
         status.setText("正在读取本账号标记点…");
+        results.addView(GlassDetails.skeletonCard(this, "正在读取本账号标记点…"), cardParams());
+        results.addView(GlassDetails.skeletonCard(this, "正在读取本账号标记点…"), cardParams());
         database.submit(() -> {
             try {
                 List<Place> marks = store.list();
@@ -221,46 +316,87 @@ public final class PlacesActivity extends Activity {
     }
 
     private void render(List<Place> places, String title) {
+        // Drop the loading skeletons search()/loadSaved() put in results;
+        // without this they stayed stacked above the real cards.
+        results.removeAllViews();
         displayed.addAll(places);
         status.setText(title + " · " + places.size() + " 条");
         mapButton.setEnabled(places.stream().anyMatch(Place::hasCoordinates));
         if (places.isEmpty()) {
-            results.addView(text(saved ? "还没有标记点，可从地点详情保存。" : "没有匹配地点。", 16, false));
+            // Glass empty state; original message kept, with one way forward.
+            LinearLayout empty = saved
+                ? GlassDetails.emptyCard(this, "西湖",
+                    "还没有标记点，可从地点详情保存。", "去搜索地点", v -> search())
+                : GlassDetails.emptyCard(this, keyword.getText().toString(),
+                    "没有匹配地点。", "换个关键词", v -> keyword.requestFocus());
+            results.addView(empty, cardParams());
         }
         for (Place place : places) {
-            LinearLayout entry = column();
-            entry.setPadding(0, dp(5), 0, dp(7));
-            Button item = action(place.name, () -> details(place));
-            item.setAllCaps(false);
-            entry.addView(item);
-            entry.addView(text(place.category + " · " + field(place.address, "地址未提供"), 14, false));
-            results.addView(entry);
+            LinearLayout entry = TravelUi.card(this);
+            entry.setPadding(0, 0, 0, dp(16));
+            entry.setClipToOutline(true);
+            // 自绘矢量封面（无外部版权素材），按地点名/分类选景；玻璃场景签压图采样封面。
+            entry.addView(GlassDetails.coverWithGlassChip(this, place.name, place.category, 76, 24, true));
+            LinearLayout content = column();
+            content.setPadding(dp(18), dp(14), dp(18), 0);
+            entry.addView(content);
+            entry.setClickable(true);
+            entry.setFocusable(true);
+            entry.setForeground(new RippleDrawable(ColorStateList.valueOf(0x190a6e7e), null,
+                TravelUi.fill(TravelUi.WHITE, dp(24))));
+            entry.setOnClickListener(v -> details(place));
+            LinearLayout head = row();
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            TextView name = text(place.name, 17, true);
+            head.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            head.addView(chip(place.category));
+            if (saved) {
+                LinearLayout.LayoutParams savedParams = new LinearLayout.LayoutParams(-2, -2);
+                savedParams.leftMargin = dp(6);
+                head.addView(chip("已保存"), savedParams);
+
+            }
+            content.addView(head);
+            TextView address = text(field(place.address, "地址未提供"), 13, false);
+            address.setTextColor(TravelUi.SECONDARY);
+            LinearLayout.LayoutParams addressParams = new LinearLayout.LayoutParams(-1, -2);
+            addressParams.topMargin = dp(6);
+            content.addView(address, addressParams);
+            results.addView(entry, cardParams());
         }
+        TravelUi.enterStagger(results);
     }
 
     private void details(Place place) {
         LinearLayout detail = column();
         detail.setPadding(dp(20), dp(10), dp(20), dp(12));
-        detail.addView(text((place.demo ? "本地示例 · 非实时数据" : "来源：高德地点搜索") + " · " + place.category, 14, true));
+        TextView source = text("来源：高德地点搜索 · " + place.category, 13, true);
+        source.setTextColor(TravelUi.SECONDARY);
+        detail.addView(source);
         if (!place.photo.isEmpty()) {
             ImageView image = new ImageView(this);
             image.setContentDescription(place.name + "照片");
             image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
             detail.addView(image, new LinearLayout.LayoutParams(-1, dp(144)));
-            detail.addView(text("照片来源：高德", 13, false));
+            TextView photoSource = text("照片来源：高德", 13, false);
+            photoSource.setTextColor(TravelUi.SECONDARY);
+            detail.addView(photoSource);
             loadPhoto(place.photo, image);
         }
-        detail.addView(text("简介：" + field(place.description, "未提供"), 16, false));
-        detail.addView(text("地址：" + field(place.address, "未提供"), 16, false));
-        detail.addView(text("类型：" + field(place.type, "未提供"), 16, false));
-        detail.addView(text("开放时间：" + field(place.hours, "未提供"), 16, false));
+        detail.addView(detailLine("简介：" + field(place.description, "未提供")));
+        detail.addView(detailLine("地址：" + field(place.address, "未提供")));
+        detail.addView(detailLine("类型：" + field(place.type, "未提供")));
+        detail.addView(detailLine("开放时间：" + field(place.hours, "未提供")));
         String costLabel = place.category.equals("景点") ? "门票：" :
                 (place.category.equals("餐饮") ? "参考人均：" : "参考价格：");
-        detail.addView(text(costLabel + field(place.cost, "未提供"), 16, false));
+        detail.addView(detailLine(costLabel + field(place.cost, "未提供")));
         if (place.category.equals("景点"))
-            detail.addView(text("建议游览时长：" + field(place.duration, "未提供"), 16, false));
-        if (place.hasCoordinates()) detail.addView(text("坐标为高德 GCJ-02", 13, false));
-        else detail.addView(text("该地点未提供可用坐标。", 13, false));
+            detail.addView(detailLine("建议游览时长：" + field(place.duration, "未提供")));
+        TextView coordinates = text(place.hasCoordinates() ? "坐标为高德 GCJ-02" : "该地点未提供可用坐标。", 13, false);
+        coordinates.setTextColor(TravelUi.SECONDARY);
+        LinearLayout.LayoutParams coordinateParams = new LinearLayout.LayoutParams(-1, -2);
+        coordinateParams.topMargin = dp(10);
+        detail.addView(coordinates, coordinateParams);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(detail);
         AlertDialog alert = new AlertDialog.Builder(this).setTitle(place.name).setView(scroll)
@@ -281,14 +417,14 @@ public final class PlacesActivity extends Activity {
                         runOnUiThread(() -> {
                             if (alert.isShowing() && !isFinishing() && !isDestroyed()) {
                                 confirm.setText(inserted ? "已保存" : "已存在");
-                                detail.addView(text(inserted ? "已加入本账号标记点。" : "此地点已在本账号的标记点中。", 14, false));
+                                detail.addView(detailLine(inserted ? "已加入本账号标记点。" : "此地点已在本账号的标记点中。"));
                             }
                         });
                     } catch (Exception ex) {
                         runOnUiThread(() -> {
                             if (alert.isShowing() && !isFinishing() && !isDestroyed()) {
                                 confirm.setEnabled(true);
-                                detail.addView(text("保存失败，请重试。", 14, false));
+                                detail.addView(detailLine("保存失败，请重试。"));
                             }
                         });
                     }
@@ -344,7 +480,7 @@ public final class PlacesActivity extends Activity {
             if (!p.hasCoordinates()) continue;
             names.add(p.name);
             ids.add(p.id);
-            labels.add(p.demo ? "示例坐标，仅用于演示" : p.address);
+            labels.add(p.address);
             coordinates.add(new double[]{p.longitude, p.latitude});
             real.add(p.routeStop() != null);
         }
@@ -359,8 +495,109 @@ public final class PlacesActivity extends Activity {
         Intent map = new Intent(this, PlacesMapActivity.class)
                 .putStringArrayListExtra("names", names).putStringArrayListExtra("ids", ids).putStringArrayListExtra("labels", labels)
                 .putExtra("coordinates", points)
-                .putExtra(PlacesMapActivity.REAL_COORDINATES, routeCoordinates).putExtra("configured", !mapKey.isEmpty());
+                .putExtra(PlacesMapActivity.REAL_COORDINATES, routeCoordinates).putExtra("configured", AmapGate.hasConfiguredKey(this));
         startActivity(map);
+    }
+
+    /** Glass suggestion panel shown while the keyword box is focused. */
+    private LinearLayout buildSuggestions() {
+        LinearLayout panel = column();
+        panel.setBackground(TravelUi.glass(this, 18));
+        panel.setPadding(dp(14), dp(12), dp(14), dp(12));
+        return panel;
+    }
+
+    private void refreshSuggestions() {
+        if (suggestions == null) return;
+        suggestions.removeAllViews();
+        suggestions.addView(suggestionLabel("热门分类"));
+        LinearLayout categories = row();
+        for (PoiSearch.Category option : PoiSearch.Category.values()) {
+            Button chip = suggestionChip(option.label, () -> { category = option; search(); });
+            weight(categories, chip);
+        }
+        LinearLayout.LayoutParams categoriesSpace = new LinearLayout.LayoutParams(-1, -2);
+        categoriesSpace.topMargin = dp(8);
+        suggestions.addView(categories, categoriesSpace);
+        suggestions.addView(suggestionLabel("热门搜索"), spaced(12));
+        LinearLayout hot = row();
+        for (String word : new String[] {"西湖", "灵隐寺", "龙井茶", "杭帮菜"}) {
+            Button chip = suggestionChip(word, () -> { keyword.setText(word); search(); });
+            weight(hot, chip);
+        }
+        LinearLayout.LayoutParams hotSpace = new LinearLayout.LayoutParams(-1, -2);
+        hotSpace.topMargin = dp(8);
+        suggestions.addView(hot, hotSpace);
+        LinearLayout historyHead = row();
+        historyHead.setGravity(Gravity.CENTER_VERTICAL);
+        historyHead.addView(suggestionLabel("最近搜索"), new LinearLayout.LayoutParams(0, -2, 1));
+        List<String> history = readSearchHistory();
+        if (!history.isEmpty()) {
+            Button clear = suggestionChip("清除", () -> {
+                getSharedPreferences(SEARCH_PREFS, MODE_PRIVATE).edit()
+                    .remove(SEARCH_HISTORY).apply();
+                refreshSuggestions();
+            });
+            historyHead.addView(clear);
+        }
+        suggestions.addView(historyHead, spaced(12));
+        if (history.isEmpty()) {
+            TextView none = text("暂无搜索历史", 13, false);
+            none.setTextColor(TravelUi.SECONDARY);
+            none.setPadding(0, dp(6), 0, 0);
+            suggestions.addView(none);
+        } else {
+            LinearLayout line = null;
+            for (int i = 0; i < history.size(); i++) {
+                if (i % 4 == 0) {
+                    line = row();
+                    LinearLayout.LayoutParams lineSpace = new LinearLayout.LayoutParams(-1, -2);
+                    lineSpace.topMargin = dp(8);
+                    suggestions.addView(line, lineSpace);
+                }
+                String word = history.get(i);
+                weight(line, suggestionChip(word, () -> { keyword.setText(word); search(); }));
+            }
+        }
+    }
+
+    private TextView suggestionLabel(String label) {
+        TextView view = text(label, 13, true);
+        view.setTextColor(TravelUi.SECONDARY);
+        view.setLetterSpacing(.08f);
+        return view;
+    }
+
+    private Button suggestionChip(String label, Runnable task) {
+        Button chip = action(label, task);
+        chip.setTextSize(13);
+        chip.setMinHeight(dp(38));
+        chip.setPadding(dp(10), dp(2), dp(10), dp(2));
+        return chip;
+    }
+
+    /** Most recent 8 keywords, newest first, stored only on this device. */
+    private List<String> readSearchHistory() {
+        String raw = getSharedPreferences(SEARCH_PREFS, MODE_PRIVATE)
+            .getString(SEARCH_HISTORY, "");
+        List<String> history = new ArrayList<>();
+        if (raw != null) {
+            for (String word : raw.split("\n")) {
+                if (!word.trim().isEmpty() && history.size() < 8) history.add(word);
+            }
+        }
+        return history;
+    }
+
+    private void recordSearch(String word) {
+        String clean = word.replace("\n", " ").trim();
+        if (clean.isEmpty()) return;
+        List<String> history = readSearchHistory();
+        history.remove(clean);
+        history.add(0, clean);
+        while (history.size() > 8) history.remove(history.size() - 1);
+        SharedPreferences.Editor editor = getSharedPreferences(SEARCH_PREFS, MODE_PRIVATE).edit();
+        editor.putString(SEARCH_HISTORY, String.join("\n", history)).apply();
     }
 
     private void notice(String title, String message) {
@@ -373,14 +610,59 @@ public final class PlacesActivity extends Activity {
         LinearLayout layout = new LinearLayout(this); layout.setOrientation(LinearLayout.VERTICAL); return layout;
     }
     private Button action(String label, Runnable task) {
-        Button button = new Button(this); button.setText(label); button.setOnClickListener(v -> task.run()); return button;
+        Button button = new Button(this);
+        button.setText(label);
+        button.setTextSize(15);
+        glassButton(button, 18, TravelUi.BLUE);
+        button.setOnClickListener(v -> task.run());
+        return button;
+    }
+    /** Translucent glass pill with specular edge; ripple kept over the material. */
+    private void glassButton(Button button, int radius, int fg) {
+        TravelUi.soften(this, button, 0x00ffffff, fg, radius);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x220a6e7e),
+            TravelUi.glass(this, radius), TravelUi.glass(this, radius)));
+    }
+    private void styleInput(EditText input) {
+        input.setBackground(TravelUi.glass(this, 16));
+        input.setTextSize(15);
+        input.setTextColor(TravelUi.INK);
+        input.setHintTextColor(TravelUi.SECONDARY);
+        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+    }
+    private LinearLayout.LayoutParams spaced(int top) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(top);
+        return params;
+    }
+    private LinearLayout.LayoutParams cardParams() {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(12);
+        return params;
+    }
+    private TextView chip(String label) {
+        TextView chip = text(label, 12, true);
+        chip.setTextColor(TravelUi.BLUE);
+        chip.setBackground(TravelUi.glass(this, 12));
+        chip.setPadding(dp(10), dp(4), dp(10), dp(4));
+        return chip;
+    }
+    private TextView detailLine(String value) {
+        TextView line = text(value, 15, false);
+        line.setPadding(0, dp(8), 0, 0);
+        return line;
     }
     private TextView text(String value, int size, boolean bold) {
         TextView view = new TextView(this); view.setText(value); view.setTextSize(size);
+        view.setTextColor(TravelUi.INK);
         if (bold) view.setTypeface(null, Typeface.BOLD); return view;
     }
-    private void weight(LinearLayout row, View child) { row.addView(child, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1)); }
-    private int dp(int px) { return Math.round(px * getResources().getDisplayMetrics().density); }
+    private void weight(LinearLayout row, View child) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        params.setMargins(dp(3), 0, dp(3), 0);
+        row.addView(child, params);
+    }
+    private int dp(int px) { return TravelUi.dp(this, px); }
 
     @Override protected void onDestroy() {
         super.onDestroy();

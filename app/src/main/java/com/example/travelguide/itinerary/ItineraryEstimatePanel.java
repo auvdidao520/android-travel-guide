@@ -41,6 +41,7 @@ final class ItineraryEstimatePanel {
     private static final long TIMEOUT_MS = 12_000;
     private final Activity host;
     private final RoadListener roads;
+    private final LinearLayout card;
     private final Button button;
     private final TextView status;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -52,16 +53,26 @@ final class ItineraryEstimatePanel {
     ItineraryEstimatePanel(Activity host, LinearLayout parent, RoadListener roads) {
         this.host = host;
         this.roads = roads;
+        // White content card inside the route sheet (glass stays on the map).
+        card = TravelUi.card(host);
+        card.setPadding(TravelUi.dp(host, 14), TravelUi.dp(host, 12),
+            TravelUi.dp(host, 14), TravelUi.dp(host, 12));
+        card.setVisibility(View.GONE);
         button = new Button(host);
         button.setText("查询高德路线和用时");
-        TravelUi.soften(host, button, TravelUi.PALE_BLUE, TravelUi.BLUE, 12);
+        TravelUi.soften(host, button, 0x8cd9ecec, TravelUi.BLUE, 16);
         button.setVisibility(View.GONE);
         button.setOnClickListener(v -> chooseSegment());
-        parent.addView(button);
-        status = TravelUi.text(host, "", 14, TravelUi.SECONDARY, false);
+        card.addView(button);
+        status = TravelUi.text(host, "", 13, TravelUi.SECONDARY, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setVisibility(View.GONE);
-        parent.addView(status);
+        LinearLayout.LayoutParams statusSpace = new LinearLayout.LayoutParams(-1, -2);
+        statusSpace.topMargin = TravelUi.dp(host, 8);
+        card.addView(status, statusSpace);
+        LinearLayout.LayoutParams cardSpace = new LinearLayout.LayoutParams(-1, -2);
+        cardSpace.topMargin = TravelUi.dp(host, 12);
+        parent.addView(card, cardSpace);
     }
 
     void show(ItineraryRoute next, boolean enabled) {
@@ -70,6 +81,12 @@ final class ItineraryEstimatePanel {
         route = next;
         button.setVisibility(next.stops().size() > 1 ? View.VISIBLE : View.GONE);
         button.setEnabled(enabled);
+        refreshCard();
+    }
+
+    private void refreshCard() {
+        card.setVisibility(button.getVisibility() == View.VISIBLE
+            || status.getVisibility() == View.VISIBLE ? View.VISIBLE : View.GONE);
     }
 
     /** Leaving the screen drops the estimate and the drawn roads together. */
@@ -206,6 +223,7 @@ final class ItineraryEstimatePanel {
     private void setStatus(String message) {
         status.setText(message);
         status.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+        refreshCard();
     }
 
     private static LatLonPoint point(ItineraryRoute.Stop stop) {

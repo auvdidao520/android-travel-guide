@@ -61,11 +61,11 @@ test('locks restore the saved name, coordinates, and note rather than a current 
   const normalized = validatePlanTripRequest(request);
   assert.deepEqual(normalized.locked, [historical, c]);
   assert.equal(normalized.constraints, '少走路');
-  const dto = build({ request, reply: proposal(['B', 'A', 'C']) });
+  const dto = build({ request, reply: proposal(['B', 'C', 'A']) });
   assert.deepEqual(dto.stops[0], { ...historical, lockedVisited: true });
-  assert.deepEqual(dto.stops[2], { ...c, lockedVisited: true });
-  fault(() => build({ request, reply: proposal(['C', 'A', 'B']) }), 502, 'invalid_plan_trip_proposal');
-  fault(() => build({ request, reply: proposal([{ placeId: 'B', note: '改写旧备注' }, 'A', 'C']) }),
+  assert.deepEqual(dto.stops[1], { ...c, lockedVisited: true });
+  fault(() => build({ request, reply: proposal(['C', 'B', 'A']) }), 502, 'invalid_plan_trip_proposal');
+  fault(() => build({ request, reply: proposal([{ placeId: 'B', note: '改写旧备注' }, 'C', 'A']) }),
     502, 'invalid_plan_trip_proposal');
 });
 
@@ -165,4 +165,40 @@ test('no mutation or nonlocal side effects are needed to build the draft', () =>
   const dto = build({ request: Object.freeze(request) });
   dto.stops[0].name = 'other';
   assert.equal(JSON.stringify(request), before);
+});
+
+test('replanning must not put a new stop before or among already-visited stops', () => {
+  const request = makeRequest({
+    selectedPlaces: [b], existingDraft: { stops: [a, b, c] }, lockedVisited: ['C', 'A'],
+  });
+  fault(() => build({ request, reply: proposal(['B', 'A', 'C']) }), 502, 'invalid_plan_trip_proposal');
+  fault(() => build({ request, reply: proposal(['A', 'B', 'C']) }), 502, 'invalid_plan_trip_proposal');
+  const draft = build({ request, reply: proposal(['A', 'C', 'B']) });
+  assert.deepEqual(draft.stops.map((stop) => [stop.placeId, stop.lockedVisited]),
+    [['A', true], ['C', true], ['B', false]]);
+});
+
+test('pasted lines are accepted as planning text, but not as stop metadata', () => {
+  const goal = '下午出发\r\n少走路';
+  const constraints = '带老人\n每站留出休息时间';
+  assert.deepEqual(validatePlanTripRequest(makeRequest({ goal, constraints })), {
+    goal, constraints, places, locked: [],
+  });
+  fault(() => validatePlanTripRequest(makeRequest({ goal: '\r\n\t' })), 400, 'invalid_plan_trip_request');
+  fault(() => validatePlanTripRequest(makeRequest({ goal: 'a\0b' })), 400, 'invalid_plan_trip_request');
+  fault(() => validatePlanTripRequest(makeRequest({ constraints: 'a\u001bb' })), 400, 'invalid_plan_trip_request');
+  fault(() => validatePlanTripRequest(makeRequest({ goal: 'a\n'.repeat(121) })), 400, 'invalid_plan_trip_request');
+  fault(() => validatePlanTripRequest(makeRequest({ selectedPlaces: [{ ...a, name: 'A\nB' }] })),
+    400, 'invalid_plan_trip_places');
+});
+
+test('original request and Worker JSON round-trip agree for zero coordinates', () => {
+  const request = makeRequest({ selectedPlaces: [{ ...a, longitude: -0, latitude: -0 }] });
+  const reply = proposal(['A'], [], []);
+  const expected = build({ request, reply });
+  const workerDraft = build({ request: JSON.parse(JSON.stringify(request)), reply });
+  const artifact = JSON.parse(JSON.stringify(workerDraft));
+  assert.deepEqual(artifact, expected);
+  assert.equal(expected.stops[0].longitude, 0);
+  assert.equal(expected.stops[0].latitude, 0);
 });

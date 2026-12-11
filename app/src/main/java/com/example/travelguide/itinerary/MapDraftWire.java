@@ -16,20 +16,52 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Initial drafts from real selected POIs only. Road evidence is not accepted on this API version. */
+/**
+ * Map drafts from real selected POIs only. A leg may carry trusted road evidence
+ * ({@code status:"ready"} with geometry and duration, per the server contract in
+ * {@code server/plan-trip-contract.mjs}); it is validated and retained on the reply
+ * so the UI can show the recommended mode and travel time. Drawing the geometry on
+ * the map is not part of this branch yet.
+ */
 final class MapDraftWire {
     private static final String CRS = "GCJ-02";
+    private static final int MAX_GEOMETRY_POINTS = 20_000;
 
     private MapDraftWire() { }
+
+    /** One leg between consecutive stops, in route order. */
+    static final class Leg {
+        final String mode;   // walk / publicTransit / taxi
+        final String status; // pending / unavailable / ready
+        /** [longitude, latitude] pairs; non-null only when {@code status} is ready. */
+        final List<double[]> geometry;
+        /** Positive only when {@code status} is ready. */
+        final long durationSeconds;
+
+        Leg(String mode, String status, List<double[]> geometry, long durationSeconds) {
+            this.mode = mode;
+            this.status = status;
+            this.geometry = geometry == null ? null : Collections.unmodifiableList(geometry);
+            this.durationSeconds = durationSeconds;
+        }
+    }
 
     static final class Reply {
         final String revision;
         final ItineraryRoute route;
         final List<String> notes;
-        Reply(String revision, ItineraryRoute route, List<String> notes) {
+        /** Per-stop note aligned with {@code route.stops()}; null where the draft gave none. */
+        final List<String> stopNotes;
+        /** Legs aligned between consecutive stops: {@code legs.get(i)} leads to stop {@code i + 1}. */
+        final List<Leg> legs;
+
+        Reply(String revision, ItineraryRoute route, List<String> notes,
+                List<String> stopNotes, List<Leg> legs) {
             this.revision = revision;
             this.route = route;
             this.notes = Collections.unmodifiableList(notes);
+            this.stopNotes = Collections.unmodifiableList(stopNotes);
+            this.legs = Collections.unmodifiableList(legs);
         }
     }
 
@@ -77,11 +109,13 @@ final class MapDraftWire {
         for (ItineraryRoute.Stop stop : selected.stops()) unused.put(stop.id, stop);
         List<String> order = new ArrayList<>();
         List<String> messages = new ArrayList<>();
+        List<String> stopNotes = new ArrayList<>();
         for (int i = 0; i < stops.length(); i++) {
             JSONObject item = stops.getJSONObject(i);
+            String note = null;
             if (item.has("note")) {
                 fields(item, "placeId", "name", "longitude", "latitude", "lockedVisited", "note");
-                String note = string(item.get("note"));
+                note = string(item.get("note"));
                 if (!text(note, 180)) throw badPlan();
             } else fields(item, "placeId", "name", "longitude", "latitude", "lockedVisited");
             String id = string(item.get("placeId"));
@@ -91,21 +125,58 @@ final class MapDraftWire {
                     || !sameNumber(item.get("latitude"), local.latitude)
                     || !Boolean.FALSE.equals(item.get("lockedVisited"))) throw badPlan();
             order.add(id);
+            stopNotes.add(note);
         }
+        List<Leg> parsedLegs = new ArrayList<>();
         for (int i = 0; i < legs.length(); i++) {
             JSONObject leg = legs.getJSONObject(i);
-            fields(leg, "fromPlaceId", "toPlaceId", "mode", "status");
-            String mode = string(leg.get("mode")), state = string(leg.get("status"));
+            String state = leg.has("status") ? string(leg.get("status")) : null;
+            boolean ready = "ready".equals(state);
+            if (ready) fields(leg, "fromPlaceId", "toPlaceId", "mode", "status", "geometry", "durationSeconds");
+            else fields(leg, "fromPlaceId", "toPlaceId", "mode", "status");
+            String mode = string(leg.get("mode"));
             if (!order.get(i).equals(leg.get("fromPlaceId")) || !order.get(i + 1).equals(leg.get("toPlaceId"))
                     || !("walk".equals(mode) || "publicTransit".equals(mode) || "taxi".equals(mode))
-                    || !("pending".equals(state) || "unavailable".equals(state))) throw badPlan();
+                    || !(ready || "pending".equals(state) || "unavailable".equals(state))) throw badPlan();
+            parsedLegs.add(ready
+                ? new Leg(mode, state, geometry(leg.getJSONArray("geometry")), durationSeconds(leg.get("durationSeconds")))
+                : new Leg(mode, state, null, 0));
         }
         for (int i = 0; i < notes.length(); i++) {
             String note = string(notes.get(i));
             if (!text(note, 180)) throw badPlan();
             messages.add(note);
         }
-        return new Reply(revision, ItineraryRoute.ordered(selected.stops(), order), messages);
+        return new Reply(revision, ItineraryRoute.ordered(selected.stops(), order), messages,
+            stopNotes, parsedLegs);
+    }
+
+    /** Server contract: 2..20000 [longitude, latitude] points within valid ranges. */
+    private static List<double[]> geometry(JSONArray raw) throws JSONException, OvsaClient.Failure {
+        if (raw.length() < 2 || raw.length() > MAX_GEOMETRY_POINTS) throw badPlan();
+        List<double[]> points = new ArrayList<>(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            if (!(raw.get(i) instanceof JSONArray point) || point.length() != 2) throw badPlan();
+            double longitude = coordinate(point.get(0), 180), latitude = coordinate(point.get(1), 90);
+            points.add(new double[]{longitude, latitude});
+        }
+        return points;
+    }
+
+    private static double coordinate(Object value, double limit) throws OvsaClient.Failure {
+        if (!(value instanceof Number)) throw badPlan();
+        double number = ((Number) value).doubleValue();
+        if (!Double.isFinite(number) || number < -limit || number > limit) throw badPlan();
+        return number;
+    }
+
+    /** Server contract: a positive safe integer number of seconds. */
+    private static long durationSeconds(Object value) throws OvsaClient.Failure {
+        if (!(value instanceof Number)) throw badPlan();
+        double number = ((Number) value).doubleValue();
+        long seconds = ((Number) value).longValue();
+        if (seconds <= 0 || number != seconds) throw badPlan();
+        return seconds;
     }
 
     private static JSONObject parseObject(String raw) throws JSONException, OvsaClient.Failure {
