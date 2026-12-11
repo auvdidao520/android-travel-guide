@@ -49,10 +49,16 @@ public final class OvsaClient {
     }
 
     public static OvsaClient forMapDraft(String fullUrl, boolean debugBuild) {
-        // Scheme matching is case-insensitive, as in endpoint() below:
-        // "HTTP://127.0.0.1.../api/plan-trip" is the same local debug endpoint.
-        boolean local = debugBuild && fullUrl.regionMatches(true, 0, "http://", 0, 7);
+        boolean local = debugBuild && hasHttpScheme(fullUrl);
         return new OvsaClient(fullUrl, local, CONNECT_MS, READ_MS, TOTAL_MS, true);
+    }
+
+    /** Scheme names are case-insensitive, as in endpoint() below:
+     *  "HTTP://127.0.0.1.../api/plan-trip" is the same local debug
+     *  endpoint as its lowercase spelling (#169). Every caller deciding
+     *  "is this the local HTTP debug endpoint" shares this check. */
+    static boolean hasHttpScheme(String url) {
+        return url.regionMatches(true, 0, "http://", 0, 7);
     }
 
     OvsaClient(String fullUrl, boolean demo, int connectMs, int readMs, int totalMs) {

@@ -27,7 +27,7 @@ final class PlanTripClient {
     private final boolean local;
 
     PlanTripClient(String endpoint, boolean debug) {
-        local = endpoint.startsWith("http://");
+        local = OvsaClient.hasHttpScheme(endpoint);
         if (local && !debug) throw new IllegalArgumentException("Unsecured route service");
         submit = OvsaClient.endpoint(endpoint, local, "/api/plan-trip");
         status = OvsaClient.endpoint(endpoint + "/status", local, "/api/plan-trip/status");

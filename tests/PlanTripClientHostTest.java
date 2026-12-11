@@ -34,6 +34,12 @@ import java.util.concurrent.atomic.AtomicReference;
  * recovers. A response carrying an explicit {"error":...} terminal body
  * (e.g. 502 plan_trip_failed) still ends the wait at once.
  *
+ * Regression check for issue #169: scheme names are case-insensitive, so
+ * a debug build accepts "HTTP://" / "HtTp://" local endpoints exactly like
+ * "http://", while a release build still rejects every HTTP spelling,
+ * uppercase "HTTPS://" constructs, and the local-host restriction for
+ * debug HTTP is unchanged.
+ *
  * Regression check for issue #125: rotating while the plan-trip ticket is
  * still awaiting its reply destroys and recreates the Activity in the same
  * process. The retained request must keep polling the original receipt --
@@ -104,6 +110,7 @@ final class PlanTripClientHostTest {
                 && lone.rows().get(0).text().equals("提示：南门集合"),
             "single prefixed stop is the one numbered row");
 
+        endpointSchemeCaseIsIgnored();
         stalledPollRecoversOnOriginalReceipt();
         gateway503RecoversOnOriginalReceipt();
         gatewayTransientWithoutErrorBodyRecovers(502);
@@ -131,6 +138,62 @@ final class PlanTripClientHostTest {
         recreationDuringSubmitDoesNotResendPost();
 
         System.out.println("PASS_PLAN_TRIP_CLIENT " + assertions + " assertions");
+    }
+
+    /** Issue #169: "HTTP://" / "HtTp://" to a local host in a debug build
+     *  must submit and poll like "http://", not be rejected as an invalid
+     *  endpoint before any request. Release still requires HTTPS under
+     *  every HTTP spelling, uppercase HTTPS constructs, and debug HTTP
+     *  stays local-only. */
+    private static void endpointSchemeCaseIsIgnored() throws Exception {
+        for (String scheme : List.of("HTTP", "HtTp")) {
+            AtomicInteger posts = new AtomicInteger();
+            AtomicInteger gets = new AtomicInteger();
+            HttpServer server = server(exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                if ("POST".equals(exchange.getRequestMethod())) {
+                    posts.incrementAndGet();
+                    reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+                } else {
+                    gets.incrementAndGet();
+                    reply(exchange, 200, roadDraft());
+                }
+            });
+            try {
+                String url = scheme + "://127.0.0.1:"
+                    + server.getAddress().getPort() + "/api/plan-trip";
+                var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                    .await(new PlanTripClient(url, true), () -> true, stage -> { });
+                check(posts.get() == 1 && gets.get() == 1,
+                    scheme + ":// local debug endpoint submits and polls once, got POST "
+                        + posts.get() + " GET " + gets.get());
+                check(draft.route().stops().size() == 2,
+                    scheme + ":// local debug endpoint returns the draft");
+            } finally {
+                server.stop(0);
+            }
+        }
+        for (String scheme : List.of("http", "HTTP", "HtTp")) {
+            check(rejected(scheme + "://127.0.0.1:9096/api/plan-trip", false),
+                "release build rejects " + scheme + ":// local endpoint");
+        }
+        check(!rejected("HTTPS://example.com/api/plan-trip", false),
+            "release build accepts uppercase HTTPS://");
+        check(!rejected("HTTP://localhost:9096/api/plan-trip", true),
+            "debug build accepts HTTP://localhost");
+        check(rejected("HTTP://192.168.1.2:9096/api/plan-trip", true),
+            "debug HTTP:// stays local-only (LAN host rejected)");
+        check(rejected("HtTp://example.com/api/plan-trip", true),
+            "debug HtTp:// stays local-only (public host rejected)");
+    }
+
+    private static boolean rejected(String endpoint, boolean debug) {
+        try {
+            new PlanTripClient(endpoint, debug);
+            return false;
+        } catch (IllegalArgumentException expected) {
+            return true;
+        }
     }
 
     /** Issue #112: first status GET stalls past the 6 s read timeout; the
