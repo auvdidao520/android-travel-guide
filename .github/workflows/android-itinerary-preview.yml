@@ -101,6 +101,8 @@ jobs:
               query = sys.argv[1]
               if query.startswith("@class:"):
                   matched = node.attrib.get("class") == query[7:]
+              elif query.startswith("@contains:"):
+                  matched = query[10:] in node.attrib.get('text', '')
               elif query.startswith("@prefix:"):
                   matched = node.attrib.get("text", "").startswith(query[8:])
               else:
@@ -167,6 +169,34 @@ jobs:
             read -r x y <<< "$pos"
             adb shell input tap "$x" "$y"
           }
+          find_text '高德地图未配置'
+          scroll_to_text() {
+            local target="$1" direction="${2:-down}" viewport width height
+            viewport="$(adb shell wm size | tail -n1 | awk '{print $NF}' | tr -d '\r')"
+            width="${viewport%x*}"
+            height="${viewport#*x}"
+            for i in {1..7}; do
+              if dump_ui && python /tmp/find_ui.py "$target"; then return 0; fi
+              if [ "$direction" = down ]; then
+                adb shell input swipe "$((width / 2))" "$((height * 3 / 4))" "$((width / 2))" "$((height / 3))" 350
+              else
+                adb shell input swipe "$((width / 2))" "$((height / 3))" "$((width / 2))" "$((height * 3 / 4))" 350
+              fi
+            done
+            echo "could not scroll to $target" >&2
+            return 1
+          }
+          tap_scrolled() {
+            local pos x y
+            pos="$(scroll_to_text "$@")"
+            read -r x y <<< "$pos"
+            adb shell input tap "$x" "$y"
+          }
+          tap_text '我的'
+          find_text '还没有保存行程'
+          find_text '还没有收藏地点'
+          scroll_to_text '还没有游记'
+          tap_text '地图'
           find_text '高德地图未配置'
           assert_icon_dock() {
             python - "$1" "${2:-0}" <<'PY'
@@ -260,28 +290,38 @@ jobs:
           find_text 'CI 预览'
           find_text '账户头像'
           find_text '账户资料'
-          assert_icon_actions 1 '账户资料' '历史行程' '收藏地点' '游记'
+          assert_icon_actions 1 '账户资料' '全部历史行程' '全部收藏地点' '全部游记'
           adb exec-out screencap -p > preview/04-me.png
-          tap_text '收藏地点'
+          tap_text '全部收藏地点'
           find_text '我的地图标记点'
           wait_absent '搜索当前分类'
           adb shell input keyevent 4
           find_text 'CI 预览'
-          tap_text '历史行程'
+          wait_absent '@contains:12:00   3. 龙井村'
+          tap_text '西湖 · 灵隐寺 · 龙井村'
+          find_text '@prefix:09:00'
+          tap_text '全部历史行程'
           find_text '西湖 · 灵隐寺 · 龙井村'
           adb exec-out screencap -p > preview/05-history.png
           tap_text '返回我的'
-          tap_text '游记'
+          tap_scrolled '全部游记'
           find_text '旅行笔记'
           tap_text '新建'
           tap_text '标题'
           adb shell input text 'Lake_walk_demo'
           tap_text '保存'
           find_text 'Lake_walk_demo'
+          tap_text '新建'
+          tap_text '标题'
+          adb shell input text 'Hill_walk_demo'
+          tap_text '保存'
+          find_text 'Hill_walk_demo'
           adb shell am force-stop com.example.travelguide
           adb shell am start -W -n com.example.travelguide/.MainActivity
           tap_text '我的'
-          tap_text '游记'
+          scroll_to_text 'Hill_walk_demo'
+          scroll_to_text 'Lake_walk_demo'
+          tap_scrolled '全部游记' up
           find_text 'Lake_walk_demo'
           adb exec-out screencap -p > preview/07-notes.png
           # Verify core navigation and legibility at 320 dp after the full-size flow.
@@ -302,11 +342,10 @@ jobs:
           assert_icon_actions 108 '发送'
           adb exec-out screencap -p > preview/09-small-chat.png
           tap_text '我的'
-          find_text '历史行程'
-          find_text '游记'
+          find_text '全部历史行程'
           find_text 'CI 预览'
           assert_icon_dock '我的' 320
-          assert_icon_actions 108 '账户资料' '历史行程' '收藏地点' '游记'
+          assert_icon_actions 108 '账户资料' '全部历史行程'
           adb exec-out screencap -p > preview/10-small-me.png
           tap_text '账户资料'
           find_text '选择头像'
@@ -317,6 +356,27 @@ jobs:
           find_text '账户头像'
           find_text '登录 / 注册'
           adb exec-out screencap -p > preview/11-small-me-guest.png
+          # Save a real local bookmark through Places, not a pre-rendered home fixture.
+          tap_text '地图'
+          tap_text '搜索地点'
+          tap_scrolled '西湖 · 示例'
+          tap_text '保存标记点'
+          find_text '已保存'
+          tap_text '关闭'
+          adb shell input keyevent 4
+          tap_text '我的'
+          find_text '旅行资料'
+          scroll_to_text '西湖 · 示例'
+          tap_text '西湖 · 示例'
+          scroll_to_text '@prefix:西湖景区演示条目。'
+          adb exec-out screencap -p > preview/12-small-library.png
+          tap_scrolled '西湖 · 示例' up
+          wait_absent '@prefix:西湖景区演示条目。'
+          tap_scrolled 'Lake_walk_demo'
+          scroll_to_text '@contains:无文字内容。照片可在游记中查看。'
+          adb exec-out screencap -p > preview/13-small-library-note.png
+          echo PASS_TRAVEL_LIBRARY_PREVIEW
+
           adb shell pkill -INT -x screenrecord || true
           wait "$recorder" || true
           adb pull /sdcard/travel-navigation.mp4 preview/06-navigation.mp4 || true

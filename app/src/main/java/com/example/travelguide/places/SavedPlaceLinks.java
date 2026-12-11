@@ -45,6 +45,19 @@ public final class SavedPlaceLinks {
         return stops;
     }
 
+    public record Preview(String name, String category, String address, String description,
+                          String hours, boolean demo) {}
+
+    public static List<Preview> recent(Context app, int limit) throws JSONException {
+        List<Preview> result = new ArrayList<>();
+        try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
+            for (Place p : db.list(limit)) {
+                result.add(new Preview(p.name, p.category, p.address, p.description, p.hours, p.demo));
+            }
+        }
+        return result;
+    }
+
     /** Pin labels are capped at 120 chars; a longer POI name is truncated, not dropped. */
     static String pinLabel(String name) {
         if (name == null) return null;

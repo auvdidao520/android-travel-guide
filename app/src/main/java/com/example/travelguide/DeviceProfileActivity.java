@@ -17,6 +17,7 @@ import com.example.travelguide.accounts.AccountActivity;
 import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.itinerary.ItineraryHistoryActivity;
 import com.example.travelguide.ui.TravelUi;
+import com.example.travelguide.ui.TravelLibraryPreview;
 import com.example.travelguide.notes.TravelNotesActivity;
 import com.example.travelguide.places.SavedPlaceLinks;
 import com.example.travelguide.places.PlacesActivity;
@@ -34,6 +35,7 @@ public final class DeviceProfileActivity extends Activity {
     private TextView accountStatus;
     private ImageButton accountAction;
     private int accountGeneration;
+    private TravelLibraryPreview library;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -43,16 +45,13 @@ public final class DeviceProfileActivity extends Activity {
         body.setPadding(dp(18), dp(15), dp(18), dp(24));
         body.addView(TravelUi.heading(this, "我的", 26));
         section(body, accountCard(), 14);
-        TextView sectionLabel = TravelUi.text(this, "旅行资料", 13, TravelUi.SECONDARY, true);
+        TextView sectionLabel = TravelUi.heading(this, "旅行资料", 17);
         sectionLabel.setPadding(dp(4), 0, 0, dp(7));
         section(body, sectionLabel, 20);
-        LinearLayout local = new LinearLayout(this);
-        local.setBackground(TravelUi.outline(this, TravelUi.PANEL, 19));
-        local.setPadding(dp(5), dp(3), dp(5), dp(3));
-        add(local, R.drawable.ico_history, "历史行程", v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)));
-        add(local, R.drawable.ico_bookmark, "收藏地点", v -> startActivity(PlacesActivity.forSavedPlaces(this)));
-        add(local, R.drawable.ico_journal, "游记", this::openNotes);
-        body.addView(local);
+        library = new TravelLibraryPreview(this, links,
+            v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)),
+            v -> startActivity(PlacesActivity.forSavedPlaces(this)), this::openNotes);
+        body.addView(library);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.addView(body);
@@ -126,10 +125,12 @@ public final class DeviceProfileActivity extends Activity {
                 if (active == null && loaded != null) loaded.recycle();
             });
         });
+        library.refresh();
     }
 
     @Override protected void onPause() {
         ++accountGeneration;
+        library.invalidatePendingRead();
         super.onPause();
     }
 
@@ -140,12 +141,6 @@ public final class DeviceProfileActivity extends Activity {
     private void updateAccountAction(boolean guest) {
         accountAction.setImageResource(guest ? R.drawable.ico_sign_in : R.drawable.ico_profile_edit);
         TravelUi.describeAction(accountAction, guest ? "登录 / 注册" : "账户资料");
-    }
-
-    private void add(LinearLayout body, int icon, String name, View.OnClickListener action) {
-        var button = TravelUi.iconButton(this, icon, name, 0, TravelUi.BLUE);
-        button.setOnClickListener(action);
-        body.addView(button, new LinearLayout.LayoutParams(0, dp(56), 1));
     }
 
     private void openNotes(View entry) {

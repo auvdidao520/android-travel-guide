@@ -57,10 +57,17 @@ final class PlaceStore extends SQLiteOpenHelper {
         return db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1;
     }
 
-    List<Place> list() throws JSONException {
+    List<Place> list() throws JSONException { return list(null); }
+
+    List<Place> list(int limit) throws JSONException {
+        if (limit < 1) throw new IllegalArgumentException("Invalid places limit");
+        return list(Integer.toString(limit));
+    }
+
+    private List<Place> list(String limit) throws JSONException {
         List<Place> results = new ArrayList<>();
         try (Cursor cursor = getReadableDatabase().query(TABLE, new String[]{"place_json"},
-                "account_id = ?", new String[]{account}, null, null, "saved_at DESC, poi_id ASC")) {
+                "account_id = ?", new String[]{account}, null, null, "saved_at DESC, poi_id ASC", limit)) {
             while (cursor.moveToNext()) results.add(Place.fromSaved(new JSONObject(cursor.getString(0))));
         }
         return results;

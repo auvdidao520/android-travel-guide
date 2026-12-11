@@ -70,10 +70,17 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
 
     public static String newId() { return UUID.randomUUID().toString(); }
 
-    public List<Note> list() {
+    public List<Note> list() { return list(null); }
+
+    public List<Note> list(int limit) {
+        if (limit < 1) throw new IllegalArgumentException("Invalid note limit");
+        return list(Integer.toString(limit));
+    }
+
+    private List<Note> list(String limit) {
         List<Note> result = new ArrayList<>();
         try (Cursor rows = getReadableDatabase().query("notes", NOTE_COLUMNS,
-                null, null, null, null, "updated_at DESC, id DESC")) {
+                null, null, null, null, "updated_at DESC, id DESC", limit)) {
             while (rows.moveToNext()) result.add(read(rows, Collections.emptyList()));
         }
         return result;

@@ -56,9 +56,12 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         getWritableDatabase().insertOrThrow("trips", null, row);
     }
 
-    public List<Entry> list() {
+    public List<Entry> list() { return list(60); }
+
+    public List<Entry> list(int limit) {
+        if (limit < 1 || limit > 60) throw new IllegalArgumentException("Invalid history limit");
         List<Entry> items = new ArrayList<>();
-        try (Cursor c = getReadableDatabase().query("trips", FIELDS, null, null, null, null, "id DESC", "60")) {
+        try (Cursor c = getReadableDatabase().query("trips", FIELDS, null, null, null, null, "id DESC", Integer.toString(limit))) {
             while (c.moveToNext()) items.add(read(c));
         }
         return items;
@@ -138,6 +141,10 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         final String routeJson;
         final ItineraryRoute route;
         final boolean routeEdited;
+
+        public List<ItineraryRoute.Stop> savedStops() {
+            return route == null ? java.util.Collections.emptyList() : route.stops();
+        }
 
         ItineraryExchange.Trip forExchange() throws ItineraryExchange.BadFile {
             if (routeJson != null && route == null) throw new ItineraryExchange.BadFile(ItineraryExchange.Problem.INVALID);
