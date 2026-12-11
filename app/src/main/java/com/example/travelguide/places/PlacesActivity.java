@@ -399,7 +399,7 @@ public final class PlacesActivity extends Activity {
     private void details(Place place) {
         LinearLayout detail = column();
         detail.setPadding(dp(20), dp(10), dp(20), dp(12));
-        TextView source = text("来源：高德地点搜索 · " + place.category, 13, true);
+        TextView source = text(MapPinCodec.sourceLabel(place), 13, true);
         source.setTextColor(TravelUi.SECONDARY);
         detail.addView(source);
         if (!place.photo.isEmpty()) {
