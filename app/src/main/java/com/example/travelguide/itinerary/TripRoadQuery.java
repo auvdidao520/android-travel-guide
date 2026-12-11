@@ -1,0 +1,73 @@
+package com.example.travelguide.itinerary;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+
+import com.example.travelguide.places.AmapGate;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
+/**
+ * Fresh road query for one leg an edit changed (#123). The edited trip is
+ * already published without the old-direction line; this queries the new
+ * direction in the leg's kept mode and merges the answer back through
+ * {@link TripMapPreview#publishRoadResult}, which rejects it if a newer edit
+ * or plan superseded this trip meanwhile. A timeout or unavailable answer
+ * resolves the leg with no line rather than resurrecting the old road.
+ *
+ * <p>Only runs once the map page shows the edited trip, under the same
+ * configured-key and consent gate as every other AMap entry point; the
+ * caller checks the gate first so it can retry after consent is granted.
+ */
+public final class TripRoadQuery {
+    private static final long TIMEOUT_MS = 12_000;
+
+    private TripRoadQuery() { }
+
+    public static void query(Context host, TripMapPreview trip, TripMapPreview.Leg leg,
+            Consumer<TripMapPreview> onUpdate) {
+        if (trip == null || trip.route() == null || leg == null || leg.walking() == null
+                || !AmapGate.hasConfiguredKey(host) || !AmapGate.hasConsent(host)) return;
+        ItineraryRoute.Stop from = null, to = null;
+        for (var stop : trip.route().stops()) {
+            if (stop.id.equals(leg.fromId())) from = stop;
+            if (stop.id.equals(leg.toId())) to = stop;
+        }
+        if (from == null || to == null) return;
+        Handler main = new Handler(Looper.getMainLooper());
+        AtomicBoolean delivered = new AtomicBoolean();
+        java.util.concurrent.atomic.AtomicReference<Runnable> timeout =
+            new java.util.concurrent.atomic.AtomicReference<>();
+        // The timeout runnable keeps this callback reachable until the answer
+        // or the timeout, whichever first; both resolve on the main thread.
+        Consumer<RouteEstimate.Result> callback = result -> main.post(() -> {
+            if (!delivered.compareAndSet(false, true)) return;
+            Runnable pendingTimeout = timeout.get();
+            if (pendingTimeout != null) main.removeCallbacks(pendingTimeout);
+            List<TripMapPreview.Line> road = new ArrayList<>();
+            for (var part : result.lines()) {
+                List<TripMapPreview.Point> points = new ArrayList<>(part.size());
+                for (var point : part) {
+                    points.add(new TripMapPreview.Point(point.latitude(), point.longitude()));
+                }
+                road.add(new TripMapPreview.Line(leg.fromId(), leg.toId(), leg.walking(),
+                    List.copyOf(points)));
+            }
+            TripMapPreview next = TripMapPreview.publishRoadResult(trip, leg, List.copyOf(road));
+            if (next != null) onUpdate.accept(next);
+        });
+        Runnable expire = () -> callback.accept(RouteEstimate.UNAVAILABLE);
+        timeout.set(expire);
+        main.postDelayed(expire, TIMEOUT_MS);
+        if (from.latitude == to.latitude && from.longitude == to.longitude) {
+            callback.accept(RouteEstimate.UNAVAILABLE);
+            return;
+        }
+        AmapRoadSearch.search(host, from, to,
+            leg.walking() ? RouteEstimate.Mode.WALK : RouteEstimate.Mode.DRIVE, callback);
+    }
+}

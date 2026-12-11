@@ -20,10 +20,29 @@ import java.util.concurrent.atomic.AtomicReference;
  * (#95). The lines can hold tens of thousands of points, so they stay in-process like
  * the pending handoff rather than going into the saved-state Bundle; a process death
  * still drops them, exactly as it drops the pending preview.
+ *
+ * <p>Applying an in-session edit republishes the same edited route through
+ * {@link #publishEdited(ItineraryRoute)} (#123): every {@link Line} carries the
+ * directed leg it belongs to, so a leg whose direction or endpoints changed loses
+ * its old road at once and is marked {@link Leg#roadPending} for a fresh query,
+ * while a surviving directed leg keeps its road. Cancelling the edit publishes
+ * nothing, so the drawn trip is untouched.
  */
-public record TripMapPreview(ItineraryRoute route, List<Line> lines) {
+public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> legs) {
     public record Point(double latitude,double longitude) {}
-    public record Line(boolean walking,List<Point> points) {}
+
+    /** One provider polyline part, tagged with its directed leg (from stop to stop). */
+    public record Line(String fromId,String toId,boolean walking,List<Point> points) {}
+
+    /**
+     * One adjacent directed leg of {@link #route}. {@code walking} is the mode the
+     * road is drawn in (true walk, false drive/taxi), or null when no road is
+     * drawn for the leg (public transit). {@code roadPending} marks a leg changed
+     * by an edit whose fresh road still has to be queried before it can be drawn;
+     * legs of the original draft are never pending, so a pending/unavailable
+     * original road is not silently re-queried.
+     */
+    public record Leg(String fromId,String toId,Boolean walking,boolean roadPending) {}
 
     /** Receives a published preview while the map page is in the foreground. */
     public interface Listener { void onTrip(TripMapPreview trip); }
@@ -32,23 +51,150 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines) {
     private static final AtomicReference<Listener> listener=new AtomicReference<>();
     private static final AtomicReference<TripMapPreview> retained=new AtomicReference<>();
 
+    /** A preview without leg bookkeeping (no edit can be derived from it). */
+    public TripMapPreview(ItineraryRoute route,List<Line> lines) {
+        this(route,lines,List.of());
+    }
+
+    /** Legs whose fresh road still has to be queried, in route order. */
+    public List<Leg> pendingRoads() {
+        List<Leg> waiting=new ArrayList<>();
+        for(Leg leg:legs)if(leg.roadPending())waiting.add(leg);
+        return List.copyOf(waiting);
+    }
+
     static void publish(PlanTripClient.Draft draft) {
         List<Line> lines=new ArrayList<>();
-        for(var leg:draft.legs()){
-            if(leg.road()==null||leg.mapMode()==null)continue;
+        List<Leg> legs=new ArrayList<>();
+        List<ItineraryRoute.Stop> stops=draft.route().stops();
+        for(int i=0;i+1<stops.size();i++){
+            var from=stops.get(i);
+            var to=stops.get(i+1);
+            PlanTripClient.Leg leg=i<draft.legs().size()?draft.legs().get(i):null;
+            RouteEstimate.Mode mode=leg==null?null:leg.mapMode();
+            legs.add(new Leg(from.id,to.id,
+                mode==null?null:mode==RouteEstimate.Mode.WALK,false));
+            if(leg==null||leg.road()==null||mode==null)continue;
             for(var part:leg.road().lines()){
                 List<Point> points=new ArrayList<>(part.size());
                 for(var p:part)points.add(new Point(p.latitude(),p.longitude()));
-                lines.add(new Line(leg.mapMode()==RouteEstimate.Mode.WALK,List.copyOf(points)));
+                lines.add(new Line(from.id,to.id,mode==RouteEstimate.Mode.WALK,List.copyOf(points)));
             }
         }
-        publish(new TripMapPreview(draft.route(),List.copyOf(lines)));
+        publish(new TripMapPreview(draft.route(),List.copyOf(lines),List.copyOf(legs)));
     }
 
     static void publish(TripMapPreview trip) {
         Listener current=listener.get();
         if(current!=null)current.onTrip(trip);
         else pending.set(trip);
+    }
+
+    /**
+     * Hands the map the same route the session just applied. Returns false and
+     * publishes nothing when no draft was ever auto-drawn (no pending or retained
+     * preview), so editing such a draft does not invent a map trip. The edited
+     * preview also becomes the retained trip immediately: until the map page
+     * consumes it, a recreated page must not resurrect the pre-edit order.
+     */
+    static boolean publishEdited(ItineraryRoute edit) {
+        TripMapPreview base=pending.get();
+        if(base==null)base=retained.get();
+        if(base==null||base.route()==null||edit==null)return false;
+        TripMapPreview next=base.edited(edit);
+        retained.set(next);
+        publish(next);
+        return true;
+    }
+
+    /**
+     * The same trip re-expressed for the edited route: a directed leg that is
+     * still adjacent with unchanged endpoint coordinates keeps its road lines;
+     * every other leg drops its old lines and, when it has a drawable mode, is
+     * marked pending a fresh query. A changed leg keeps the mode of the leg slot
+     * it now occupies, matching how the original draft drew that slot.
+     */
+    TripMapPreview edited(ItineraryRoute edit) {
+        List<Line> kept=new ArrayList<>();
+        List<Leg> nextLegs=new ArrayList<>();
+        List<ItineraryRoute.Stop> stops=edit.stops();
+        for(int i=0;i+1<stops.size();i++){
+            var from=stops.get(i);
+            var to=stops.get(i+1);
+            Leg surviving=survivingLeg(from,to);
+            if(surviving!=null){
+                nextLegs.add(surviving);
+                for(Line line:lines){
+                    if(line.fromId().equals(from.id)&&line.toId().equals(to.id))kept.add(line);
+                }
+            }else{
+                Boolean walking=i<legs.size()?legs.get(i).walking():null;
+                nextLegs.add(new Leg(from.id,to.id,walking,walking!=null));
+            }
+        }
+        return new TripMapPreview(edit,List.copyOf(kept),List.copyOf(nextLegs));
+    }
+
+    /** The previous leg for this directed pair, only if both endpoints kept their coordinates. */
+    private Leg survivingLeg(ItineraryRoute.Stop from,ItineraryRoute.Stop to) {
+        for(Leg leg:legs){
+            if(!leg.fromId().equals(from.id)||!leg.toId().equals(to.id))continue;
+            var oldFrom=stopById(leg.fromId());
+            var oldTo=stopById(leg.toId());
+            if(oldFrom!=null&&oldTo!=null
+                &&oldFrom.latitude==from.latitude&&oldFrom.longitude==from.longitude
+                &&oldTo.latitude==to.latitude&&oldTo.longitude==to.longitude){
+                // Keep a still-pending road pending: a second edit before the
+                // fresh query lands must not strand the leg without a road.
+                return new Leg(leg.fromId(),leg.toId(),leg.walking(),leg.roadPending());
+            }
+            return null;
+        }
+        return null;
+    }
+
+    private ItineraryRoute.Stop stopById(String id) {
+        if(route==null)return null;
+        for(var stop:route.stops())if(stop.id.equals(id))return stop;
+        return null;
+    }
+
+    /**
+     * Merges a freshly queried road for one pending leg and republishes. The
+     * result is accepted only while the current trip is still the same edit
+     * (same route instance) with that leg still pending, so a late answer for a
+     * superseded edit or an old direction can never redraw a stale road.
+     * Parallel queries for different legs of the same edit merge one by one.
+     * Returns the merged trip, or null when the result was rejected.
+     */
+    static TripMapPreview publishRoadResult(TripMapPreview expected,Leg leg,List<Line> road) {
+        TripMapPreview current=pending.get();
+        if(current==null)current=retained.get();
+        if(current==null||expected==null||current.route()!=expected.route())return null;
+        TripMapPreview next=current.withRoad(leg,road);
+        if(next==null)return null;
+        retained.set(next);
+        publish(next);
+        return next;
+    }
+
+    /** This trip with one pending leg resolved (empty road = query unavailable). */
+    TripMapPreview withRoad(Leg leg,List<Line> road) {
+        List<Leg> nextLegs=new ArrayList<>(legs.size());
+        boolean resolved=false;
+        for(Leg current:legs){
+            if(current.equals(leg)&&current.roadPending()){
+                nextLegs.add(new Leg(current.fromId(),current.toId(),current.walking(),false));
+                resolved=true;
+            }else nextLegs.add(current);
+        }
+        if(!resolved)return null;
+        List<Line> nextLines=new ArrayList<>();
+        for(Line line:lines){
+            if(!(line.fromId().equals(leg.fromId())&&line.toId().equals(leg.toId())))nextLines.add(line);
+        }
+        nextLines.addAll(road);
+        return new TripMapPreview(route,List.copyOf(nextLines),List.copyOf(nextLegs));
     }
 
     /** Registers the foreground map page and immediately delivers any pending preview. */
