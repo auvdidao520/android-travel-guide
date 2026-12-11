@@ -7,7 +7,7 @@ import { validatePlanTripRequest } from './plan-trip-contract.mjs';
 import { enrichDraftReply, PLAN_TRIP_DECLINE, readDraftReply, taskPrompt } from './plan-trip-reply.mjs';
 import { createAmapRoadLookup } from './amap-road-lookup.mjs';
 import { createPlanTripReceipts, receiptKey } from './plan-trip-receipts.mjs';
-import { TRIP_PROGRESS_ACTION, TRIP_PROGRESS_HEADER, recordTripMilestone } from './plan-trip-native.mjs';
+import { TRIP_PROGRESS_ACTION, TRIP_PROGRESS_HEADER, recordTripFailure, recordTripMilestone } from './plan-trip-native.mjs';
 
 const name = 'travel-planner';
 const version = '0.2';
@@ -244,7 +244,23 @@ export function createBridge({
           break;
         case 'action': {
           if (draftsEnabled && req.payload?.name === TRIP_PROGRESS_ACTION) {
-            result = recordTripMilestone(pending, req.payload.input);
+            if (req.payload.input?.state === 'failed') {
+              result = recordTripFailure(pending, req.payload.input);
+              if (pending.enriching) {
+                // A validated draft already arrived; it wins over a late
+                // failure notice and settles through the road lookup.
+                result = { updated: false };
+              } else {
+                // The native task ended failed with no draft or final reply:
+                // end only this receipt and free the dispatch slot now, the
+                // same terminal result as an explicit refusal. A cancelled
+                // receipt keeps its 410; settle() preserves it.
+                lastDeliveredId = pending.id;
+                settle(502, { error: 'plan_trip_unavailable' }, true);
+              }
+            } else {
+              result = recordTripMilestone(pending, req.payload.input);
+            }
             break;
           }
           if (req.payload?.name !== 'message.reply') throw new Error('unsupported_action');
