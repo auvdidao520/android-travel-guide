@@ -29,7 +29,10 @@ import com.example.travelguide.ui.TravelUi;
 /** Map pin page in the same language as the home map: glass info card and action bar over the map. */
 public final class PlacesMapActivity extends Activity {
     static final String REAL_COORDINATES = "real_itinerary_coordinates";
+    /** Saved only once the camera holds a view worth restoring (#174). */
+    private static final String KEY_CAMERA_POSITIONED = "places_map_camera_positioned";
     private MapView mapView;
+    private boolean cameraPositioned;
     private FrameLayout page;
     private LinearLayout bottomBar;
     private TextView status;
@@ -192,6 +195,11 @@ public final class PlacesMapActivity extends Activity {
 
     private void initMap(Bundle state) {
         if (mapView != null) return;
+        // A non-null state alone is not a restored camera: recreation
+        // before the map ever loaded (or after a failed init) saved no
+        // positioned view, so only the saved flag keeps the camera.
+        // The consent path passes null and always cold-starts.
+        cameraPositioned = state != null && state.getBoolean(KEY_CAMERA_POSITIONED, false);
         try {
             AmapGate.initMapPrivacy(this);
             mapView = new MapView(this);
@@ -222,10 +230,19 @@ public final class PlacesMapActivity extends Activity {
                         .icon(BitmapDescriptorFactory.fromBitmap(
                             GlassDetails.glassPin(this, null, names.size() == 1))));
                 }
-                if (hasDifferentPoint)
+                // Markers redraw on every load; the camera only moves
+                // on a cold start. After recreation the MapView has
+                // restored the user's centre/zoom and moving again
+                // would discard it (#174). Reading the field (not a
+                // captured flag) also keeps a repeat load callback
+                // from re-framing a view the user already adjusted.
+                PlacesMapCamera.InitialMove move =
+                    PlacesMapCamera.initialMove(cameraPositioned, hasDifferentPoint);
+                if (move == PlacesMapCamera.InitialMove.ALL_POINTS)
                     map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(), 64));
-                else if (first != null)
+                else if (move == PlacesMapCamera.InitialMove.SINGLE_POINT && first != null)
                     map.moveCamera(CameraUpdateFactory.newLatLngZoom(first, 15f));
+                cameraPositioned = true;
             });
         } catch (RuntimeException | LinkageError e) {
             if (mapView != null) {
@@ -251,7 +268,15 @@ public final class PlacesMapActivity extends Activity {
     @Override protected void onResume() { super.onResume(); resumed = true; if (mapView != null) mapView.onResume(); }
     @Override protected void onPause() { resumed = false; if (mapView != null) mapView.onPause(); super.onPause(); }
     @Override protected void onSaveInstanceState(Bundle state) {
-        super.onSaveInstanceState(state); if (mapView != null) mapView.onSaveInstanceState(state);
+        super.onSaveInstanceState(state);
+        if (mapView != null) {
+            mapView.onSaveInstanceState(state);
+            // Only a positioned camera (cold-start framing applied, or
+            // a restored view being kept) may suppress the next
+            // instance's initial framing; rotating before the map
+            // loaded must still frame the markers (#174).
+            state.putBoolean(KEY_CAMERA_POSITIONED, cameraPositioned);
+        }
     }
     @Override protected void onDestroy() { if (mapView != null) mapView.onDestroy(); super.onDestroy(); }
 }
