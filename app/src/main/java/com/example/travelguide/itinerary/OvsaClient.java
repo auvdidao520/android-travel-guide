@@ -90,7 +90,13 @@ public final class OvsaClient {
     }
 
     public enum Problem {
-        INVALID_REQUEST, BUSY, TIMED_OUT, UNAVAILABLE, INVALID_REPLY, HTTP_ERROR
+        INVALID_REQUEST, BUSY, TIMED_OUT, UNAVAILABLE, INVALID_REPLY, HTTP_ERROR,
+        /** The owner stopped the native trip task; not a reply defect. */
+        STOPPED,
+        /** The worker explicitly could not plan this trip. */
+        PLAN_UNAVAILABLE,
+        /** The phone abandoned this receipt (410); waiting was cancelled. */
+        CANCELLED
     }
 
     public enum Transport {
@@ -256,7 +262,9 @@ public final class OvsaClient {
             }
             connection.setReadTimeout(Math.min(readMs, remaining(deadline)));
             status = connection.getResponseCode();
-            if (status != 200 && (receipt == null || status != 202)) throw new Failure(classify(status), status);
+            if (status != 200 && (receipt == null || status != 202)) {
+                throw failure(connection, status, deadline, readMs);
+            }
             String type = connection.getContentType();
             if (type == null || !"application/json".equals(type.split(";", 2)[0].trim().toLowerCase(Locale.ROOT))
                     || connection.getContentLengthLong() > MAX_RESPONSE) {
@@ -305,11 +313,64 @@ public final class OvsaClient {
 
     static Problem classify(int status) {
         if (status == 400 || status == 413 || status == 415 || status == 422) return Problem.INVALID_REQUEST;
+        if (status == 410) return Problem.CANCELLED;
         if (status == 429) return Problem.BUSY;
         if (status == 408 || status == 504) return Problem.TIMED_OUT;
         if (status == 502) return Problem.INVALID_REPLY;
         if (status == 500 || status == 503) return Problem.UNAVAILABLE;
         return Problem.HTTP_ERROR;
+    }
+
+    /**
+     * Terminal 502s share a status but not a meaning, so the server's error
+     * code decides: an owner stop, an explicit cannot-plan, a damaged reply
+     * and a temporarily unavailable service must not collapse into one
+     * message. Unknown or absent codes keep the status fallback.
+     */
+    static Problem classify(int status, String errorCode) {
+        if (errorCode != null) {
+            switch (errorCode) {
+                case "plan_trip_stopped": return Problem.STOPPED;
+                case "plan_trip_unavailable":
+                case "ovsa_plan_unavailable": return Problem.PLAN_UNAVAILABLE;
+                case "plan_trip_failed":
+                case "connector_pipe_failed": return Problem.UNAVAILABLE;
+                case "invalid_ovsa_reply":
+                case "invalid_plan_trip_proposal":
+                case "invalid_map_draft_reply":
+                case "ovsa_reply_too_large": return Problem.INVALID_REPLY;
+                case "trip_receipt_cancelled": return Problem.CANCELLED;
+                default: break;
+            }
+        }
+        return classify(status);
+    }
+
+    /**
+     * Build the failure for a received HTTP error status, reading the
+     * bounded {@code {"error":"code"}} body when present. A missing,
+     * oversized or malformed body never masks the status itself: the
+     * status fallback applies, so a terminal receipt stays terminal.
+     */
+    static Failure failure(HttpURLConnection connection, int status, long deadline, int readMs) {
+        String code = null;
+        try {
+            InputStream in = connection.getErrorStream();
+            if (in != null) {
+                try (in) {
+                    JSONTokener tokens = new JSONTokener(readResponse(in, connection, deadline, readMs));
+                    Object root = tokens.nextValue();
+                    if (root instanceof JSONObject object && tokens.nextClean() == 0
+                            && object.length() == 1 && object.opt("error") instanceof String value
+                            && value.matches("[a-z0-9_]{1,64}")) {
+                        code = value;
+                    }
+                }
+            }
+        } catch (Exception unreadableErrorBody) {
+            code = null;
+        }
+        return new Failure(classify(status, code), status);
     }
 
     private static Plan parse(String json, Set<String> originalIds) throws JSONException, Failure {

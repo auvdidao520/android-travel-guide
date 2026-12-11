@@ -38,22 +38,24 @@ final class PlaceSelection {
      * Rows offered by the place picker, deduped by original ID so the same
      * place cannot be picked twice under two rows (which would normalize
      * back below 3 and block sending). Display names stay as supplied;
-     * same-name branches with distinct IDs each keep their row.
+     * same-name branches with distinct IDs each keep their row. There is
+     * deliberately no cap on candidates (#127): the picker's list scrolls,
+     * and the only limit is how many places may be chosen (3), never how
+     * many saved places may be chosen from.
      */
-    static Options options(List<String> names, List<String> ids, int maxOptions) {
-        return options(names, ids, null, maxOptions);
+    static Options options(List<String> names, List<String> ids) {
+        return options(names, ids, null);
     }
 
     /**
-     * As {@link #options(List, List, int)}, with each candidate's address
+     * As {@link #options(List, List)}, with each candidate's address
      * aligned by index. When two kept rows share a name, their labels carry
      * the address so the branches can be told apart (#128); unique names and
      * rows without an address keep the bare name as label. Labels never feed
      * back into {@code names}: requests and storage keep the real POI name.
      */
-    static Options options(List<String> names, List<String> ids, List<String> addresses,
-            int maxOptions) {
-        Kept kept = select(names, ids, addresses, maxOptions, false);
+    static Options options(List<String> names, List<String> ids, List<String> addresses) {
+        Kept kept = select(names, ids, addresses, Integer.MAX_VALUE, false);
         Map<String, Integer> nameCounts = new HashMap<>();
         for (String name : kept.names()) nameCounts.merge(name.trim(), 1, Integer::sum);
         ArrayList<String> labels = new ArrayList<>(kept.names().size());
