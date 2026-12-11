@@ -8,6 +8,7 @@ import test from 'node:test';
 import { createBridge } from './bridge.mjs';
 import { buildPlanTripDraft } from './plan-trip-contract.mjs';
 import { createPlanTripReceipts, receiptKey } from './plan-trip-receipts.mjs';
+import { TRIP_PROGRESS_ACTION, TRIP_PROGRESS_HEADER } from './plan-trip-native.mjs';
 
 const key = () => 'Bearer ' + randomBytes(32).toString('base64url');
 const request = {
@@ -93,6 +94,48 @@ test('one counted dispatch, same request retries while busy, private polls, and 
   const repeated = await s.complete(s.events[0]);
   assert.equal(repeated.received.ok, true, repeated.received.error);
   await expect(s.status(other), 200, { draft: newer.draft });
+});
+
+test('native milestones are monotonic and visible only on the pending matching receipt', async (t) => {
+  const s = await scenario(t);
+  const authorization = key(), other = key();
+  const first = await s.start(authorization);
+  assert.equal(first.headers.get(TRIP_PROGRESS_HEADER), null);
+  await expect(first, 202, waiting);
+  const [event] = s.events;
+  const mark = (overrides = {}) => s.bridge.handle(envelope('action', {
+    name: TRIP_PROGRESS_ACTION,
+    input: { message_id: event.message.id, revision: event.data.travel_plan_v1.revision,
+      task_id: 't1', state: 'started', ...overrides },
+  }));
+  // Reordered internal delivery can arrive after the Worker started.
+  assert.deepEqual((await mark()).result, { updated: true });
+  assert.deepEqual((await mark()).result, { updated: false });
+  assert.deepEqual((await mark({ state: 'created' })).result, { updated: false });
+  assert.equal((await mark({ state: 'completed' })).ok, false);
+  assert.equal((await mark({ task_id: 't2' })).ok, false);
+  const valid = await s.status(authorization);
+  assert.equal(valid.headers.get(TRIP_PROGRESS_HEADER), 't1 started');
+  await expect(valid, 202, waiting);
+  const pendingHttpReplay = await s.start(authorization);
+  assert.equal(pendingHttpReplay.headers.get(TRIP_PROGRESS_HEADER), null);
+  await expect(pendingHttpReplay, 202, waiting);
+  for (const invalid of [undefined, other]) {
+    const response = await s.status(invalid);
+    assert.equal(response.headers.get(TRIP_PROGRESS_HEADER), null);
+    await expect(response, 404, { error: 'trip_receipt_unknown' });
+  }
+
+  const { received, draft } = await s.complete(event);
+  assert.equal(received.ok, true);
+  const terminal = await s.status(authorization);
+  assert.equal(terminal.headers.get(TRIP_PROGRESS_HEADER), null);
+  await expect(terminal, 200, { draft });
+  await expect(s.start(other), 202, waiting);
+  assert.equal((await mark()).ok, false);
+  const newer = await s.status(other);
+  assert.equal(newer.headers.get(TRIP_PROGRESS_HEADER), null);
+  await expect(newer, 202, waiting);
 });
 
 test('losing the first HTTP receipt after dispatch does not create a second event', async (t) => {

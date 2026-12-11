@@ -54,7 +54,7 @@ OVSA 协议行超过 64,000 个 UTF-16 代码单元时不会执行。可在诊�
 
 Connector 只读 OVSA 自己在 `tempDir/outbox/upload-*/` 生成的发送快照（16 KiB 上限），检查版本、原请求的地点和访问锁定，不转发文件路径或未经验证的工单 ID。可返回站点及 `pending` / `unavailable` 的邻接路段；这一步还没有可信道路回执，所以文件里即使出现 `ready`、几何或用时也不接收。无效或过期回包不会替下一条请求交付结果。
 
-默认仍为单次 HTTP 等待，也可用本页下方的异步回执。回执不能证明已经派工，暂不提供实时工单状态。接口没有对外暴露，也不新增登录。
+默认仍为单次 HTTP 等待，也可用本页下方的异步回执。默认回执不能证明已经派工；如宿主接上原生里程碑，可从回执读到已确认的派工阶段。接口没有对外暴露，也不新增登录。
 
 ## 测试和独立部署
 
@@ -105,6 +105,12 @@ CI 安装固定源码的依赖（禁用安装脚本），不会运行实际的�
 
 专用实例真正完成验收的标准：由 Android 或 PowerShell 发送上述 3 个 POI、在独立实例观察其处理、确认收到合法 HTTP 200；停止实例后应该不再成功。当前未进行这项验证。
 
+### 原生派工里程碑（宿主预览）
+
+预览宿主把 `observeTripMilestones` 接到现有 OVSA `TaskManager.recordActivity` 回调，通过原生 Connector 进程发送内部 `travel.task_progress` 动作。只有已保存的原始行程事件能绑定到该 Task。创建阶段来自原生入库事件；开始阶段来自调度器进入 Worker 执行轮，不代表模型进程已启动成功、已开始生成或仍在运行。本动作不是模型工具，也没有 HTTP 写入口。宿主不接入时不会显示派工阶段，通知失败不阻塞本来的草案回传。
+
+持原回执发 `GET /api/plan-trip/status` 时，等待中的 HTTP 202 **可选**带回 `X-Travel-Native-Task: t1 created` 或 `t1 started`（`t1` 为示例）。不修改原 JSON 或初始 POST，旧版客户端可以继续使用。错误回执、原请求结束后和无有效里程碑时不返回该头。重复、迟到及旧请求不能回退或串到新请求。Android 此版尚未显示该字段；也不提供实时百分比、取消状态或跨重启恢复。
+
 ### Asynchronous map-draft receipt (local preview)
 
 Use this optional transport only with the native map-draft Connector. Generate
@@ -129,5 +135,5 @@ only in this header; never put it in an address, prompt, analytics event or log.
   Do not automatically resubmit an unknown result as a fresh request.
 - Existing blocking clients remain on the 45-second contract. This receipt
   gives access to **one result**, not a substitute for account authentication
-  or a shared release gateway. Android polling and native task progress are
-  not enabled by this server change.
+  or a shared release gateway. The optional native milestone header does not
+  require any change to existing clients.

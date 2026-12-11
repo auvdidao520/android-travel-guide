@@ -1,6 +1,6 @@
 import { linkSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
-import { fields } from './contract.mjs';
+import { nativeTravelId, nativeTravelOrigin } from './plan-trip-native.mjs';
 import { executePlanTrip } from './plan-trip-executor.mjs';
 import { MAP_DRAFT_FILENAME, MAX_DRAFT_ARTIFACT_BYTES } from './plan-trip-reply.mjs';
 
@@ -27,8 +27,6 @@ const tool = {
 
 // A preview artifact only; the Connector cannot yet attest provider geometry in a file.
 const noRoadLookup = () => null;
-const taskIdPattern = /^t[0-9]{1,6}$/;
-const revisionPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 function publish({ workspace, task, output }) {
   const directory = join(workspace, 'tasks', task.id);
@@ -70,18 +68,10 @@ export function withPlanTripWorker({ service, tasks, store, workspace, instance 
     try {
       if (tasks.stopped) return null;
       const id = tasks.workerFor(authority);
-      if (!taskIdPattern.test(id ?? '')) return null;
+      if (!nativeTravelId(id)) return null;
       const task = tasks.get(id);
-      if (task?.status !== 'running' || task.round !== 1 || task.origin_instance !== instance
-          || task.origin_source !== 'travel-planner') return null;
-      const event = store.inboundBySeq(task.origin_seq);
-      if (event?.status !== 'DONE' || event.filterReason || event.source !== 'travel-planner'
-          || event.kind !== 'message.created' || event.connectorInstance !== instance
-          || event.eventId !== task.origin_event || event.messageId !== task.origin_message
-          || event.chatId !== task.origin_chat) return null;
-      const data = event.data?.travel_plan_v1;
-      return fields(data, ['request', 'revision']) && typeof data.revision === 'string' && revisionPattern.test(data.revision)
-        ? { task, request: data.request, revision: data.revision } : null;
+      const origin = task?.status === 'running' && nativeTravelOrigin(task, store, instance);
+      return origin ? { task, ...origin } : null;
     } catch {
       return null;
     }
