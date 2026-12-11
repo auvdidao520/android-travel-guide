@@ -74,7 +74,8 @@ public final class TravelMapPanel extends FrameLayout {
     private final View locateControl;
     private final ImageButton locateButton;
     private final HomeLocation locator;
-    private Marker locationMarker;
+    private final LocationMarkerState<Marker> locationMarker =
+        new LocationMarkerState<>(Marker::remove);
     private boolean locateOnResume;
     private final Button importButton;
     private final TextView pinStatus;
@@ -335,7 +336,7 @@ public final class TravelMapPanel extends FrameLayout {
     private void release(TextureMapView view) {
         if (view == null) return;
         locator.cancel();
-        locationMarker = null;
+        locationMarker.forget();
         markers.clear();
         tripMarkers.clear();
         tripLines.clear();
@@ -359,6 +360,8 @@ public final class TravelMapPanel extends FrameLayout {
     public void onLocationPermissionResult(int code, int[] results) {
         if (code != LOCATE_PERMISSION || results.length == 0 || !active()) return;
         if (!locator.allowed()) {
+            // Explicit failure: the old dot must not pose as a current fix (#156).
+            locationMarker.clear();
             locationNotice("未开启定位，仍可正常浏览地图。");
             return;
         }
@@ -385,18 +388,24 @@ public final class TravelMapPanel extends FrameLayout {
                     Marker next = map.addMarker(new MarkerOptions().position(center).title(label)
                         .anchor(.5f, .5f).zIndex(120).icon(BitmapDescriptorFactory.fromBitmap(locationDot())));
                     if (next == null) throw new IllegalStateException("No location marker");
-                    if (locationMarker != null) locationMarker.remove();
-                    locationMarker = next;
+                    locationMarker.replace(next);
                     map.animateCamera(CameraUpdateFactory.newLatLngZoom(center, precise ? 16f : 13f));
                     announceForAccessibility(label + "已显示在地图上");
                 } catch (RuntimeException | LinkageError error) {
+                    // The new fix could not be shown; drop any dot rather than
+                    // leave a stale (or half-shown) one labelled as current (#156).
+                    locationMarker.clear();
                     locationNotice("暂时无法在地图上显示位置。");
                 }
             }
 
             @Override public void unavailable(String message) {
                 locateButton.setEnabled(true);
-                if (active() && resumed && mapView == target) locationNotice(message);
+                if (mapView != target) return;
+                // Explicit failure: remove the previous dot so it cannot pose
+                // as this attempt's result; other markers are untouched (#156).
+                locationMarker.clear();
+                if (active() && resumed) locationNotice(message);
             }
         });
     }
