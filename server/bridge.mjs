@@ -195,11 +195,23 @@ function resultEnvelope(id, result) {
 }
 
 export async function runConnector({ input = process.stdin, output = process.stdout, port = 8789 } = {}) {
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  let outputFailure;
+  const outputClosed = (error) => {
+    outputFailure ??= error;
+    lines.close();
+  };
+  // Writable emits 'error' even when its write callback is notified.
+  output.on('error', outputClosed);
   const emit = (message) => new Promise((resolve, reject) => {
-    output.write(JSON.stringify(message) + '\n', (error) => error ? reject(error) : resolve());
+    if (outputFailure) return reject(outputFailure);
+    output.write(JSON.stringify(message) + '\n', (error) => {
+      if (!error) return resolve();
+      reject(error); // Let the pending HTTP request receive connector_pipe_failed.
+      outputClosed(error);
+    });
   });
   const bridge = createBridge({ emit, port });
-  const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
       if (line.length > 64_000) {
@@ -213,9 +225,11 @@ export async function runConnector({ input = process.stdin, output = process.std
       if (res) await emit(res);
       if (req?.operation === 'stop' && res?.ok) break;
     }
+    if (outputFailure) throw outputFailure;
   } finally {
     lines.close();
     input.pause();
-    await bridge.close();
+    try { await bridge.close(); }
+    finally { output.off('error', outputClosed); }
   }
 }
