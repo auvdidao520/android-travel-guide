@@ -272,11 +272,15 @@ export function createBridge({
               } else {
                 // The native task ended failed or was stopped by its owner,
                 // with no draft or final reply: end only this receipt and
-                // free the dispatch slot now, the same terminal result as an
-                // explicit refusal. A phone-cancelled receipt keeps its 410;
-                // settle() preserves it while draining the slot.
+                // free the dispatch slot now. Keep the two apart in the
+                // error code (and from an explicit plan_trip_unavailable
+                // refusal) so the phone can say "此行程已停止" for an owner
+                // stop instead of blaming the reply. A phone-cancelled
+                // receipt keeps its 410; settle() preserves it while
+                // draining the slot.
                 lastDeliveredId = pending.id;
-                settle(502, { error: 'plan_trip_unavailable' }, true);
+                settle(502, { error: req.payload.input.state === 'stopped'
+                  ? 'plan_trip_stopped' : 'plan_trip_failed' }, true);
               }
             } else {
               result = recordTripMilestone(pending, req.payload.input);
