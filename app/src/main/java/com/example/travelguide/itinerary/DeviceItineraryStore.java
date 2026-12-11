@@ -158,10 +158,27 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
      * into duplicates or gaps.
      */
     List<Entry> listBefore(long beforeId) {
+        return query("id < ?", beforeId, Integer.toString(PAGE_SIZE));
+    }
+
+    /**
+     * Every trip from {@code oldestId} up to the newest, newest first: the
+     * interval the history page has already loaded (first page plus any
+     * older pages), re-read in one query so a refresh after returning from
+     * a detail page keeps that interval instead of snapping back to the
+     * first page (#149). Trips saved meanwhile are included, deleted ones
+     * drop out, and the single ordered query cannot duplicate or skip rows
+     * inside the interval. Bounded by what was already loaded plus saves
+     * since, never by the whole history.
+     */
+    List<Entry> listLoadedFrom(long oldestId) {
+        return query("id >= ?", oldestId, null);
+    }
+
+    private List<Entry> query(String where, long id, String limit) {
         List<Entry> items = new ArrayList<>();
-        try (Cursor c = getReadableDatabase().query("trips", FIELDS, "id < ?",
-                new String[]{Long.toString(beforeId)}, null, null, "id DESC",
-                Integer.toString(PAGE_SIZE))) {
+        try (Cursor c = getReadableDatabase().query("trips", FIELDS, where,
+                new String[]{Long.toString(id)}, null, null, "id DESC", limit)) {
             while (c.moveToNext()) items.add(read(c));
         }
         return items;
