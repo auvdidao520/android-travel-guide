@@ -49,6 +49,9 @@ public final class PlacesActivity extends Activity {
     private static final String STATE_CITY = "places_city";
     private static final String STATE_KEYWORD = "places_keyword";
     private static final String STATE_CATEGORY = "places_category";
+    private static final String STATE_COMMITTED_CITY = "places_committed_city";
+    private static final String STATE_COMMITTED_KEYWORD = "places_committed_keyword";
+    private static final String STATE_COMMITTED_CATEGORY = "places_committed_category";
     private static final String STATE_SAVED = "places_saved";
     private Future<?> query;
     private boolean saved;
@@ -78,7 +81,11 @@ public final class PlacesActivity extends Activity {
         if (state != null) {
             pageState = PlacesSearchState.restore(
                 state.getString(STATE_CITY), state.getString(STATE_KEYWORD),
-                state.getString(STATE_CATEGORY), state.getBoolean(STATE_SAVED), pageState);
+                state.getString(STATE_CATEGORY),
+                state.getString(STATE_COMMITTED_CITY),
+                state.getString(STATE_COMMITTED_KEYWORD),
+                state.getString(STATE_COMMITTED_CATEGORY),
+                state.getBoolean(STATE_SAVED), pageState);
         }
         try { category = PoiSearch.Category.valueOf(pageState.category); }
         catch (IllegalArgumentException ignored) { category = PoiSearch.Category.SIGHT; }
@@ -208,16 +215,26 @@ public final class PlacesActivity extends Activity {
         TravelUi.reveal(controlsWrap, TravelUi.STAGGER_STEP_MS);
         TravelUi.reveal(status, 2 * TravelUi.STAGGER_STEP_MS);
         TravelUi.reveal(actions, 3 * TravelUi.STAGGER_STEP_MS);
-        // Reload under the restored conditions; never fall back to an
-        // empty-keyword search just because the page was recreated.
-        if (pageState.saved) loadSaved(); else search();
+        // Reload under the last submitted conditions; never fall back to
+        // an empty-keyword search just because the page was recreated,
+        // and never submit box text the user only drafted (issue #166):
+        // the boxes above show the draft, recreation re-runs the
+        // committed query without recording it in recent searches again.
+        if (pageState.saved) loadSaved();
+        else if (state != null) searchCommitted();
+        else search();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
-        if (city != null && keyword != null) {
+        if (city != null && keyword != null && pageState != null) {
+            // Box text is saved as a draft, apart from the committed
+            // query, so recreation cannot mistake one for the other.
             out.putString(STATE_CITY, city.getText().toString());
             out.putString(STATE_KEYWORD, keyword.getText().toString());
             out.putString(STATE_CATEGORY, category.name());
+            out.putString(STATE_COMMITTED_CITY, pageState.committedCity);
+            out.putString(STATE_COMMITTED_KEYWORD, pageState.committedKeyword);
+            out.putString(STATE_COMMITTED_CATEGORY, pageState.committedCategory);
             out.putBoolean(STATE_SAVED, saved);
         }
         super.onSaveInstanceState(out);
@@ -237,7 +254,7 @@ public final class PlacesActivity extends Activity {
                 }).setNegativeButton("不同意", null)
                 .setPositiveButton("同意并搜索", (d, w) -> {
                     AmapGate.grantConsent(this);
-                    search();
+                    searchCommitted();
                 }).show();
     }
 
@@ -272,14 +289,34 @@ public final class PlacesActivity extends Activity {
         button.setMinHeight(dp(42));
     }
 
+    /** User-triggered search: the box text is confirmed and committed. */
     private void search() {
-        selectScreen(false);
-        int token = newRevision();
         String wantedCity = city.getText().toString().trim();
         String words = keyword.getText().toString().trim();
-        if (!words.isEmpty()) recordSearch(words);
+        pageState.commit(wantedCity, words, category.name());
+        runSearch(wantedCity, words, category, true);
+    }
+
+    /**
+     * Re-run the committed query only: recreation reload, consent
+     * agreement, and failure retry all resume the last submitted
+     * search. The draft in the boxes is neither submitted nor written
+     * to recent searches. Category selection always searches
+     * immediately, so it is never a draft; align the selected tab with
+     * the committed category.
+     */
+    private void searchCommitted() {
+        try { category = PoiSearch.Category.valueOf(pageState.committedCategory); }
+        catch (IllegalArgumentException ignored) { /* keep the restored tab */ }
+        runSearch(pageState.committedCity, pageState.committedKeyword, category, false);
+    }
+
+    private void runSearch(String wantedCity, String words,
+                           PoiSearch.Category wantedCategory, boolean recordHistory) {
+        selectScreen(false);
+        int token = newRevision();
+        if (recordHistory && !words.isEmpty()) recordSearch(words);
         if (suggestions != null) suggestions.setVisibility(View.GONE);
-        PoiSearch.Category wantedCategory = category;
         if (!AmapGate.hasConfiguredKey(this)) {
             status.setText("高德地点搜索未配置。");
             return;
@@ -313,7 +350,7 @@ public final class PlacesActivity extends Activity {
         results.removeAllViews();
         status.setText(reason);
         results.addView(GlassDetails.emptyCard(this, "", "本次没有拿到地点结果。",
-                "重试搜索", v -> search()), cardParams());
+                "重试搜索", v -> searchCommitted()), cardParams());
     }
 
     private int newRevision() {
@@ -356,7 +393,7 @@ public final class PlacesActivity extends Activity {
             LinearLayout empty = saved
                 ? GlassDetails.emptyCard(this, "西湖",
                     "还没有标记点，可从地点详情保存。", "去搜索地点", v -> search())
-                : GlassDetails.emptyCard(this, keyword.getText().toString(),
+                : GlassDetails.emptyCard(this, pageState.committedKeyword,
                     "没有匹配地点。", "换个关键词", v -> keyword.requestFocus());
             results.addView(empty, cardParams());
         }
