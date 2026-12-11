@@ -1,4 +1,7 @@
-import { linkSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync, constants, fstatSync, linkSync, lstatSync, mkdtempSync, openSync,
+  readSync, realpathSync, rmSync, writeFileSync,
+} from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { nativeTravelId, nativeTravelOrigin } from './plan-trip-native.mjs';
 import { executePlanTrip } from './plan-trip-executor.mjs';
@@ -25,6 +28,35 @@ const tool = {
   },
 };
 
+// A retry after a transient disconnect replays the same task, revision and
+// proposal, so the freshly rebuilt bytes must match the existing artifact
+// exactly. Anything else (different proposal, older revision, tampered or
+// redirected file) is not this result and stays refused. Never follow a
+// symlink or read past the artifact budget.
+function sameExistingArtifact(path, bytes) {
+  let handle;
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== bytes.length) return false;
+    handle = openSync(path, constants.O_RDONLY
+      | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const opened = fstatSync(handle);
+    if (!opened.isFile() || opened.size !== bytes.length) return false;
+    const existing = Buffer.alloc(bytes.length);
+    let used = 0;
+    while (used < existing.length) {
+      const read = readSync(handle, existing, used, existing.length - used, used);
+      if (!read) break;
+      used += read;
+    }
+    return used === bytes.length && existing.equals(bytes);
+  } catch {
+    return false;
+  } finally {
+    if (handle !== undefined) closeSync(handle);
+  }
+}
+
 function publish({ workspace, task, output }) {
   const directory = join(workspace, 'tasks', task.id);
   const bytes = Buffer.from(JSON.stringify(output));
@@ -36,13 +68,17 @@ function publish({ workspace, task, output }) {
   catch { throw new Error('draft_artifact_unavailable'); }
   if (workdir !== directory || realpathSync(directory) !== directory
       || bytes.length > MAX_DRAFT_ARTIFACT_BYTES) throw new Error('draft_artifact_unavailable');
-  // Write privately, then atomically publish. Do not replace a previous result.
+  // Write privately, then atomically publish. Do not replace a previous
+  // result; only recover it when it is byte-identical to this replay.
   const temporary = mkdtempSync(join(directory, '.travel-plan-'));
   const from = join(temporary, MAP_DRAFT_FILENAME);
   const to = join(directory, MAP_DRAFT_FILENAME);
   try {
     writeFileSync(from, bytes, { flag: 'wx', mode: 0o600 });
-    linkSync(from, to);
+    try { linkSync(from, to); }
+    catch (error) {
+      if (error.code !== 'EEXIST' || !sameExistingArtifact(to, bytes)) throw error;
+    }
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }
