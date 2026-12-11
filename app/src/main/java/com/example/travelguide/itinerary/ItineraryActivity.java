@@ -332,14 +332,16 @@ public final class ItineraryActivity extends Activity {
 
     private void requestPlan(String text) {
         if (loading) return;
-        boolean async = !draftEndpoint.isEmpty();
-        boolean nativeDraft = async || !mapDraftEndpoint.isEmpty();
+        PlannerEntry entry = PlannerEntry.decide(
+            draftEndpoint, mapDraftEndpoint, BuildConfig.OVSA_ASYNC_MAP_DRAFT);
+        boolean async = entry == PlannerEntry.PLAN_TRIP;
+        boolean nativeDraft = entry != PlannerEntry.TEXT;
         ItineraryRoute selected = selectedRoute;
         if (nativeDraft && selected == null) {
             composer.setError("先从出行页选择带坐标的地图地点");
             return;
         }
-        if (!mapDraftEndpoint.isEmpty() && BuildConfig.OVSA_ASYNC_MAP_DRAFT) {
+        if (entry == PlannerEntry.ASYNC_MAP_DRAFT) {
             begin(text);
             resumeDraftReceipt(new AsyncMapDraft(selected, text));
             return;
