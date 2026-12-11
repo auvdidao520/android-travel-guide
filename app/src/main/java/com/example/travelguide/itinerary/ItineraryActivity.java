@@ -86,13 +86,12 @@ public final class ItineraryActivity extends Activity {
 
     public static void chooseFrom(Activity from, List<String> names, List<String> ids,
             List<ItineraryRoute.Stop> coordinateCandidates) {
-        ArrayList<String> options = new ArrayList<>(), originals = new ArrayList<>();
-        boolean paired = ids != null && names != null && ids.size() == names.size();
-        if (names != null) for (int i = 0; i < names.size() && options.size() < 30; i++) {
-            if (names.get(i) == null || names.get(i).trim().isEmpty()) continue;
-            options.add(names.get(i));
-            originals.add(paired ? ids.get(i) : null);
-        }
+        // Deduped by original ID: the same place listed twice must not be
+        // pickable twice, while same-name branches each keep a row (#87).
+        var offered = PlaceSelection.options(names, ids, 30);
+        ArrayList<String> options = offered.names();
+        ArrayList<String> originals = offered.ids() != null ? offered.ids()
+            : new ArrayList<>(java.util.Collections.nCopies(options.size(), null));
         if (options.size() < 3) {
             new AlertDialog.Builder(from).setTitle("还没有可选地点")
                 .setMessage("先搜索或收藏 3 个真实地点。")
