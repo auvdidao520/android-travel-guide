@@ -167,9 +167,9 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
     return resultEnvelope(req.id, result);
   }
 
-  async function close() {
+  async function close(status = 503, error = 'connector_stopped') {
     accepting = false;
-    settle(503, { error: 'connector_stopped' });
+    settle(status, { error });
     if (server.listening) {
       await new Promise((resolve) => {
         server.close(resolve);
@@ -229,7 +229,9 @@ export async function runConnector({ input = process.stdin, output = process.std
   } finally {
     lines.close();
     input.pause();
-    try { await bridge.close(); }
+    // A dispatched trip waiting on its reply gets the same pipe failure
+    // as one that could not be dispatched at all, not a generic stop.
+    try { await (outputFailure ? bridge.close(502, 'connector_pipe_failed') : bridge.close()); }
     finally { output.off('error', outputClosed); }
   }
 }
