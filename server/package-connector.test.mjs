@@ -15,11 +15,14 @@ test('the staged download runs the connector and the plan_trip executor without 
   ], { encoding: 'utf8', cwd: root, timeout: 5_000 });
   assert.equal(packaging.status, 0, packaging.stderr);
   assert.deepEqual((await readdir(stage)).sort(), [
-    'README.md', 'amap-road-lookup.mjs', 'amap-road-lookup.test.mjs', 'bridge.mjs', 'bridge.test.mjs',
-    'check-ovsa-interop.mjs', 'contract.mjs', 'main.mjs', 'package.json',
+    'README.md', 'amap-road-lookup.mjs', 'amap-road-lookup.test.mjs', 'bridge-output.test.mjs',
+    'bridge.mjs', 'bridge.test.mjs', 'check-ovsa-interop.mjs', 'check-ovsa-task.mjs',
+    'contract.mjs', 'main.mjs', 'package.json',
     'plan-trip-contract.md', 'plan-trip-contract.mjs', 'plan-trip-contract.test.mjs',
     'plan-trip-executor.mjs', 'plan-trip-executor.test.mjs', 'plan-trip-native.mjs',
-    'plan-trip-receipts.mjs', 'plan-trip-reply.mjs', 'plan-trip-worker.mjs',
+    'plan-trip-receipts.mjs', 'plan-trip-receipts.test.mjs', 'plan-trip-reply.mjs',
+    'plan-trip-reply.test.mjs', 'plan-trip-stop.test.mjs', 'plan-trip-worker.mjs',
+    'plan-trip-worker.test.mjs',
   ]);
 
   const spec = { protocol_version: '0.2', type: 'REQUEST', operation: 'spec', id: 'smoke' };
@@ -49,10 +52,12 @@ test('the staged download runs the connector and the plan_trip executor without 
   });
   assert.equal(selfTest.status, 0, selfTest.stdout + selfTest.stderr);
   assert.match(selfTest.stdout, /^# tests [1-9]\d*$/m, 'download reported success with no tests');
-  const interop = spawnSync(process.execPath, ['--check', 'check-ovsa-interop.mjs'], {
-    cwd: stage, encoding: 'utf8', timeout: 5_000,
-  });
-  assert.equal(interop.status, 0, interop.stderr);
+  for (const script of ['check-ovsa-interop.mjs', 'check-ovsa-task.mjs']) {
+    const check = spawnSync(process.execPath, ['--check', script], {
+      cwd: stage, encoding: 'utf8', timeout: 5_000,
+    });
+    assert.equal(check.status, 0, script + ': ' + check.stderr);
+  }
 
   // Never reuse a previous staging directory: it could contain stale or unrelated files.
   const repeated = spawnSync(process.execPath, [
