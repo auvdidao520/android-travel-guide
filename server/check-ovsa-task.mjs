@@ -10,11 +10,13 @@ import { join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { executePlanTrip } from './plan-trip-executor.mjs';
 import { withPlanTripWorker } from './plan-trip-worker.mjs';
+import { observeTripMilestones, TRIP_PROGRESS_ACTION, TRIP_PROGRESS_HEADER } from './plan-trip-native.mjs';
 
 const checkout = process.argv[2];
 const asynchronous = process.argv.includes('--async');
 const useNativeSocket = process.argv.includes('--worker-tool');
 const useWorkerTool = useNativeSocket || process.argv.includes('--worker-tool-local');
+const useMilestones = asynchronous && useWorkerTool;
 const authorization = asynchronous ? 'Bearer ' + randomBytes(32).toString('base64url') : undefined;
 if (!checkout) throw new Error('Usage: node server/check-ovsa-task.mjs /path/to/openviking');
 const daemon = resolve(checkout, 'superagent/packages/daemon/src');
@@ -103,12 +105,14 @@ try {
     assert.ok(!JSON.stringify(event).includes(authorization.slice(7)));
     const accepted = await response;
     assert.equal(accepted.status, 202);
+    assert.equal(accepted.headers.get(TRIP_PROGRESS_HEADER), null);
     assert.deepEqual(await accepted.json(), { state: 'awaiting_reply' });
     const duplicate = await submit();
     assert.equal(duplicate.status, 202);
     await duplicate.json();
     const unknown = await poll();
     assert.equal(unknown.status, 404);
+    assert.equal(unknown.headers.get(TRIP_PROGRESS_HEADER), null);
     await unknown.json();
   }
   const message = event.message.id;
@@ -147,12 +151,54 @@ try {
     },
   };
   inbox = new MessageInbox({ db: store.db, runtime: { snapshot: () => ({ work: { turnInProgress: true } }) } });
+  let publishMilestone;
+  const notices = [];
   tasks = new TaskManager({
     db: store.db, config: { workspace }, executor, inbox,
+    ...(useMilestones && { slots: 1, reservedSlots: 0, recordActivity(kind, info) {
+      if (kind === 'task.created' || kind === 'task.turn_started') {
+        notices.push({ kind, id: info.metadata.task, sent: publishMilestone(kind, info) });
+      }
+    } }),
     lineFor: (row) => `[event=${row.event_id}] ${row.content}`,
   });
   service.attachTasks(tasks, { runtime: () => 'codex', supports: (name) => name === 'codex' });
   const call = (tool, input, authority = router) => service.call(tool, input, { authority });
+  const createUnrelated = async (suffix) => {
+    // Its body copies the travel prompt but its persisted data does not carry a request.
+    const unrelated = store.ingest(normalizeEvent({
+      ...event, id: 'message:' + suffix, data: {}, message: { ...event.message, id: suffix },
+      conversation: { ...event.conversation, id: 'chat:' + suffix },
+      subject: { ...event.subject, id: 'chat:' + suffix },
+    })).inbound;
+    visible.add(unrelated.seq);
+    const task = await call('task_create', { trigger_ids: [unrelated.eventId], title: 'Unrelated test task' });
+    return task.data.task_id;
+  };
+  let occupied;
+  async function assertMilestone(expected) {
+    const pending = await poll({ authorization });
+    assert.equal(pending.status, 202);
+    assert.equal(pending.headers.get(TRIP_PROGRESS_HEADER), expected);
+    assert.deepEqual(await pending.json(), { state: 'awaiting_reply' });
+  }
+  const sendProgress = (name, input) => processBridge.request('action', { name, input }, 2_000);
+  const milestone = (task_id, state, overrides = {}) => sendProgress(TRIP_PROGRESS_ACTION, {
+    message_id: message, revision, task_id, state, ...overrides,
+  });
+  function sentMilestone(id, kind) {
+    const notice = notices.find((row) => row.id === id && row.kind === kind);
+    assert.ok(notice, 'native TaskManager must emit ' + kind);
+    return notice.sent;
+  }
+  if (useMilestones) {
+    assert.ok(Object.hasOwn(manifest.actions, TRIP_PROGRESS_ACTION));
+    publishMilestone = observeTripMilestones({ tasks, store, send: sendProgress });
+    occupied = await createUnrelated('occupies-slot');
+    assert.equal(tasks.get(occupied).status, 'running');
+    assert.equal(await sentMilestone(occupied, 'task.created'), false);
+    await assertMilestone(null);
+  }
   const row = store.ingest(normalizeEvent(event)).inbound;
   visible.add(row.seq);
 
@@ -160,6 +206,29 @@ try {
   const result = await call('task_create', dispatch);
   const id = result.data.task_id;
   assert.match(id, /^t[0-9]+$/);
+  if (useMilestones) {
+    assert.equal(tasks.get(id).status, 'queued');
+    assert.equal(turns.get(id), undefined, 'the queued milestone must precede starting a Worker');
+    assert.equal(await sentMilestone(id, 'task.created'), true);
+    await assertMilestone(id + ' created');
+    assert.equal(await sentMilestone(occupied, 'task.turn_started'), false);
+    await assert.rejects(call(TRIP_PROGRESS_ACTION, { message_id: message, revision, task_id: id, state: 'started' }), { code: 'unknown_tool' });
+    tasks.slots = 2;
+    tasks.stop(occupied);
+    for (let i = 0; i < 20 && !turns.has(id); i++) await delay(10);
+    assert.equal(tasks.get(id).status, 'running');
+    assert.equal(await sentMilestone(id, 'task.turn_started'), true);
+    await assertMilestone(id + ' started');
+    const unknown = await poll({ authorization: 'Bearer ' + randomBytes(32).toString('base64url') });
+    assert.equal(unknown.status, 404);
+    assert.equal(unknown.headers.get(TRIP_PROGRESS_HEADER), null);
+    await unknown.json();
+    assert.deepEqual(await milestone(id, 'created'), { updated: false });
+    await assert.rejects(milestone(id, 'started', { revision: 'older-revision' }), /unknown_trip_milestone/);
+    await assert.rejects(milestone(id, 'started', { message_id: 'different-message' }), /unknown_trip_milestone/);
+    await assert.rejects(milestone(occupied, 'started'), /unknown_trip_milestone/);
+    await assertMilestone(id + ' started');
+  }
   const turn = turns.get(id);
   assert.equal(turn.task.id, id);
   assert.equal(turn.task.origin_chat, chat);
@@ -181,20 +250,12 @@ try {
     assert.ok(routerTools.includes('task_create') && !routerTools.includes('plan_trip'));
     assert.equal((await plan(router)).isError, true);
 
-    // This other real Worker has its own accepted event. Text containing a
-    // copy of the trip payload does not confer the travel tool.
-    const unrelated = store.ingest(normalizeEvent({
-      ...event, id: 'message:unrelated', data: {}, message: { ...event.message, id: 'unrelated' },
-      conversation: { ...event.conversation, id: 'chat:unrelated' },
-      subject: { ...event.subject, id: 'chat:unrelated' },
-    })).inbound;
-    visible.add(unrelated.seq);
-    const other = await call('task_create', { trigger_ids: [unrelated.eventId], title: 'Unrelated test task' });
-    const otherTurn = turns.get(other.data.task_id);
+    const other = await createUnrelated('unrelated');
+    const otherTurn = turns.get(other);
     assert.ok(otherTurn);
     assert.ok(!(await listed(otherTurn.authority)).includes('plan_trip'));
     assert.equal((await plan(otherTurn.authority)).isError, true);
-    tasks.stop(other.data.task_id);
+    tasks.stop(other);
 
     assert.equal((await plan(turn.authority, { ...proposal, revision, taskId: id })).isError, true);
     assert.equal((await plan(turn.authority, { ...proposal, stops: [{ placeId: 'elsewhere' }, { placeId: 'lake' }] })).isError, true);
@@ -232,14 +293,16 @@ try {
     file_path: file, task_ids: [id] });
   const reply = asynchronous ? await poll({ authorization }) : await response;
   assert.equal(reply.status, 200);
+  assert.equal(reply.headers.get(TRIP_PROGRESS_HEADER), null);
   assert.deepEqual(await reply.json(), { draft: draft.draft });
+  if (useMilestones) await assert.rejects(milestone(id, 'started'), /unknown_trip_milestone/);
   const settled = store.db.prepare('SELECT settled_by FROM task_report_deliveries').all();
   assert.equal(settled.length, 1);
   assert.equal(settled[0].settled_by, 'reply_message');
   assert.equal(eventCount, 1);
   console.log('PASS: ' + (asynchronous ? 'asynchronous receipt' : 'blocking HTTP')
     + ' + Connector process, native task' + (useNativeSocket ? ', Worker MCP subprocess' : useWorkerTool ? ', Worker tool (direct)' : '')
-    + ' and file reply (no real model, map or app).');
+    + (useMilestones ? ', authorized created/started milestones' : '') + ' and file reply (no real model, map or app).');
 } finally {
   tasks?.shutdown();
   inbox?.stop();

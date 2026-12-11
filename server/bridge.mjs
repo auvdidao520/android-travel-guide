@@ -6,6 +6,7 @@ import { itineraryPrompt, RequestFault, validateItineraryRequest, validateReply 
 import { validatePlanTripRequest } from './plan-trip-contract.mjs';
 import { readDraftReply, taskPrompt } from './plan-trip-reply.mjs';
 import { createPlanTripReceipts, receiptKey } from './plan-trip-receipts.mjs';
+import { TRIP_PROGRESS_ACTION, TRIP_PROGRESS_HEADER, recordTripMilestone } from './plan-trip-native.mjs';
 
 const name = 'travel-planner';
 const version = '0.2';
@@ -19,11 +20,12 @@ const manifest = {
 };
 
 const maxBody = 8 * 1024;
-function respond(res, status, body) {
+function respond(res, status, body, nativeMilestone) {
   if (res.writableEnded || res.destroyed) return;
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
     ...(status === 202 && { 'retry-after': '2' }),
+    ...(status === 202 && nativeMilestone && { [TRIP_PROGRESS_HEADER]: nativeMilestone.id + ' ' + nativeMilestone.state }),
   });
   res.end(JSON.stringify(body));
 }
@@ -50,7 +52,10 @@ export function createBridge({
 }) {
   const draftsEnabled = typeof artifactTempDir === 'string' && isAbsolute(artifactTempDir);
   const spec = draftsEnabled
-    ? { ...manifest, actions: { 'message.reply': { content: ['markdown', 'file'], interim: false } } }
+    ? { ...manifest, actions: {
+      'message.reply': { content: ['markdown', 'file'], interim: false },
+      [TRIP_PROGRESS_ACTION]: {},
+    } }
     : manifest;
   const receipts = createPlanTripReceipts({ now: receiptClock });
   let accepting = false;
@@ -73,7 +78,7 @@ export function createBridge({
         const key = receiptKey(req.headers.authorization);
         const row = key && draftsEnabled && receipts.find(key);
         if (!row) throw new RequestFault(404, 'trip_receipt_unknown');
-        return respond(res, row.status, row.body);
+        return respond(res, row.status, row.body, row.nativeMilestone);
       }
       const draftRequest = req.url === '/api/plan-trip';
       if (!draftRequest && req.url !== '/api/itinerary') throw new RequestFault(404, 'not_found');
@@ -181,6 +186,10 @@ export function createBridge({
           result = {};
           break;
         case 'action': {
+          if (draftsEnabled && req.payload?.name === TRIP_PROGRESS_ACTION) {
+            result = recordTripMilestone(pending, req.payload.input);
+            break;
+          }
           if (req.payload?.name !== 'message.reply') throw new Error('unsupported_action');
           const input = req.payload.input;
           const id = input?.message_id;
