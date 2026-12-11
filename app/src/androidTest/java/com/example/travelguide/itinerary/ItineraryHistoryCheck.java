@@ -11,6 +11,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
+import com.example.travelguide.accounts.AccountActivity;
 import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.places.LocalTravelChecks;
 
@@ -453,6 +454,35 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             try (DeviceItineraryStore store = new DeviceItineraryStore(context)) {
                 SQLiteDatabase db = store.getWritableDatabase();
                 db.delete("trips", "id = ?", new String[]{Long.toString(id)});
+            }
+        }
+
+        // Account half: the hero back arrow exists in every account state
+        // (loading, guest, profile) and busy form disabling must not
+        // disable it; tapping it leaves the page.
+        Activity account = null;
+        try {
+            account = startActivitySync(new Intent(context, AccountActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(account, v -> "返回".equals(String.valueOf(v.getContentDescription())),
+                "account page offers in-page back");
+            // The async account load re-renders the hero once; let it land
+            // so the click hits the live button, not the loading one.
+            SystemClock.sleep(1_500);
+            View accountBack = find(account,
+                v -> "返回".equals(String.valueOf(v.getContentDescription())));
+            require(accountBack != null && accountBack.isEnabled(),
+                "account back stays enabled");
+            Activity openAccount = account;
+            runOnMainSync(() -> require(accountBack.performClick(), "tap account back"));
+            long accountExpires = SystemClock.elapsedRealtime() + 5_000;
+            while (!openAccount.isFinishing() && SystemClock.elapsedRealtime() < accountExpires)
+                SystemClock.sleep(50);
+            require(openAccount.isFinishing(), "account back leaves the page");
+        } finally {
+            if (account != null && !account.isFinishing()) {
+                Activity openAccount = account;
+                runOnMainSync(openAccount::finish);
             }
         }
     }

@@ -278,8 +278,10 @@ jobs:
             else
               echo '--- ui hierarchy: account page never showed its back arrow ---'
               cat /tmp/ui.xml || true
+              echo '--- top activity ---'
+              adb shell dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity' | head -5 || true
               echo '--- crash logcat ---'
-              adb logcat -d -t 1000 | grep -iE 'fatal|travelguide' | tail -40 || true
+              adb logcat -d | grep -A 40 'FATAL EXCEPTION' | tail -60 || true
               exit 1
             fi
           fi
