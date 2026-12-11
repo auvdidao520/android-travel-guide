@@ -260,7 +260,10 @@ jobs:
           # #137: the account page is entered from 我的 and needs its own
           # top-left back arrow, not only the system BACK key.
           tap_text '旧版账号资料'
-          find_text '旧版账号行程'
+          # The hero back arrow exists in every account state (loading,
+          # guest, profile); assert it directly rather than a profile-only
+          # row, so this does not depend on the seeded session surviving.
+          find_text '返回'
           tap_text '返回'
           find_text '旧版账号资料'
           tap_text '历史行程'
