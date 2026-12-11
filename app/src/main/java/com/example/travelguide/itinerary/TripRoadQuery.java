@@ -28,8 +28,7 @@ public final class TripRoadQuery {
 
     private TripRoadQuery() { }
 
-    public static void query(Context host, TripMapPreview trip, TripMapPreview.Leg leg,
-            Consumer<TripMapPreview> onUpdate) {
+    public static void query(Context host, TripMapPreview trip, TripMapPreview.Leg leg) {
         if (trip == null || trip.route() == null || leg == null || leg.walking() == null
                 || !AmapGate.hasConfiguredKey(host) || !AmapGate.hasConsent(host)) return;
         ItineraryRoute.Stop from = null, to = null;
@@ -57,8 +56,11 @@ public final class TripRoadQuery {
                 road.add(new TripMapPreview.Line(leg.fromId(), leg.toId(), leg.walking(),
                     List.copyOf(points)));
             }
-            TripMapPreview next = TripMapPreview.publishRoadResult(trip, leg, List.copyOf(road));
-            if (next != null) onUpdate.accept(next);
+            // Single delivery channel: publishRoadResult hands the merged
+            // trip to the foreground map listener, or leaves it pending for
+            // the next resume. Forwarding it here as well redrew the same
+            // result twice (#147).
+            TripMapPreview.publishRoadResult(trip, leg, List.copyOf(road));
         });
         Runnable expire = () -> callback.accept(RouteEstimate.UNAVAILABLE);
         timeout.set(expire);

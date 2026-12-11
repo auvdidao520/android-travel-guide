@@ -392,9 +392,10 @@ public final class TravelMapPanel extends FrameLayout {
             preview.route(), route -> new java.util.HashSet<>());
         for (var leg : preview.pendingRoads()) {
             if (!started.add(leg.fromId() + "->" + leg.toId() + "|" + leg.walking())) continue;
-            com.example.travelguide.itinerary.TripRoadQuery.query(host, preview, leg, next -> {
-                if (active()) showTrip(next);
-            });
+            // The merged result comes back through the TripMapPreview
+            // foreground listener (or pending on resume), never through a
+            // second direct callback into this panel (#147).
+            com.example.travelguide.itinerary.TripRoadQuery.query(host, preview, leg);
         }
     }
 
