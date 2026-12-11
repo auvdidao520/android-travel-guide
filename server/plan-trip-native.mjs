@@ -33,13 +33,17 @@ export function nativeTravelOrigin(task, store, instance) {
  * before TaskManager decides on a transient retry or a runtime move, so it
  * must never end a receipt; a failed report is only relayed once the task
  * has actually ended as failed, with no draft or final reply on its way.
- * The notice carries no Worker error detail.
+ * An owner stop is observed on task.ended with status 'stopped', likewise
+ * verified against the task row already being 'stopped', whether or not a
+ * turn ever started. Other endings and stops of other tasks relay nothing.
+ * The notice carries no Worker error detail or stop reason.
  */
 export function observeTripMilestones({ tasks, store, send, instance = tripSource }) {
   return async (kind, info) => {
     const state = kind === 'task.created' ? 'created'
       : kind === 'task.turn_started' ? 'started'
-      : kind === 'task.reported' && info?.metadata?.state === 'failed' ? 'failed' : null;
+      : kind === 'task.reported' && info?.metadata?.state === 'failed' ? 'failed'
+      : kind === 'task.ended' && info?.metadata?.status === 'stopped' ? 'stopped' : null;
     const id = info?.metadata?.task;
     if (!state || !nativeTravelId(id)) return false;
     try {
@@ -49,7 +53,7 @@ export function observeTripMilestones({ tasks, store, send, instance = tripSourc
         ? task.status !== 'queued' || task.origin_seq !== info.inboundSeq
         : state === 'started'
           ? task.status !== 'running' || task.turns !== info.metadata.turn
-          : task.status !== 'failed')) return false;
+          : task.status !== state)) return false;
       const origin = nativeTravelOrigin(task, store, instance);
       if (!origin) return false;
       await send(TRIP_PROGRESS_ACTION, { message_id: origin.messageId, revision: origin.revision, task_id: id, state });
@@ -83,11 +87,20 @@ export function recordTripMilestone(slot, input) {
 }
 
 /**
- * Validate a trusted host's final-failure notice for the pending draft slot.
- * The caller settles only this slot; nothing here reads Worker error detail.
+ * Validate a trusted host's terminal notice (final failure or owner stop)
+ * for the pending draft slot. The caller settles only this slot; nothing
+ * here reads Worker error detail or the stop reason.
  */
-export function recordTripFailure(slot, input) {
-  if (input?.state !== 'failed') throw new Error('unknown_trip_milestone');
+function recordTripTerminal(slot, input, state) {
+  if (input?.state !== state) throw new Error('unknown_trip_milestone');
   boundTripNotice(slot, input);
-  return { failed: true };
+  return { [state]: true };
+}
+
+export function recordTripFailure(slot, input) {
+  return recordTripTerminal(slot, input, 'failed');
+}
+
+export function recordTripStopped(slot, input) {
+  return recordTripTerminal(slot, input, 'stopped');
 }

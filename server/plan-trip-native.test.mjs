@@ -84,3 +84,40 @@ test('created and started milestones keep their existing binding checks', async 
   }), true);
   assert.equal(started.sent[0][1].state, 'started');
 });
+
+test('a stopped native task is forwarded bound to the original message and revision', async () => {
+  // Stopped after starting, and stopped while still queued: both end the receipt.
+  for (const turns of [1, 0]) {
+    const { observe, sent } = host({ status: 'stopped', turns });
+    const ok = await observe('task.ended', {
+      summary: 't1 stopped', metadata: { task: 't1', status: 'stopped' },
+    });
+    assert.equal(ok, true, 'turns=' + turns);
+    assert.deepEqual(sent, [[TRIP_PROGRESS_ACTION, {
+      message_id: 'abc', revision, task_id: 't1', state: 'stopped',
+    }]]);
+  }
+});
+
+test('only a task row that actually ended stopped is forwarded as stopped', async () => {
+  // Other endings, and a stopped notice for a task that is still queued or
+  // running (for example a transient retry), must never end the receipt.
+  for (const [eventStatus, status] of [['done', 'done'], ['failed', 'failed'],
+    ['stopped', 'running'], ['stopped', 'queued']]) {
+    const { observe, sent } = host({ status });
+    assert.equal(await observe('task.ended', {
+      metadata: { task: 't1', status: eventStatus },
+    }), false, eventStatus + '/' + status);
+    assert.deepEqual(sent, []);
+  }
+  const wrongMessage = host({ status: 'stopped', eventOverrides: { messageId: 'someone-else' } });
+  assert.equal(await wrongMessage.observe('task.ended', {
+    metadata: { task: 't1', status: 'stopped' },
+  }), false);
+  assert.deepEqual(wrongMessage.sent, []);
+  const laterRound = host({ status: 'stopped', taskOverrides: { round: 2 } });
+  assert.equal(await laterRound.observe('task.ended', {
+    metadata: { task: 't1', status: 'stopped' },
+  }), false);
+  assert.deepEqual(laterRound.sent, []);
+});
