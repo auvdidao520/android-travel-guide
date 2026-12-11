@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createAmapRoadLookup } from './amap-road-lookup.mjs';
+
+const trip = {
+  taskId: 't71', revision: 'origin-revision', mode: 'walk', coordinateSystem: 'GCJ-02',
+  from: { placeId: 'a', longitude: 120.14, latitude: 30.25 },
+  to: { placeId: 'b', longitude: 120.15, latitude: 30.27 },
+};
+const line = [[120.14, 30.25], [120.143, 30.261], [120.15, 30.27]];
+function response() {
+  return {
+    status: '1', taskId: 'untrusted', revision: 'ignored',
+    route: { origin: '120.140000,30.250000', destination: '120.150000,30.270000', paths: [
+      { cost: { duration: '420' }, steps: [
+        { polyline: '120.14,30.25;120.143,30.261' },
+        { polyline: '120.143,30.261;120.15,30.27' },
+      ] },
+    ] },
+  };
+}
+
+test('only supported modes use the fixed AMap web-service URLs and exact endpoints', async () => {
+  assert.equal(createAmapRoadLookup({ apiKey: '  ', fetchImpl: assert.fail }), undefined);
+  const abort = new AbortController();
+  const urls = [];
+  const lookup = createAmapRoadLookup({
+    apiKey: 'fixture-only', fetchImpl(url, opts) {
+      assert.equal(url.origin, 'https://restapi.amap.com');
+      assert.deepEqual(Object.fromEntries(url.searchParams), {
+        key: 'fixture-only', origin: '120.140000,30.250000', destination: '120.150000,30.270000',
+        show_fields: 'cost,polyline',
+      });
+      assert.equal(opts.signal, abort.signal);
+      assert.equal(opts.redirect, 'error');
+      urls.push(url.pathname);
+      return Response.json(response());
+    },
+  });
+  for (const mode of ['walk', 'taxi']) {
+    const binding = { ...trip, mode };
+    assert.deepEqual(await lookup(binding, { signal: abort.signal }), {
+      ...binding, durationSeconds: 420, geometry: line,
+    });
+  }
+  assert.equal(await lookup({ ...trip, mode: 'publicTransit' }, { signal: abort.signal }), null);
+  abort.abort();
+  assert.equal(await lookup(trip, { signal: abort.signal }), null);
+  assert.deepEqual(urls, ['/v5/direction/walking', '/v5/direction/driving']);
+});
+
+test('reject a provider error, missing route, wrong endpoint, misplaced points and invalid duration', async () => {
+  for (const mutate of [
+    (x) => { x.status = '0'; },
+    (x) => { x.route.paths = []; },
+    (x) => { x.route.origin = x.route.destination; },
+    (x) => { x.route.paths[0].cost.duration = '-3'; },
+    (x) => { x.route.paths[0].steps[0].polyline = '120.14,30.25;120.13,36'; },
+    (x) => { x.route.paths[0].steps[0].polyline = '120.14,30.25;120.14,93'; },
+    (x) => { delete x.route.paths[0].steps[0].polyline; },
+  ]) {
+    const x = response();
+    mutate(x);
+    const lookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: () => Response.json(x) });
+    assert.equal(await lookup(trip, {}), null);
+  }
+});
+
+test('stop reading oversized and HTTP-error bodies; hide credential-bearing exceptions', async () => {
+  for (const status of [200, 503]) {
+    let cancelled = 0;
+    const lookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: () => new Response(
+      new ReadableStream({
+        start(c) { c.enqueue(new Uint8Array(400_000)); c.enqueue(new Uint8Array(200_000)); },
+        cancel() { cancelled++; },
+      }), { status },
+    ) });
+    assert.equal(await lookup(trip, {}), null);
+    assert.equal(cancelled, 1);
+  }
+  const lookup = createAmapRoadLookup({
+    apiKey: 'fixture-only', fetchImpl: () => { throw new Error('key=fixture-only'); },
+  });
+  assert.equal(await lookup(trip, {}), null);
+});
+
+test('preserve separated provider lines only for clients accepting multipart roads', async () => {
+  const x = response();
+  x.route.paths[0].steps[1].polyline = '120.145,30.262;120.15,30.27';
+  const lookup = createAmapRoadLookup({apiKey:'fixture-only',fetchImpl:()=>Response.json(x)});
+  assert.equal(await lookup(trip,{}), null);
+  assert.deepEqual(await lookup(trip,{allowMultipart:true}), {
+    ...trip, durationSeconds:420,
+    geometryParts:[[[120.14,30.25],[120.143,30.261]],[[120.145,30.262],[120.15,30.27]]],
+  });
+  x.route.paths[0].steps[1].polyline = '120.14,93;120.15,30.27';
+  assert.equal(await lookup(trip,{allowMultipart:true}),null);
+});
+
+test('a degenerate separated segment fails the whole road instead of being dropped', async () => {
+  // A trailing C;C step dedupes to one point; dropping it would label the
+  // remaining A;B part ready with the full-route duration.
+  for (const steps of [
+    ['120.14,30.25;120.143,30.261', '120.145,30.262;120.145,30.262'],
+    ['120.14,30.25;120.143,30.261', '120.145,30.262;120.145,30.262', '120.146,30.263;120.15,30.27'],
+    ['120.14,30.25;120.14,30.25', '120.145,30.262;120.15,30.27'],
+  ]) {
+    const x = response();
+    x.route.paths[0].steps = steps.map((polyline) => ({ polyline }));
+    const lookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: () => Response.json(x) });
+    assert.equal(await lookup(trip, { allowMultipart: true }), null, steps.join(' | '));
+  }
+  // Continuous zero-length steps stay harmless: no segment is closed.
+  const x = response();
+  x.route.paths[0].steps = [
+    { polyline: '120.14,30.25;120.143,30.261' },
+    { polyline: '120.143,30.261;120.143,30.261' },
+    { polyline: '120.143,30.261;120.15,30.27' },
+  ];
+  const lookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: () => Response.json(x) });
+  assert.deepEqual(await lookup(trip, { allowMultipart: true }),
+    { ...trip, durationSeconds: 420, geometry: line });
+});

@@ -2,52 +2,71 @@ package com.example.travelguide;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import com.example.travelguide.places.PlacesActivity;
 import com.example.travelguide.itinerary.DeviceItineraryStore;
+import com.example.travelguide.itinerary.TripMapPreview;
 import com.example.travelguide.places.TravelMapPanel;
 import com.example.travelguide.ui.TravelUi;
 
 
+/** Full-screen map home: floating glass search pill, category chips and dock over the map. */
 public final class MainActivity extends Activity {
     private TravelMapPanel mapPanel;
+    // While this page is resumed, a finishing draft is delivered straight to
+    // the map instead of waiting for a later onResume that may never come.
+    private final TripMapPreview.Listener tripListener = trip -> {
+        if (mapPanel != null) mapPanel.showTrip(trip);
+    };
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
+
+        mapPanel = new TravelMapPanel(this, savedInstanceState);
+
         LinearLayout controls = TravelUi.column(this);
-        controls.setBackground(TravelUi.glass(this, 23));
-        controls.setElevation(dp(5));
-        controls.setPadding(dp(12), dp(8), dp(12), dp(4));
-        TextView title = TravelUi.heading(this, "出行", 22);
-        title.setPadding(dp(4), 0, 0, 0);
-        controls.addView(title);
-        Button search = button("搜索地点", 0x80ffffff, TravelUi.BLUE, v -> openPlaces(null));
+        Button search = button("搜索地点", TravelUi.SECONDARY, v -> openPlaces(null));
         search.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        put(controls, search, 3);
+        search.setTextSize(15);
+        search.setPadding(dp(18), 0, dp(18), 0);
+        search.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ico_search, 0, 0, 0);
+        search.setCompoundDrawablePadding(dp(10));
+        controls.addView(mapPanel.glassOverMap(search, 26),
+            new LinearLayout.LayoutParams(-1, dp(52)));
+
         LinearLayout categories = new LinearLayout(this);
         addCategory(categories, "景点", "SIGHT");
         addCategory(categories, "美食", "FOOD");
         addCategory(categories, "住宿", "HOTEL");
-        put(controls, categories, 1);
+        LinearLayout.LayoutParams chips = new LinearLayout.LayoutParams(-2, -2);
+        chips.topMargin = dp(10);
+        controls.addView(categories, chips);
 
-        mapPanel = new TravelMapPanel(this, savedInstanceState);
         mapPanel.setChrome(controls, TravelUi.tabs(this, TravelUi.Tab.TRAVEL));
         root.addView(mapPanel, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
+        // Map page: stagger only the floating chrome (search pill, chips);
+        // the map surface itself never translates.
+        TravelUi.enterStagger(controls);
     }
 
     private void addCategory(LinearLayout row, String label, String category) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
-        p.setMargins(dp(3), 0, dp(3), 0);
-        row.addView(button(label, 0x00ffffff, TravelUi.INK, v -> openPlaces(category)), p);
+        Button chip = button(label, TravelUi.INK, v -> openPlaces(category));
+        chip.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        chip.setTextSize(14);
+        chip.setMinHeight(dp(40));
+        chip.setPadding(dp(18), 0, dp(18), 0);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, dp(40));
+        p.rightMargin = dp(8);
+        row.addView(mapPanel.glassOverMap(chip, 20), p);
     }
 
     private void openPlaces(String category) {
@@ -57,19 +76,14 @@ public final class MainActivity extends Activity {
         startActivity(places);
     }
 
-    private Button button(String label, int color, int fg, View.OnClickListener action) {
+    /** Transparent pill; the glass lens (or its gradient fallback) provides the material. */
+    private Button button(String label, int fg, View.OnClickListener action) {
         Button button = new Button(this);
         button.setText(label);
         button.setGravity(Gravity.CENTER);
-        TravelUi.soften(this, button, color, fg, 15);
+        TravelUi.soften(this, button, 0x00ffffff, fg, 26);
         button.setOnClickListener(action);
         return button;
-    }
-
-    private void put(LinearLayout parent, View child, int gap) {
-        LinearLayout.LayoutParams margin = new LinearLayout.LayoutParams(-1, -2);
-        margin.topMargin = dp(gap);
-        parent.addView(child, margin);
     }
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
@@ -80,10 +94,16 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (mapPanel != null) mapPanel.resumeMap();
+        if (mapPanel != null) {
+            TripMapPreview.listen(tripListener);
+            var trip = TripMapPreview.take();
+            if (trip != null) mapPanel.showTrip(trip);
+            mapPanel.resumeMap();
+        }
     }
 
     @Override protected void onPause() {
+        TripMapPreview.unlisten(tripListener);
         if (mapPanel != null) mapPanel.pauseMap();
         super.onPause();
     }

@@ -116,3 +116,26 @@ test('a caller changing its input while road lookups run cannot change the valid
   assert.equal(draft.stops[0].longitude, 120.1);
   assert.equal(draft.stops[0].placeId, 'a');
 });
+
+test('without an authorized provider, roads are pending, not failed or fabricated', async () => {
+  const { draft } = await executePlanTrip(input(), context(undefined));
+  assert.deepEqual(draft.legs.map(leg => leg.status), ['pending', 'pending']);
+  assert.ok(draft.legs.every(leg => !('geometry' in leg) && !('durationSeconds' in leg)));
+  await assert.rejects(executePlanTrip(input(), context(null)), /invalid plan_trip tool context/);
+});
+test('trusted multipart evidence stays separated, and conflicting or invalid shapes fail', async () => {
+  const parts=[[[120.14,30.25],[120.15,30.26]],[[120.16,30.27],[120.17,30.28]]];
+  for (const invalid of [null,'both','short','coordinate']) {
+    const {draft}=await executePlanTrip(input(),context((binding)=>{
+      const {geometry,...valid}=fixture(binding);
+      const result={...valid,geometryParts:parts};
+      if(invalid==='both') result.geometry=geometry;
+      if(invalid==='short') result.geometryParts=[parts[0]];
+      if(invalid==='coordinate') result.geometryParts=[parts[0],[[120.16,95],[120.17,30.28]]];
+      return result;
+    }));
+    assert.equal(draft.legs[0].status,invalid?'unavailable':'ready');
+    assert.deepEqual(draft.legs[0].geometryParts,invalid?undefined:parts);
+    assert.equal(draft.legs[0].geometry,undefined);
+  }
+});

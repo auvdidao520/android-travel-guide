@@ -2,12 +2,11 @@ package com.example.travelguide.itinerary;
 
 import android.app.Activity;
 import android.content.Context;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Paint;
+import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.view.Gravity;
+import android.view.ViewOutlineProvider;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -25,6 +24,7 @@ import com.amap.api.maps.model.LatLngBounds;
 import com.amap.api.maps.model.MarkerOptions;
 import com.amap.api.maps.model.PolylineOptions;
 import com.example.travelguide.places.AmapGate;
+import com.example.travelguide.ui.GlassDetails;
 import com.example.travelguide.ui.TravelUi;
 
 import java.util.ArrayList;
@@ -44,44 +44,86 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         if (!ready && !closed) stateText("地图尚未加载，可先编辑下方站点。");
     };
 
+    private final RadioButton walkButton, driveButton;
+
     ItineraryRouteMap(Activity activity) {
         super(activity);
         host = activity;
-        setBackgroundColor(TravelUi.BACKGROUND);
-        state = TravelUi.text(host, "正在读取地图行程…", 14, TravelUi.SECONDARY, false);
+        // Lake-wash backdrop under the map; rounded sheet-like corners.
+        setBackground(TravelUi.mapBackdrop());
+        setClipToOutline(true);
+        setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(28));
+            }
+        });
+        setElevation(dp(3));
+        state = TravelUi.text(host, "正在读取地图行程…", 13, TravelUi.INK, false);
         state.setGravity(Gravity.CENTER);
-        state.setPadding(dp(15), dp(10), dp(15), dp(10));
-        state.setBackgroundColor(TravelUi.BACKGROUND);
-        addView(state, new LayoutParams(-1, -2, Gravity.CENTER));
+        state.setPadding(dp(16), dp(10), dp(16), dp(10));
+        state.setBackground(TravelUi.glass(host, 20));
+        state.setElevation(dp(5));
+        LayoutParams stateSpace = new LayoutParams(-2, -2, Gravity.CENTER);
+        stateSpace.setMargins(dp(24), 0, dp(24), 0);
+        addView(state, stateSpace);
 
-        roadStatus = TravelUi.text(host, "", 14, TravelUi.SECONDARY, false);
-        roadStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        roadStatus.setVisibility(View.GONE);
+        // Glass segmented control floating over the map surface.
         modeControls = new RadioGroup(host);
         modeControls.setOrientation(LinearLayout.HORIZONTAL);
         modeControls.setVisibility(View.GONE);
-        RadioButton walk = modeButton("步行路线"), drive = modeButton("驾车路线");
-        modeControls.addView(walk, new RadioGroup.LayoutParams(0, -2, 1f));
-        modeControls.addView(drive, new RadioGroup.LayoutParams(0, -2, 1f));
-        modeControls.check(walk.getId());
+        modeControls.setBackground(TravelUi.glass(host, 22));
+        modeControls.setElevation(dp(5));
+        modeControls.setPadding(dp(4), dp(4), dp(4), dp(4));
+        walkButton = modeButton("步行路线");
+        driveButton = modeButton("驾车路线");
+        modeControls.addView(walkButton, new RadioGroup.LayoutParams(0, -2, 1f));
+        modeControls.addView(driveButton, new RadioGroup.LayoutParams(0, -2, 1f));
+        modeControls.check(walkButton.getId());
+        refreshModeButtons();
         modeControls.setOnCheckedChangeListener((group, checked) -> {
-            if (checked == walk.getId()) selectMode(RouteEstimate.Mode.WALK);
-            if (checked == drive.getId()) selectMode(RouteEstimate.Mode.DRIVE);
+            refreshModeButtons();
+            if (checked == walkButton.getId()) selectMode(RouteEstimate.Mode.WALK);
+            if (checked == driveButton.getId()) selectMode(RouteEstimate.Mode.DRIVE);
         });
+        LayoutParams modeSpace = new LayoutParams(dp(220), -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        modeSpace.topMargin = dp(76);
+        addView(modeControls, modeSpace);
+
+        // Glass chip reporting drawn roads, bottom-left over the map.
+        roadStatus = TravelUi.text(host, "", 13, TravelUi.INK, false);
+        roadStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        roadStatus.setVisibility(View.GONE);
+        roadStatus.setBackground(TravelUi.glass(host, 16));
+        roadStatus.setElevation(dp(5));
+        roadStatus.setPadding(dp(12), dp(7), dp(12), dp(7));
+        LayoutParams roadSpace = new LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
+        roadSpace.setMargins(dp(14), 0, dp(14), dp(44));
+        addView(roadStatus, roadSpace);
     }
 
-    void addTo(LinearLayout parent) {
-        parent.addView(modeControls);
-        parent.addView(this, new LinearLayout.LayoutParams(-1, dp(208)));
-        parent.addView(roadStatus);
+    void addTo(FrameLayout parent, int heightDp) {
+        parent.addView(this, new FrameLayout.LayoutParams(-1, dp(heightDp), Gravity.TOP));
     }
 
     private RadioButton modeButton(String title) {
         RadioButton button = new RadioButton(host);
         button.setId(View.generateViewId());
         button.setText(title);
-        button.setTextColor(TravelUi.INK);
+        button.setTextSize(13);
+        button.setGravity(Gravity.CENTER);
+        button.setButtonDrawable((android.graphics.drawable.Drawable) null);
+        button.setPadding(dp(10), dp(8), dp(10), dp(8));
+        button.setMinimumHeight(dp(40));
         return button;
+    }
+
+    private void refreshModeButtons() {
+        for (RadioButton button : new RadioButton[]{walkButton, driveButton}) {
+            boolean selected = button.isChecked();
+            button.setTextColor(selected ? TravelUi.BLUE : TravelUi.INK);
+            button.setTypeface(Typeface.DEFAULT, selected ? Typeface.BOLD : Typeface.NORMAL);
+            button.setBackground(selected ? TravelUi.fill(0xe6ffffff, dp(18)) : null);
+        }
     }
 
     void show(ItineraryRoute next) {
@@ -179,8 +221,10 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
                 LatLng point = new LatLng(stop.latitude, stop.longitude);
                 points.add(point);
                 if (fit) bounds.include(point);
+                // Glass pin with the stop number in its white core; title/tap unchanged.
                 map.addMarker(new MarkerOptions().position(point).title((++number) + ". " + stop.name)
-                    .anchor(0.5f, 0.5f).icon(BitmapDescriptorFactory.fromBitmap(marker(number))));
+                    .anchor(0.5f, 1f).icon(BitmapDescriptorFactory.fromBitmap(
+                        GlassDetails.glassPin(host, Integer.toString(number), false))));
             }
             int color = mode == RouteEstimate.Mode.WALK ? Color.rgb(0, 124, 111) : TravelUi.BLUE;
             List<RouteEstimate.Result> visible = roads.visible(mode);
@@ -216,24 +260,6 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
             roadStatus.setText("暂未绘制道路。");
             stateText("暂时无法绘制地图，仍可编辑下方列表。");
         }
-    }
-
-    private Bitmap marker(int number) {
-        int size = dp(29);
-        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bitmap);
-        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        float center = size / 2f;
-        paint.setColor(Color.WHITE);
-        canvas.drawCircle(center, center, center, paint);
-        paint.setColor(TravelUi.BLUE);
-        canvas.drawCircle(center, center, center - dp(2), paint);
-        paint.setColor(Color.WHITE);
-        paint.setTextSize(dp(16));
-        paint.setTypeface(Typeface.DEFAULT_BOLD);
-        paint.setTextAlign(Paint.Align.CENTER);
-        canvas.drawText(Integer.toString(number), center, center - (paint.ascent() + paint.descent()) / 2, paint);
-        return bitmap;
     }
 
     void resume() {

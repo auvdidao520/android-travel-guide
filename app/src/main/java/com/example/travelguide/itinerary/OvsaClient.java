@@ -68,7 +68,7 @@ public final class OvsaClient {
         this.totalMs = totalMs;
     }
 
-    private static URL endpoint(String url, boolean demo, String expectedPath) {
+    static URL endpoint(String url, boolean demo, String expectedPath) {
         try {
             URI uri = URI.create(url);
             String host = uri.getHost();
@@ -102,7 +102,7 @@ public final class OvsaClient {
         /** 0 if no HTTP status was received. */
         public final int status;
 
-        private Failure(Problem problem, int status) {
+        Failure(Problem problem, int status) {
             super(problem.name());
             this.problem = problem;
             this.status = status;
@@ -229,7 +229,7 @@ public final class OvsaClient {
                 throw new Failure(Problem.INVALID_REPLY, status);
             }
             try (InputStream in = connection.getInputStream()) {
-                return decoder.read(readResponse(in, connection, deadline));
+                return decoder.read(readResponse(in, connection, deadline, readMs));
             }
         } catch (Failure failure) {
             throw failure;
@@ -244,13 +244,13 @@ public final class OvsaClient {
         }
     }
 
-    private int remaining(long deadline) throws SocketTimeoutException {
+    static int remaining(long deadline) throws SocketTimeoutException {
         long millis = (deadline - System.nanoTime()) / 1_000_000L;
         if (millis <= 0) throw new SocketTimeoutException();
         return (int) millis;
     }
 
-    private String readResponse(InputStream in, HttpURLConnection connection, long deadline) throws IOException {
+    static String readResponse(InputStream in, HttpURLConnection connection, long deadline, int readMs) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buffer = new byte[2048];
         while (true) {
@@ -265,7 +265,7 @@ public final class OvsaClient {
             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(out.toByteArray())).toString();
     }
 
-    private static Problem classify(int status) {
+    static Problem classify(int status) {
         if (status == 400 || status == 413 || status == 415 || status == 422) return Problem.INVALID_REQUEST;
         if (status == 429) return Problem.BUSY;
         if (status == 408 || status == 504) return Problem.TIMED_OUT;

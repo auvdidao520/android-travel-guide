@@ -18,7 +18,10 @@ function snapshot(value, allowNote = false) {
       || !coordinates(value.longitude, value.latitude)
       || (!exact && !shortText(value.note, 180))) return null;
   return {
-    placeId: value.placeId, name: value.name, longitude: value.longitude, latitude: value.latitude,
+    placeId: value.placeId, name: value.name,
+    // JSON serializes -0 as 0. Keep both sides of the native reply check canonical.
+    longitude: value.longitude === 0 ? 0 : value.longitude,
+    latitude: value.latitude === 0 ? 0 : value.latitude,
     ...(exact ? {} : { note: value.note }),
   };
 }
@@ -30,13 +33,18 @@ function snapshots(values, min, allowNote) {
     ? copies : null;
 }
 
+function planningText(value) {
+  // Pasted planning text may contain ordinary line breaks and indentation.
+  return typeof value === 'string' && shortText(value.replace(/[\t\r\n]/g, ' '), 240);
+}
+
 /** The caller supplies already-selected real POI snapshots; this does not resolve or geocode them. */
 export function validatePlanTripRequest(body) {
   const required = ['goal', 'coordinateSystem', 'selectedPlaces'];
   const optional = ['constraints', 'existingDraft', 'lockedVisited'];
   if (!body || !fields(body, [...required, ...optional.filter((key) => Object.hasOwn(body, key))])
-      || body.coordinateSystem !== CRS || !shortText(body.goal, 240)
-      || (Object.hasOwn(body, 'constraints') && !shortText(body.constraints, 240))) {
+      || body.coordinateSystem !== CRS || !planningText(body.goal)
+      || (Object.hasOwn(body, 'constraints') && !planningText(body.constraints))) {
     throw new RequestFault(400, 'invalid_plan_trip_request');
   }
   const selected = snapshots(body.selectedPlaces, 0, false);
@@ -72,16 +80,15 @@ function stopsAndModes(text, { places, locked }) {
       || !Array.isArray(proposal.notes) || proposal.notes.length > 5
       || !proposal.notes.every((note) => shortText(note, 180))) fail();
   const unused = new Map(places.map((stop) => [stop.placeId, stop]));
-  const lockedIds = new Set(locked.map(({ placeId }) => placeId));
-  let nextLocked = 0;
-  const stops = proposal.stops.map((row) => {
+  const stops = proposal.stops.map((row, index) => {
     const withNote = fields(row, ['placeId', 'note']);
     if (!(fields(row, ['placeId']) || (withNote && shortText(row.note, 180)))) fail();
     const stop = unused.get(row.placeId);
     if (!stop) fail();
     unused.delete(row.placeId);
-    if (lockedIds.has(stop.placeId)) {
-      if (locked[nextLocked++]?.placeId !== stop.placeId || (withNote && stop.note !== row.note)) fail();
+    // Completed stops are the immutable prefix; only upcoming stops may be reordered.
+    if (index < locked.length) {
+      if (locked[index].placeId !== stop.placeId || (withNote && stop.note !== row.note)) fail();
       return { ...stop, lockedVisited: true };
     }
     return { ...stop, ...(withNote ? { note: row.note } : {}), lockedVisited: false };
@@ -100,14 +107,24 @@ function mapSegment(from, to, mode, revision, evidence) {
     && row.mode === mode && sameEndpoint(row.from, from) && sameEndpoint(row.to, to));
   if (!matches.length) return { ...common, status: 'pending' };
   const [result] = matches;
+  const multipart = Object.hasOwn(result, 'geometryParts');
+  const shape = multipart ? 'geometryParts' : 'geometry';
   if (matches.length !== 1 || result.status !== 'ready'
-      || !fields(result, [...ROAD_IDENTITY, 'geometry', 'durationSeconds'])
-      || !Number.isSafeInteger(result.durationSeconds) || result.durationSeconds <= 0
-      || !Array.isArray(result.geometry) || result.geometry.length < 2
-      || result.geometry.length > MAX_GEOMETRY_POINTS
-      || !Array.from(result.geometry).every((point) => Array.isArray(point) && point.length === 2
-        && coordinates(point[0], point[1]))) return { ...common, status: 'unavailable' };
-  return { ...common, status: 'ready', geometry: result.geometry.map((point) => [...point]),
+      || !fields(result, [...ROAD_IDENTITY, shape, 'durationSeconds'])
+      || !Number.isSafeInteger(result.durationSeconds) || result.durationSeconds <= 0) {
+    return { ...common, status: 'unavailable' };
+  }
+  const parts = multipart ? result.geometryParts : [result.geometry];
+  if (!Array.isArray(parts) || parts.length < (multipart ? 2 : 1)
+      || parts.length > MAX_GEOMETRY_POINTS / 2) return { ...common, status: 'unavailable' };
+  let total = 0;
+  for (const line of parts) {
+    if (!Array.isArray(line) || line.length < 2 || (total += line.length) > MAX_GEOMETRY_POINTS
+        || !Array.from(line).every((point) => Array.isArray(point) && point.length === 2
+          && coordinates(point[0], point[1]))) return { ...common, status: 'unavailable' };
+  }
+  const copy = parts.map(line => line.map(point => [...point]));
+  return { ...common, status: 'ready', [shape]: multipart ? copy : copy[0],
     durationSeconds: result.durationSeconds };
 }
 

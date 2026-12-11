@@ -94,7 +94,23 @@ final class RouteEstimate {
         return Collections.unmodifiableList(polylines);
     }
 
-    private static String duration(Result result) {
+    /** Straight-line metres between saved coordinates; labelled as such, never a road distance. */
+    static double straightMeters(ItineraryRoute.Stop from, ItineraryRoute.Stop to) {
+        double lat = Math.toRadians(to.latitude - from.latitude);
+        double lng = Math.toRadians(to.longitude - from.longitude);
+        double a = Math.sin(lat / 2) * Math.sin(lat / 2)
+            + Math.cos(Math.toRadians(from.latitude)) * Math.cos(Math.toRadians(to.latitude))
+            * Math.sin(lng / 2) * Math.sin(lng / 2);
+        return 2 * 6_371_000 * Math.asin(Math.min(1, Math.sqrt(a)));
+    }
+
+    static String formatDistance(double meters) {
+        if (!Double.isFinite(meters) || meters < 0) return "—";
+        if (meters < 1000) return Math.round(meters) + " 米";
+        return String.format(java.util.Locale.CHINA, "%.1f 公里", meters / 1000);
+    }
+
+    static String duration(Result result) {
         if (result == null) return "查询中…";
         long seconds = result.seconds;
         if (seconds <= 0) return "暂不可用";
