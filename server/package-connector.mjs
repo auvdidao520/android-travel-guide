@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 const PACKAGE_FILES = [
   'main.mjs', 'bridge.mjs', 'contract.mjs', 'package.json', 'README.md',
-  'plan-trip-contract.mjs', 'plan-trip-executor.mjs', 'plan-trip-contract.md',
+  'plan-trip-contract.mjs', 'plan-trip-executor.mjs', 'plan-trip-reply.mjs', 'plan-trip-contract.md',
 ];
 
 const [destination, extra] = process.argv.slice(2);

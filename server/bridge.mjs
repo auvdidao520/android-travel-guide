@@ -1,7 +1,10 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { isAbsolute } from 'node:path';
 import { itineraryPrompt, RequestFault, validateItineraryRequest, validateReply } from './contract.mjs';
+import { validatePlanTripRequest } from './plan-trip-contract.mjs';
+import { readDraftReply, taskPrompt } from './plan-trip-reply.mjs';
 
 const name = 'travel-planner';
 const version = '0.2';
@@ -47,7 +50,11 @@ async function bodyJson(req) {
   catch { throw new RequestFault(400, 'invalid_json'); }
 }
 
-export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
+export function createBridge({ emit, port = 8789, timeoutMs = 45_000, artifactTempDir }) {
+  const draftsEnabled = typeof artifactTempDir === 'string' && isAbsolute(artifactTempDir);
+  const spec = draftsEnabled
+    ? { ...manifest, actions: { 'message.reply': { content: ['markdown', 'file'], interim: false } } }
+    : manifest;
   let accepting = false;
   let pending;
   let lastDeliveredId;
@@ -60,10 +67,14 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
       if (req.method === 'GET' && req.url === '/health') {
         return respond(res, accepting ? 200 : 503, { connectorStarted: accepting, modelVerified: false });
       }
-      if (req.url !== '/api/itinerary') throw new RequestFault(404, 'not_found');
+      const draftRequest = req.url === '/api/plan-trip';
+      if (!draftRequest && req.url !== '/api/itinerary') throw new RequestFault(404, 'not_found');
       if (req.method !== 'POST') throw new RequestFault(405, 'method_not_allowed');
+      if (draftRequest && !draftsEnabled) throw new RequestFault(503, 'map_draft_transport_unavailable');
       req.setTimeout(8_000, () => req.destroy());
-      const itinerary = validateItineraryRequest(await bodyJson(req));
+      const body = await bodyJson(req);
+      if (draftRequest) validatePlanTripRequest(body);
+      const itinerary = draftRequest ? body : validateItineraryRequest(body);
       req.setTimeout(0);
       if (res.destroyed) return;
       if (!accepting) throw new RequestFault(503, 'connector_not_accepting');
@@ -72,8 +83,9 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
 
       const id = randomUUID();
       const conversationId = 'trip:' + id;
+      const revision = draftRequest ? randomUUID() : undefined;
       const timer = setTimeout(() => settle(504, { error: 'ovsa_timeout' }), timeoutMs);
-      pending = { id, res, timer, places: itinerary.places };
+      pending = { id, res, timer, revision, ...(draftRequest ? { request: itinerary } : { places: itinerary.places }) };
       res.once('close', () => {
         // A client disconnect is not an upstream cancellation. Drop the
         // closed response, not the slot for the already dispatched request.
@@ -86,7 +98,7 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
           kind: 'message.created', occurred_at: Date.now(),
           subject: { type: 'conversation', id: conversationId },
           actor: { type: 'user', id: owner },
-          content: { text: itineraryPrompt(itinerary) },
+          content: { text: draftRequest ? taskPrompt(itinerary, revision) : itineraryPrompt(itinerary) },
           conversation: { id: conversationId, type: 'p2p' },
           message: { id, type: 'text' },
           reply_route: { action: 'message.reply', input: { message_id: id } }
@@ -118,7 +130,7 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
     try {
       switch (req.operation) {
         case 'spec':
-          result = { manifest };
+          result = { manifest: spec };
           break;
         case 'check':
           result = { owner: { id: owner, target: { chat_id: owner } } };
@@ -150,6 +162,32 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
           const id = input?.message_id;
           if (id && id === lastDeliveredId) return resultEnvelope(req.id, { message_id: 'reply:' + id });
           if (!pending || id !== pending.id) throw new Error('unknown_itinerary_request');
+          const slot = pending;
+          if (slot.revision) {
+            // A concurrent duplicate (Core retry while the snapshot is still
+            // being read) shares this delivery instead of re-reading the
+            // file and then failing on the already-settled slot.
+            const delivery = slot.delivery ??= (async () => {
+              const delivered = await readDraftReply(input.content, {
+                request: slot.request, revision: slot.revision, tempDir: artifactTempDir,
+              });
+              if (pending !== slot) {
+                if (id === lastDeliveredId) return;
+                throw new Error('unknown_itinerary_request');
+              }
+              lastDeliveredId = id;
+              settle(200, delivered);
+            })();
+            try {
+              await delivery;
+            } catch (error) {
+              // A failed validation must not block a corrected retry.
+              if (slot.delivery === delivery) slot.delivery = undefined;
+              if (id !== lastDeliveredId) throw error;
+            }
+            result = { message_id: 'reply:' + id };
+            break;
+          }
           let plan;
           try {
             plan = validateReply(input.content?.type === 'markdown' ? input.content.text : null, pending.places);
@@ -211,7 +249,10 @@ export async function runConnector({ input = process.stdin, output = process.std
   const emit = (message) => new Promise((resolve, reject) => {
     output.write(JSON.stringify(message) + '\n', (error) => error ? reject(error) : resolve());
   });
-  const bridge = createBridge({ emit, port });
+  let artifactTempDir;
+  try { artifactTempDir = JSON.parse(process.env.PERSONAL_AGENT_CONNECTOR_CONFIG ?? '{}')?.tempDir; }
+  catch { /* Standalone mode keeps the legacy endpoint. */ }
+  const bridge = createBridge({ emit, port, artifactTempDir });
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {

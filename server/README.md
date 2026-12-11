@@ -2,7 +2,7 @@
 
 这个目录是独立的 Node.js 服务，和安卓页面、地图 POI 数据源解耦。无需第三方 npm 包，Node.js 22+。这是**协议与本地 HTTP 合同已验证，独立 OVSA 实例联调尚未完成**的版本。测试中的上游回复是夹具，不代表已调用真实模型。
 
-[地图草案合同](./plan-trip-contract.md) 和执行入口随独立包发放，可单独导入；尚未在 OVSA Worker 中注册，不改变下列请求流。
+[地图草案合同](./plan-trip-contract.md) 和执行入口随独立包发放，可单独导入；尚未在 OVSA Worker 中注册，不改变下列旧接口请求流。
 
 ## 请求流
 
@@ -48,6 +48,14 @@ Android 取消、HTTP 客户端断开或离开页面，并不取消已发给 OVS
 
 OVSA 协议行超过 64,000 个 UTF-16 代码单元时不会执行。可在诊断上限（128 Ki 个代码单元）内解析并确认是当前行程回包的，立即返回 HTTP `502 ovsa_reply_too_large`；其他超长协议行不会结束当前行程。无法确认归属时，仍按原回包或超时规则处理。
 
+## 新接口：返回可编辑草案
+
+`POST /api/plan-trip` 接收 [地图草案请求](./plan-trip-contract.md) 中的字段，只供本机已启动的 External Connector 使用；旧的 `POST /api/itinerary` 保持文字回复和原 JSON。新请求使用同一调度槽，与旧请求互斥。服务为草案创建独立版本，仅接收发给原 `message_id` 的 `map-draft.json` 原生文件回包。客户端请求体不能传文件路径。
+
+Connector 只读 OVSA 自己在 `tempDir/outbox/upload-*/` 生成的发送快照（16 KiB 上限），检查版本、原请求的地点和访问锁定，不转发文件路径或未经验证的工单 ID。可返回站点及 `pending` / `unavailable` 的邻接路段；这一步还没有可信道路回执，所以文件里即使出现 `ready`、几何或用时也不接收。无效或过期回包不会替下一条请求交付结果。
+
+请求仍为单次 HTTP 等待，未接实时工单状态。此接口没有对外暴露，不添加第二套登录；还需要现有 OVSA Router 同意原生派工、Worker 注册工具，以及 Android 读取并呈现 `{ "draft": ... }`。
+
 ## 测试和独立部署
 
 ```powershell
@@ -67,9 +75,8 @@ node check-ovsa-interop.mjs C:/absolute/path/openviking
 
 `node server/check-ovsa-task.mjs /path/to/openviking` 使用固定上游提交
 [`20011d8`](https://github.com/volcengine/OpenViking/commit/20011d8db4f3ffba82ffe31d7f4657b3b5c63569)
-的 `ActionService`、`TaskManager` 和 SQLite：接受外部 Connector 形状的事件、创建原生 Task、拒绝重复占用和 Worker 直接发送、先运行结构化 `plan_trip`、用原生 Worker 权限报一个本地草案文件、再由 Router 沿原消息回同一会话并结清报告。
-探针只使用临时目录；模型、道路查询、最后一跳 Connector 接收端均为测试夹具，且报告没有道路几何。
-它不证明安装包已注册 Worker 工具，也不证明生产 Connector 已接文件或安卓已显示草案。
+的 `ConnectorProcess`、`ActionService`、`TaskManager` 和 SQLite：通过实际回环 HTTP 启动规划请求、创建原生 Task、拒绝重复占用和 Worker 直接发送、运行结构化 `plan_trip`、用原生 Worker 权限报一个本地草案文件、再由 Router 沿原消息回传并结清报告。
+探针只使用临时目录；Router 决策、Worker 提议和道路查询由测试预设，Connector 和 HTTP 收件运行真实代码。此回归不证明线上 Worker 已注册工具、安卓已显示草案或地图已接入真正的路网。
 CI 安装固定源码的依赖（禁用安装脚本），不会运行实际的 OVSA runtime、启动钉钉或读取部署配置。
 
 若要真实联调，使用一个有授权的**独立课程 OVSA 实例**，带独立数据目录、工作目录和模型配置；不要附加到日常聊天或生产实例。OVSA 对话状态归实例管理，本 HTTP adapter 不存用户会话，但不声称 OVSA 不记录请求。仅发送公开示例 POI，勿使用真实用户信息。HTTP 仅绑 `127.0.0.1`，没有面向多用户的认证，不要公网暴露。
