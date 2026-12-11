@@ -121,7 +121,7 @@ final class PlanTripClient {
             }
         } catch (SocketTimeoutException e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT,0);
-        } catch (JSONException | java.nio.charset.CharacterCodingException | StackOverflowError e) {
+        } catch (JSONException | StackOverflowError e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REPLY,200);
         }
     }
