@@ -81,7 +81,11 @@ jobs:
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           adb shell am instrument -w com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/history-test.txt
-          grep -F PASS_HISTORY_ISOLATION /tmp/history-test.txt
+          grep -F PASS_HISTORY_ISOLATION /tmp/history-test.txt || {
+            echo '--- instrumentation crash logcat ---'
+            adb logcat -d | grep -A 50 'FATAL EXCEPTION' | tail -80 || true
+            exit 1
+          }
           grep -F PASS_PIN_IMPORT_AND_PHOTO_NOTE /tmp/history-test.txt
           grep -F PASS_ITINERARY_VISITS /tmp/history-test.txt
           grep -F PASS_NOTE_EXCHANGE /tmp/history-test.txt
