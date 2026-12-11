@@ -24,6 +24,20 @@ final class NoteRules {
         }
     }
 
+    /** How a save must land once its update attempt is known. */
+    enum Write { UPDATE, INSERT, GONE }
+
+    /**
+     * An existing note whose row no longer updates was deleted; saving
+     * must report that instead of inserting the same id back to life
+     * (issue #160). A new note inserts, and a retried new-note save
+     * whose first write landed updates that row.
+     */
+    static Write write(boolean existing, int updatedRows) {
+        if (updatedRows > 0) return Write.UPDATE;
+        return existing ? Write.GONE : Write.INSERT;
+    }
+
     static boolean accepts(String title, String body, int pictures) {
         return validText(title, MAX_TITLE) && validText(body, MAX_BODY)
                 && pictures >= 0 && pictures <= MAX_PHOTOS

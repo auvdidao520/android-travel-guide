@@ -92,13 +92,26 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
         }
     }
 
-    /** Commits note and ordered photo references together. Caller retains a stable UUID for retries. */
-    public void save(String id, String title, String body, Pin pin, List<String> photos) throws IOException {
-        save(id, new NoteRules.Content(title, body, photos.size()), pin, photos, false, null);
+    /** The note being saved was already deleted; it must not be resurrected. */
+    public static final class DeletedException extends IOException {
+        DeletedException() { super("此游记已删除。"); }
     }
 
-    private void save(String id, NoteRules.Content content, Pin pin, List<String> photos,
-                      boolean imported, String receivedPlace) throws IOException {
+    /**
+     * Commits note and ordered photo references together. Caller retains a
+     * stable UUID for retries. {@code existing} marks a note that was read
+     * back from the store: if its row is gone it was deleted, and saving
+     * fails with {@link DeletedException} instead of re-inserting the id.
+     */
+    public void save(String id, boolean existing, String title, String body, Pin pin,
+                     List<String> photos) throws IOException {
+        save(id, existing, new NoteRules.Content(title, body, photos.size()), pin, photos,
+                false, null);
+    }
+
+    private void save(String id, boolean existing, NoteRules.Content content, Pin pin,
+                      List<String> photos, boolean imported, String receivedPlace)
+            throws IOException {
         requireId(id);
         if (new HashSet<>(photos).size() != photos.size()) {
             throw new IllegalArgumentException("同一张照片不能重复添加。");
@@ -121,10 +134,18 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
             values.put("received_place", receivedPlace);
             long now = System.currentTimeMillis();
             values.put("updated_at", now);
-            if (imported || db.update("notes", values, "id=? AND imported=0", new String[]{id}) == 0) {
-                values.put("id", id);
-                values.put("created_at", now);
-                db.insertOrThrow("notes", null, values);
+            int updated = imported ? 0
+                    : db.update("notes", values, "id=? AND imported=0", new String[]{id});
+            switch (NoteRules.write(existing, updated)) {
+                case GONE:
+                    throw new DeletedException();
+                case INSERT:
+                    values.put("id", id);
+                    values.put("created_at", now);
+                    db.insertOrThrow("notes", null, values);
+                    break;
+                case UPDATE:
+                    break;
             }
             db.delete("note_photos", "note_id=?", new String[]{id});
             for (int i = 0; i < photos.size(); i++) {
@@ -194,7 +215,7 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
         boolean saved = false;
         try {
             for (int i = 0; i < content.photoCount; i++) staged.add(savePrivatePhoto(photos.load(i)));
-            save(newId(), content, null, staged, true,
+            save(newId(), false, content, null, staged, true,
                     place == null || place.trim().isEmpty() ? null : place.trim());
             saved = true;
         } finally {
