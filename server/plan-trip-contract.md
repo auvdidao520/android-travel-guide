@@ -8,7 +8,7 @@
 2. **模型提议**：正文必须是一个 JSON 对象 `{ stops: [{ placeId, note? }], modes, notes }`。有效候选全部按顺序使用一次；相邻段各一个方式（`walk/publicTransit/taxi`）；坐标和实际用时不在模型输出结构中。无法排程用 `TRIP_PLAN_UNAVAILABLE`；调用者应提示或留在原界面，不返回伪草案。
 3. **调用方内部上下文**：`buildPlanTripDraft({ request, proposalText, revision, trustedRoadResults? })`。由有权限的 Worker/服务端为本次草案生成唯一的 opaque revision。不能从用户正文、地点名称、模型输出提取 revision、taskId 或路网证据。未来真正接入时，应由服务端把 revision 与原生 task ID、原入站事件及原会话绑定；它是关联键，不代替授权检查。客户端返回后的呈现也要确认仍属于当前 revision。
 
-重排时从旧草案投影出 `existingDraft: { stops }`，仅传已有 `{placeId,name,longitude,latitude,note?}`。将旧草案中的已到访 ID 放入 `lockedVisited`，名单顺序不重要；服务端按旧草案顺序锁定。已到访保留旧名称、坐标和备注，锁之间的相对顺序不变；移除未到访站可能改变其显示编号。未到访旧站只有仍被选中才进新草案。结果不会回写旧行程，取消也不会改变旧记录。
+重排时从旧草案投影出 `existingDraft: { stops }`，仅传已有 `{placeId,name,longitude,latitude,note?}`。将旧草案中的已到访 ID 放入 `lockedVisited`，名单顺序不重要；服务端按旧草案顺序锁定。已到访保留旧名称、坐标和备注，按旧草案中的顺序组成新草案的开头；只重排未到访站。归拢已到访站后，显示编号可能改变。未到访旧站只有仍被选中才进新草案。结果不会回写旧行程，取消也不会改变旧记录。
 
 ## 地图输出
 
