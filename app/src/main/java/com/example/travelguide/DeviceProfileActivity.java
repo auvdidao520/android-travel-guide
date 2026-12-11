@@ -255,8 +255,12 @@ public final class DeviceProfileActivity extends Activity {
 
     private void open(Class<? extends Activity> screen, View trigger) {
         if (screen == PlacesActivity.class) {
+            // Both "收藏地点" entries (overview stat and entry card) land
+            // here; open the saved-marks screen directly, not search
+            // (issue #173). Search stays one tap away on that page.
             startActivity(new Intent(this, PlacesActivity.class)
-                    .putExtra(PlacesActivity.EXTRA_ACCOUNT_ID, DeviceItineraryStore.PLACE_OWNER));
+                    .putExtra(PlacesActivity.EXTRA_ACCOUNT_ID, DeviceItineraryStore.PLACE_OWNER)
+                    .putExtra(PlacesActivity.EXTRA_START_SAVED, true));
             return;
         }
         if (screen != TravelNotesActivity.class) {

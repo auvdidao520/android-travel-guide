@@ -29,11 +29,18 @@ final class PlacesSearchState {
         this.saved = saved;
     }
 
-    /** First entry: default city, empty keyword, intent category if given. */
-    static PlacesSearchState initial(String startCategory) {
+    /**
+     * First entry: default city, empty keyword, intent category if given.
+     * {@code startSaved} is set by entries that promise the saved-marks
+     * screen (the profile "收藏地点" entries, issue #173); category and
+     * search entries pass {@code false}. On recreation the restored
+     * {@code saved} flag wins over this initial value, so switching to
+     * search and then rotating does not bounce back to saved marks.
+     */
+    static PlacesSearchState initial(String startCategory, boolean startSaved) {
         String category = startCategory == null || startCategory.trim().isEmpty()
             ? DEFAULT_CATEGORY : startCategory.trim();
-        return new PlacesSearchState(DEFAULT_CITY, "", category, false);
+        return new PlacesSearchState(DEFAULT_CITY, "", category, startSaved);
     }
 
     /**
