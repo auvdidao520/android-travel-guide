@@ -55,7 +55,7 @@ cd server
 node --test
 ```
 
-有后端改动的 PR 会在 Node.js 22 和 24 上分别运行 `Travel backend` 合约测试。两项通过后产出 `travel-ovsa-connector` 下载包，供独立实例联调，不自动部署。测试会打开真实的回环 HTTP 端口并验证客户端断开，但上游仍使用固定测试响应，不代替真实模型验收。
+有后端改动的 PR 会在 Node.js 22 和 24 上分别运行 `Travel backend` 合约测试，并复用现有 [Java 客户端合同测试](../docs/ovsa-client.md) 把当前分支的 `OvsaClient` 连到真实的本机 Node HTTP 服务，验证三个地点、中文偏好和行程响应。三项通过后产出 `travel-ovsa-connector` 下载包，不自动部署。回包使用固定测试数据，不代替真机、高德或真实模型验收。
 
 另外可通过本地 OpenViking 源码副本复核协议互操作。以本页注明的提交为基准，不读取配置或凭证。下列命令仅加载官方 `ConnectorProcess`，启动真实的课程子进程，在本机随机端口跑一条请求后用固定响应检查往返。这不是模型联调。
 
