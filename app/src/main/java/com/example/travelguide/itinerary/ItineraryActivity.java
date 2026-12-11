@@ -44,7 +44,6 @@ public final class ItineraryActivity extends Activity {
     private static final String DRAFT = "draft_preferences";
     private static final List<String> SAMPLE = Arrays.asList("西湖", "灵隐寺", "龙井村");
     private static final String SAMPLE_REQUEST = "我有半天，想少走路，顺路吃点东西。";
-    private static final int SURFACE = TravelUi.BACKGROUND;
     private static final int INK = TravelUi.INK;
     private static final int MUTED = TravelUi.SECONDARY;
     private static final int ACCENT = TravelUi.BLUE;
@@ -156,9 +155,9 @@ public final class ItineraryActivity extends Activity {
         LinearLayout page = column();
         LinearLayout bar = column();
         bar.setBackgroundColor(WHITE);
-        bar.setPadding(dp(18), dp(9), dp(18), dp(9));
-        bar.addView(TravelUi.heading(this, "AI 行程", 27));
-        bar.addView(label(endpoint.isEmpty() && draftEndpoint.isEmpty() ? "本地示例 · 未连行程服务" : "使用行程服务", 13, MUTED, false));
+        bar.setPadding(dp(18), dp(8), dp(18), dp(8));
+        bar.addView(TravelUi.heading(this, "AI 行程", 22));
+        if (usesOfflineExample()) bar.addView(label("离线示例", 12, MUTED, false));
         page.addView(bar);
         TravelUi.separator(this, page);
 
@@ -171,8 +170,7 @@ public final class ItineraryActivity extends Activity {
         page.addView(conversation, new LinearLayout.LayoutParams(-1, 0, 1));
 
         LinearLayout bottom = TravelUi.column(this);
-        bottom.setBackgroundColor(TravelUi.WHITE);
-        bottom.setPadding(TravelUi.dp(this, 16), TravelUi.dp(this, 8), TravelUi.dp(this, 16), TravelUi.dp(this, 12));
+        bottom.setPadding(dp(16), dp(4), dp(16), dp(5));
         LinearLayout controls = new LinearLayout(this);
         controls.setGravity(Gravity.CENTER_VERTICAL);
         composer = new EditText(this);
@@ -184,7 +182,7 @@ public final class ItineraryActivity extends Activity {
         composer.setImeOptions(EditorInfo.IME_ACTION_SEND);
         composer.setFilters(new InputFilter[]{new InputFilter.LengthFilter(120)});
         composer.setPadding(dp(14), dp(10), dp(14), dp(10));
-        composer.setBackground(TravelUi.outline(this, SURFACE, 15));
+        composer.setBackground(TravelUi.outline(this, WHITE, 24));
         composer.setMinimumHeight(dp(48));
         controls.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
         send = button("发送", true);
@@ -192,7 +190,6 @@ public final class ItineraryActivity extends Activity {
         sendSpace.leftMargin = dp(8);
         controls.addView(send, sendSpace);
         bottom.addView(controls);
-        TravelUi.separator(this, page);
         page.addView(bottom);
         View tabs = TravelUi.tabs(this, TravelUi.Tab.CHAT);
         TravelUi.dock(this, page, tabs);
@@ -278,7 +275,7 @@ public final class ItineraryActivity extends Activity {
             composer.setError("先写一句偏好");
             return;
         }
-        if (endpoint.isEmpty() && draftEndpoint.isEmpty()) showDemo(text);
+        if (usesOfflineExample()) showDemo(text);
         else requestPlan(text);
     }
 
@@ -481,25 +478,42 @@ public final class ItineraryActivity extends Activity {
         return output;
     }
 
+    private boolean usesOfflineExample() {
+        return endpoint.isEmpty() && draftEndpoint.isEmpty();
+    }
+
+    private void showOpening() {
+        TextView greeting = label("今天想怎么逛？", 16, INK, true);
+        greeting.setPadding(dp(13), dp(11), dp(13), dp(11));
+        greeting.setBackground(round(WHITE, 15));
+        LinearLayout.LayoutParams opening = new LinearLayout.LayoutParams(-2, -2);
+        opening.topMargin = dp(8);
+        replies.addView(greeting, opening);
+
+        if (!usesOfflineExample()) {
+            String guidance = !samplePlaces ? "说说出发时间，或想少走些路。"
+                : draftEndpoint.isEmpty() ? "先从地图选三个地点。" : "先从地图选一到三个地点。";
+            add(replies, label(guidance, 14, MUTED, false), 7);
+        }
+        Button example = new Button(this);
+        example.setText("试试半日游示例");
+        TravelUi.soften(this, example, 0x00ffffff, ACCENT, 18);
+        example.setTextSize(14);
+        example.setOnClickListener(v -> showDemo(SAMPLE_REQUEST));
+        LinearLayout.LayoutParams shortcut = new LinearLayout.LayoutParams(-2, -2);
+        shortcut.topMargin = dp(4);
+        replies.addView(example, shortcut);
+    }
+
     private void render() {
         send.setEnabled(!loading);
         replies.removeAllViews();
-        LinearLayout context = panel(TINT);
-        context.addView(label(samplePlaces ? "示例地点" : "从地图带入", 12, ACCENT, true));
-        add(context, label(String.join("  ·  ", places), 16, INK, true), 4);
-        replies.addView(context);
-
+        if (!samplePlaces) {
+            TextView context = label("已选地点 · " + String.join(" · ", places), 13, MUTED, false);
+            add(replies, context, 2);
+        }
         if (lastRequest == null) {
-            add(replies, TravelUi.heading(this, "今天想怎么逛？", 25), 23);
-            String guidance = endpoint.isEmpty() && draftEndpoint.isEmpty()
-                ? "可以先试试离线示例。示例不会调用 AI。"
-                : samplePlaces ? (draftEndpoint.isEmpty() ? "从出行页选好三个地点，就能按你的偏好排行程。"
-                    : "从出行页选择最多三个地图地点，再发送你的计划。")
-                    : "告诉我出发时间、想逛多久，或希望少走些路。";
-            add(replies, label(guidance, 15, MUTED, false), 6);
-            Button example = button("试试半日游示例", false);
-            example.setOnClickListener(v -> showDemo(SAMPLE_REQUEST));
-            add(replies, example, 13);
+            showOpening();
             return;
         }
 
@@ -524,9 +538,9 @@ public final class ItineraryActivity extends Activity {
             add(replies, plan, 13);
             return;
         }
-        plan.addView(label(demoPlan ? "行程卡  /  本地示例" : draftRevision == null ? "OVSA 行程建议" : "Vika 地图草案", 12, ACCENT, true));
-        add(plan, label(demoPlan ? "半日游排版示例" : "行程安排", 21, INK, true), 6);
-        if (demoPlan) add(plan, label("这是一份固定示例，不是模型生成或实时导航结果。", 13, MUTED, false), 6);
+        plan.addView(label(demoPlan ? "离线示例" : draftRevision == null ? "OVSA 行程建议" : "Vika 地图草案", 12, ACCENT, true));
+        add(plan, label(demoPlan ? "半日游" : "行程安排", 21, INK, true), 6);
+        if (demoPlan) add(plan, label("示例路线，不含实时用时。", 13, MUTED, false), 6);
         else if (draftRevision != null) add(plan, label("高德道路与用时未随草案返回。", 13, MUTED, false), 6);
         int stopNumber = 0;
         for (String line : rows) {

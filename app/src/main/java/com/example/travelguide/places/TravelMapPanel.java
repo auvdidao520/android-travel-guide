@@ -5,11 +5,13 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -25,6 +27,7 @@ import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.Marker;
 import com.amap.api.maps.model.MarkerOptions;
 import com.example.travelguide.ui.TravelUi;
+import com.qmdeve.liquidglass.widget.LiquidGlassView;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -65,14 +68,16 @@ public final class TravelMapPanel extends FrameLayout {
     public TravelMapPanel(Activity host, Bundle savedState) {
         super(host);
         this.host = host;
-        setBackground(TravelUi.mapBackdrop());
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
         mapSurface = new FrameLayout(host);
+        mapSurface.setBackgroundColor(0xffeceef1);
         addView(mapSurface, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         dock = TravelUi.column(host);
         LayoutParams lower = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
         lower.setMargins(dp(15), 0, dp(15), dp(9));
+        // Keep the floating controls’ shadow inside the map canvas.
+        dock.setClipChildren(false);
         addView(dock, lower);
         dock.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> positionChrome());
 
@@ -99,10 +104,12 @@ public final class TravelMapPanel extends FrameLayout {
         pinPanel.addView(pinScroll, new LinearLayout.LayoutParams(-1, dp(128)));
         togglePins(savedState != null && savedState.getBoolean(PIN_OPEN));
         state = new Button(host);
-        TravelUi.soften(host, state, TravelUi.WHITE, TravelUi.INK, 20);
-        LayoutParams center = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
-            Gravity.CENTER);
-        mapSurface.addView(state, center);
+        TravelUi.soften(host, state, 0x00ffffff, TravelUi.SECONDARY, 14);
+        state.setTextSize(13);
+        LayoutParams notice = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+            Gravity.TOP | Gravity.START);
+        notice.setMarginStart(dp(15));
+        mapSurface.addView(state, notice);
         if (!AmapGate.hasConfiguredKey(host)) {
             state("高德地图未配置", v -> details("高德地图未配置",
                 "此测试包没有高德 Android SDK Key。需用绑定应用包名和签名的 Key 重新构建。"));
@@ -116,19 +123,40 @@ public final class TravelMapPanel extends FrameLayout {
         }
     }
 
+    /** Sample only the map sibling, never the dock or the glass itself. */
+    public View glassSearch(Button search) {
+        if (Build.VERSION.SDK_INT < 33) {
+            search.setBackground(TravelUi.glass(host, 24));
+            return search;
+        }
+        LiquidGlassView lens = new LiquidGlassView(host);
+        // Some renderers do not expose map texture pixels to a View capture.
+        // Keep a readable material under the shader, even when no texture is present.
+        lens.setBackground(TravelUi.glass(host, 24));
+        lens.setCornerRadius(dp(24));
+        lens.setRefractionHeight(dp(12));
+        lens.setRefractionOffset(dp(20));
+        lens.setBlurRadius(dp(4));
+        lens.setDispersion(.08f);
+        lens.setTintAlpha(.24f);
+        lens.bind(mapSurface);
+        lens.addView(search, new ViewGroup.LayoutParams(-1, -1));
+        return lens;
+    }
+
     public void setChrome(View controls, View navigation) {
         header = controls;
         LayoutParams top = new LayoutParams(-1, -2, Gravity.TOP);
         top.setMargins(dp(15), dp(9), dp(15), 0);
         addView(controls, top);
-        dock.addView(navigation, new LinearLayout.LayoutParams(-1, -2));
+        dock.addView(navigation, TravelUi.floatingDockParams());
         controls.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> positionChrome());
     }
 
     private void positionChrome() {
         int topSpace = header == null ? 0 : header.getBottom();
         int bottomSpace = dock.getHeight() + dp(9);
-        state.setTranslationY((topSpace - bottomSpace) / 2f);
+        state.setTranslationY(topSpace + dp(3));
         if (mapView != null) mapView.getMap().getUiSettings().setLogoBottomMargin(bottomSpace + dp(7));
     }
 

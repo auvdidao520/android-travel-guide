@@ -163,14 +163,26 @@ jobs:
             adb shell input tap "$x" "$y"
           }
           find_text '高德地图未配置'
-          # The dock is icon-only; each control still exposes a useful accessible name.
-          python - <<'PY'
+          assert_icon_dock() {
+            python - "$1" "${2:-0}" <<'PY'
+          import re, sys
           from xml.etree import ElementTree as ET
           nodes = list(ET.parse('/tmp/ui.xml').iter('node'))
+          bounds = []
           for label in ('地图', '对话', '我的'):
               tabs = [n for n in nodes if n.get('content-desc') == label and n.get('class') == 'android.widget.Button']
               assert len(tabs) == 1 and not tabs[0].get('text'), label
+              tab = tabs[0]
+              assert (tab.get('selected') == 'true') == (label == sys.argv[1]), label
+              bounds.append(tuple(map(int, re.findall(r'\d+', tab.get('bounds')))))
+          if sys.argv[2] == '320':
+              # The simulated 320dp display is 720px at density 360.
+              assert all(y2-y1 >= 108 and x2-x1 >= 108 for x1,y1,x2,y2 in bounds), bounds
+              assert 0 < bounds[0][0] < bounds[-1][2] < 720, bounds
+              assert bounds[-1][2] - bounds[0][0] < 500, bounds
           PY
+          }
+          assert_icon_dock '地图'
           tap_text '高德地图未配置'
           find_text '此测试包没有高德 Android SDK Key。需用绑定应用包名和签名的 Key 重新构建。'
           tap_text '关闭'
@@ -245,14 +257,17 @@ jobs:
           adb shell am start -W -n com.example.travelguide/.MainActivity
           find_text '搜索地点'
           find_text '高德地图未配置'
+          assert_icon_dock '地图' 320
           adb exec-out screencap -p > preview/08-small-travel.png
           tap_text '对话'
           find_text '发送'
           find_text '今天想怎么逛？'
+          assert_icon_dock '对话' 320
           adb exec-out screencap -p > preview/09-small-chat.png
           tap_text '我的'
           find_text '历史行程'
           find_text '游记'
+          assert_icon_dock '我的' 320
           adb exec-out screencap -p > preview/10-small-me.png
           adb shell pkill -INT -x screenrecord || true
           wait "$recorder" || true

@@ -1,5 +1,8 @@
 package com.example.travelguide.ui;
 
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
+import android.animation.StateListAnimator;
 import android.app.Activity;
 import android.app.ActivityOptions;
 import android.content.Intent;
@@ -16,6 +19,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -24,13 +28,13 @@ import com.example.travelguide.DeviceProfileActivity;
 import com.example.travelguide.itinerary.ItineraryActivity;
 
 public final class TravelUi {
-    public static final int BACKGROUND = 0xfff4f7f9;
+    public static final int BACKGROUND = 0xfff7f7f9;
     public static final int WHITE = 0xffffffff;
-    public static final int INK = 0xff142938;
-    public static final int SECONDARY = 0xff496272;
-    public static final int BLUE = 0xff075b79;
-    public static final int PALE_BLUE = 0xffe1f1f6;
-    public static final int LINE = 0xffdde7ec;
+    public static final int INK = 0xff191c25;
+    public static final int SECONDARY = 0xff515966;
+    public static final int BLUE = 0xff184dbe;
+    public static final int PALE_BLUE = 0xffedf2ff;
+    public static final int LINE = 0xffe3e5ea;
     public static final int WARNING = 0xff8c4023;
     public enum Tab { TRAVEL, CHAT, ME }
     private TravelUi() {}
@@ -116,35 +120,33 @@ public final class TravelUi {
 
     public static GradientDrawable glass(Activity host, int radius) {
         GradientDrawable material = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[] {0xeaffffff, 0xa5effaff, 0xbbffffff});
+            new int[] {0xe5ffffff, 0xa9f4f5fa, 0xe5ffffff});
         material.setCornerRadius(dp(host, radius));
         material.setStroke(dp(host, 1), 0xd9ffffff);
         return material;
     }
 
-    public static GradientDrawable mapBackdrop() {
-        return new GradientDrawable(GradientDrawable.Orientation.TR_BL,
-            new int[] {0xffcee9de, 0xffe5f1ed, 0xffc8e2ef});
-    }
-
     public static View tabs(Activity host, Tab active) {
         LinearLayout row = new LinearLayout(host);
-        row.setBackground(glass(host, 29));
-        row.setElevation(dp(host, 5));
+        row.setBackground(glass(host, 27));
+        row.setElevation(dp(host, 4));
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(host, 7), dp(host, 3), dp(host, 7), dp(host, 3));
+        row.setPadding(dp(host, 5), dp(host, 3), dp(host, 5), dp(host, 3));
         for (Tab target : Tab.values()) {
             boolean selected = target == active;
             int color = selected ? BLUE : SECONDARY;
-            LinearLayout item = column(host);
-            item.setGravity(Gravity.CENTER);
+            FrameLayout item = new FrameLayout(host);
             item.setSelected(selected);
             item.setFocusable(true);
-            int radius = dp(host, 15);
-            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x19075b79),
-                fill(selected ? 0x7937a5b3 : 0x00ffffff, radius), fill(WHITE, radius)));
-            item.setMinimumHeight(dp(host, 54));
-            item.setPadding(0, dp(host, 4), 0, dp(host, 4));
+            int radius = dp(host, 21);
+            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x19184dbe),
+                null, fill(WHITE, radius)));
+            if (selected) {
+                View indicator = new View(host);
+                indicator.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                indicator.setBackground(fill(0xffe4ebfa, dp(host, 18)));
+                item.addView(indicator, new FrameLayout.LayoutParams(dp(host, 42), dp(host, 36), Gravity.CENTER));
+            }
             String name = target == Tab.TRAVEL ? "地图" : target == Tab.CHAT ? "对话" : "我的";
             item.setContentDescription(name);
             item.setAccessibilityDelegate(new View.AccessibilityDelegate() {
@@ -156,20 +158,36 @@ public final class TravelUi {
             });
             Icon icon = new Icon(host, target, color);
             icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            icon.setPadding(dp(host, 3), dp(host, 3), dp(host, 3), dp(host, 3));
-            item.addView(icon, new LinearLayout.LayoutParams(dp(host, 30), dp(host, 30)));
+            int size = dp(host, 23);
+            item.addView(icon, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
             item.setOnClickListener(v -> { if (target != active) open(host, target); });
-            LinearLayout.LayoutParams each = new LinearLayout.LayoutParams(0, -2, 1);
-            each.setMargins(dp(host, 4), 0, dp(host, 4), 0);
-            row.addView(item, each);
+            StateListAnimator press = new StateListAnimator();
+            press.addState(new int[]{android.R.attr.state_pressed}, scaleTo(icon, .93f, 90));
+            press.addState(new int[]{}, scaleTo(icon, 1f, 145));
+            icon.setDuplicateParentStateEnabled(true);
+            icon.setStateListAnimator(press);
+            row.addView(item, new LinearLayout.LayoutParams(dp(host, 66), dp(host, 48)));
         }
         return row;
     }
 
     public static void dock(Activity host, LinearLayout root, View tabs) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.setMargins(dp(host, 17), dp(host, 3), dp(host, 17), dp(host, 8));
+        LinearLayout.LayoutParams params = floatingDockParams();
+        params.topMargin = dp(host, 3);
+        params.bottomMargin = dp(host, 8);
         root.addView(tabs, params);
+    }
+
+    private static ObjectAnimator scaleTo(View icon, float scale, int durationMs) {
+        return ObjectAnimator.ofPropertyValuesHolder(icon,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, scale),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, scale)).setDuration(durationMs);
+    }
+
+    public static LinearLayout.LayoutParams floatingDockParams() {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+        params.gravity = Gravity.CENTER_HORIZONTAL;
+        return params;
     }
 
     public static Button button(Activity host, String label, boolean filled) {
