@@ -99,7 +99,11 @@ public final class PlacesActivity extends Activity {
         heroContent.setPadding(dp(20), dp(18), dp(20), dp(42));
         TextView title = TravelUi.heading(this, "旅行地点", 28);
         title.setTextColor(TravelUi.WHITE);
-        heroContent.addView(title);
+        LinearLayout titleRow = row();
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(TravelUi.backIcon(this, TravelUi.WHITE, this::finish));
+        titleRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        heroContent.addView(titleRow);
         LinearLayout nav = row();
         nav.setPadding(dp(4), dp(4), dp(4), dp(4));
         searchButton = action("地点搜索", this::search);

@@ -90,6 +90,7 @@ public final class ItineraryRouteActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(18), dp(10), dp(18), dp(10));
+        bar.addView(TravelUi.backIcon(this, TravelUi.INK, this::onBackPressed));
         bar.addView(TravelUi.heading(this, originalDraft == null ? "地图行程" : "地图草案", 28),
             new LinearLayout.LayoutParams(0, -2, 1));
         FrameLayout.LayoutParams barSpace = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);

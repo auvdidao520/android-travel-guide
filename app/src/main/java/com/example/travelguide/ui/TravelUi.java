@@ -481,11 +481,8 @@ public final class TravelUi {
         return view;
     }
 
+    /** Fit both the keyboard and system bars; keep primary navigation above them. */
     public static void inset(Activity host, View root) {
-        inset(host, root, null);
-    }
-
-    public static void inset(Activity host, View root, View hideWithKeyboard) {
         root.setBackground(pageBackground());
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -493,15 +490,27 @@ public final class TravelUi {
                     WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
                 view.setPadding(system.left, system.top, system.right, Math.max(system.bottom, ime.bottom));
-                if (hideWithKeyboard != null) {
-                    int visibility = insets.isVisible(WindowInsets.Type.ime()) ? View.GONE : View.VISIBLE;
-                    if (hideWithKeyboard.getVisibility() != visibility) hideWithKeyboard.setVisibility(visibility);
-                }
                 return insets;
             });
         } else root.setFitsSystemWindows(true);
         host.getWindow().getDecorView().setSystemUiVisibility(
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+    }
+
+    public static View backIcon(Activity host, int ink, Runnable goBack) {
+        android.widget.ImageButton button = new android.widget.ImageButton(host);
+        button.setImageResource(com.example.travelguide.R.drawable.ico_back);
+        button.setColorFilter(ink);
+        button.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        button.setContentDescription("返回");
+        button.setTooltipText("返回");
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x303261a6),
+            null, fill(WHITE, dp(host, 24))));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(host, 48), dp(host, 48));
+        size.setMarginEnd(dp(host, 4));
+        button.setLayoutParams(size);
+        button.setOnClickListener(v -> goBack.run());
+        return button;
     }
 
     public static void soften(Activity host, Button button, int bg, int fg, int radius) {

@@ -276,7 +276,11 @@ public final class AccountActivity extends Activity {
         banner.setPadding(dp(22), dp(26), dp(22), dp(26));
         TextView heading = TravelUi.heading(this, title, 28);
         heading.setTextColor(TravelUi.WHITE);
-        banner.addView(heading);
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(TravelUi.backIcon(this, TravelUi.WHITE, this::finish));
+        titleRow.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        banner.addView(titleRow);
         LinearLayout.LayoutParams params = row();
         params.bottomMargin = dp(16);
         page.addView(banner, params);

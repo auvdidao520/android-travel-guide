@@ -209,7 +209,7 @@ public final class ItineraryActivity extends Activity {
         page.addView(composerWrap, composerSpace);
         View tabs = TravelUi.tabs(this, TravelUi.Tab.CHAT);
         TravelUi.dock(this, page, tabs);
-        TravelUi.inset(this, page, tabs);
+        TravelUi.inset(this, page);
         send.setOnClickListener(v -> submit());
         composer.setOnEditorActionListener((v, action, event) -> {
             if (action != EditorInfo.IME_ACTION_SEND) return false;

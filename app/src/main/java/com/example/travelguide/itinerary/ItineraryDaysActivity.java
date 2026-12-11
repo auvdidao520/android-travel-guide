@@ -50,7 +50,11 @@ public final class ItineraryDaysActivity extends Activity {
         TravelUi.inset(this, root);
         LinearLayout header = TravelUi.column(this);
         header.setPadding(dp(20), dp(14), dp(20), 0);
-        header.addView(TravelUi.heading(this, "分天安排", 28));
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        titleRow.addView(TravelUi.backIcon(this, TravelUi.INK, this::onBackPressed));
+        titleRow.addView(TravelUi.heading(this, "分天安排", 28), new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(titleRow);
         LinearLayout.LayoutParams subtitleSpace = new LinearLayout.LayoutParams(-1, -2);
         subtitleSpace.topMargin = dp(6);
         header.addView(TravelUi.text(this, "只调整站点归属，不重算时间，也不规划跨天路线。",
