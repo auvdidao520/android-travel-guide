@@ -4,7 +4,6 @@
         <item name="android:statusBarColor">#101319</item>
         <item name="android:navigationBarColor">#101319</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:colorAccent">#a4c6ff</item>
     </style>
 </resources>
