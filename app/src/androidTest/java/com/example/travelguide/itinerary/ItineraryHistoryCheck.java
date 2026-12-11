@@ -9,6 +9,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.example.travelguide.accounts.AccountActivity;
@@ -54,7 +55,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 report.putString("result", "PASS_SEED_LOGIN");
             } else {
                 checkIsolation();
-                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT PASS_HISTORY_PAGING PASS_READONLY_DAY_ROUTE PASS_SAVE_OPERATION_DEDUPE PASS_SECONDARY_BACK");
+                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT PASS_HISTORY_PAGING PASS_READONLY_DAY_ROUTE PASS_SAVE_OPERATION_DEDUPE PASS_SECONDARY_BACK PASS_HISTORY_LOADED_PAGES");
             }
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
@@ -125,6 +126,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 context.deleteDatabase(GUEST_TEST_DATABASE);
             }
             checkHistoryPaging(context);
+            checkHistoryLoadedPagesRetained(context);
             checkSaveOperationDedupe(context);
             LocalTravelChecks.run(context);
             checkRouteMigration(context);
@@ -167,6 +169,89 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 "oldest trip still opens and exports past one page");
         } finally {
             context.deleteDatabase(database);
+        }
+    }
+
+    /**
+     * Issue #149: after 「加载更早行程」 expands past the first page, leaving
+     * for a detail page and coming back (onResume → refresh) must keep the
+     * loaded older page and the scroll position instead of snapping back to
+     * the newest 60. A cover activity stands in for the detail page (same
+     * pause/resume cycle); a trip saved while covered proves the refresh
+     * actually landed and must not push the oldest loaded trip out. Seeds
+     * the default store (the page reads it directly) and deletes its rows
+     * afterwards; the seeded 61 are the newest, so this also holds on a
+     * device that already has older history.
+     */
+    private void checkHistoryLoadedPagesRetained(Context context) {
+        String prefix = "旧页保留" + Long.toString(System.nanoTime(), 36).replace("-", "a") + "-";
+        String oldest = prefix + "01", newest = prefix + "61", added = prefix + "62";
+        Activity history = null, cover = null;
+        try {
+            try (DeviceItineraryStore store = new DeviceItineraryStore(context)) {
+                for (int i = 1; i <= 61; i++)
+                    store.save(prefix + String.format("%02d", i), "", "snapshot " + i, true);
+            }
+            history = startActivitySync(new Intent(context, ItineraryHistoryActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            Activity page = history;
+            waitFor(page, v -> v instanceof TextView
+                    && ((TextView) v).getText().toString().startsWith("加载更早行程"),
+                "first screen offers the older page");
+            require(find(page, v -> v instanceof TextView
+                    && ((TextView) v).getText().toString().contains(oldest)) == null,
+                "first open still loads only the newest page");
+            View more = find(page, v -> v instanceof TextView
+                && ((TextView) v).getText().toString().startsWith("加载更早行程"));
+            runOnMainSync(() -> require(more.performClick(), "load older page"));
+            waitFor(page, v -> v instanceof TextView
+                    && ((TextView) v).getText().toString().contains(oldest),
+                "older page shows the oldest seeded trip");
+            // Park the list partway down, as when opening an old trip's detail.
+            View found = find(page, v -> v instanceof ScrollView);
+            require(found instanceof ScrollView, "history list scrolls");
+            ScrollView scroll = (ScrollView) found;
+            runOnMainSync(() -> scroll.scrollTo(0, 3_000));
+            SystemClock.sleep(300);
+            int parkedY = scroll.getScrollY();
+            require(parkedY > 0, "history list scrolled before leaving");
+            cover = startActivitySync(new Intent(context, AccountActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(cover, v -> "返回".equals(String.valueOf(v.getContentDescription())),
+                "cover page opens over history");
+            try (DeviceItineraryStore store = new DeviceItineraryStore(context)) {
+                store.save(added, "", "snapshot 62", true);
+            }
+            Activity openCover = cover;
+            runOnMainSync(openCover::finish);
+            cover = null;
+            // The new trip appearing proves the onResume refresh rendered.
+            waitFor(page, v -> v instanceof TextView
+                    && ((TextView) v).getText().toString().contains(added),
+                "refresh after return shows the trip saved while away");
+            require(find(page, v -> v instanceof TextView
+                    && ((TextView) v).getText().toString().contains(oldest)) != null,
+                "returning keeps the loaded older page (#149)");
+            require(find(page, v -> v instanceof TextView
+                    && ((TextView) v).getText().toString().contains(newest)) != null,
+                "returning keeps the first page too");
+            SystemClock.sleep(300);
+            require(Math.abs(scroll.getScrollY() - parkedY) <= 2,
+                "returning keeps the scroll position: parked=" + parkedY
+                    + " now=" + scroll.getScrollY());
+        } finally {
+            if (cover != null) {
+                Activity open = cover;
+                runOnMainSync(open::finish);
+            }
+            if (history != null) {
+                Activity open = history;
+                runOnMainSync(open::finish);
+            }
+            try (DeviceItineraryStore store = new DeviceItineraryStore(context)) {
+                store.getWritableDatabase().delete("trips", "title LIKE ?",
+                    new String[]{prefix + "%"});
+            }
         }
     }
 
