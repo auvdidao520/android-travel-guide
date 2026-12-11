@@ -106,8 +106,22 @@ final class ItineraryDays {
     boolean keepsVisited(ItineraryDays original, Set<String> visited) {
         for (String id : visited) {
             int before = original.dayOf(id), after = dayOf(id);
-            if (before >= 0 && (before != after
-                    || !java.util.Objects.equals(original.days.get(before).date, days.get(after).date))) return false;
+            if (before < 0) continue;
+            if (after < 0) return false;
+            Day was = original.days.get(before), now = days.get(after);
+            if (!java.util.Objects.equals(was.date, now.date)) return false;
+            if (after == before) continue;
+            // Removing a day before the visited one shifts its index without
+            // moving the stop. Only days holding no visited stop can disappear
+            // (empty, or emptied of unvisited stops), so the shift must be
+            // explained by such days; and a day must actually be gone, unless
+            // the visited day kept its name (empty removed, another appended).
+            // Anything else is the stop landing in a different day.
+            int removable = 0;
+            for (int i = 0; i < before; i++)
+                if (original.days.get(i).stopIds.stream().noneMatch(visited::contains)) removable++;
+            if (after > before || before - after > removable
+                    || (days.size() >= original.days.size() && !now.name.equals(was.name))) return false;
         }
         return true;
     }
@@ -146,7 +160,9 @@ final class ItineraryDays {
                 days.add(new Day(item.getString("name"), day == JSONObject.NULL ? null : LocalDate.parse((String) day), ids));
             }
             return new ItineraryDays(days, route);
-        } catch (JSONException | RuntimeException invalid) {
+        } catch (JSONException invalid) {
+            return null;
+        } catch (RuntimeException invalid) {
             return null;
         }
     }
