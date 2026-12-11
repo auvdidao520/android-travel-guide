@@ -501,31 +501,8 @@ public final class PlacesActivity extends Activity {
     }
 
     private void showMap(List<Place> places) {
-        ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
-        ArrayList<String> labels = new ArrayList<>();
-        ArrayList<double[]> coordinates = new ArrayList<>();
-        ArrayList<Boolean> real = new ArrayList<>();
-        for (Place p : places) {
-            if (!p.hasCoordinates()) continue;
-            names.add(p.name);
-            ids.add(p.id);
-            labels.add(p.address);
-            coordinates.add(new double[]{p.longitude, p.latitude});
-            real.add(p.routeStop() != null);
-        }
-        if (names.isEmpty()) return;
-        double[] points = new double[names.size() * 2];
-        boolean[] routeCoordinates = new boolean[names.size()];
-        for (int i = 0; i < names.size(); i++) {
-            points[i * 2] = coordinates.get(i)[0];
-            points[i * 2 + 1] = coordinates.get(i)[1];
-            routeCoordinates[i] = real.get(i);
-        }
-        Intent map = new Intent(this, PlacesMapActivity.class)
-                .putStringArrayListExtra("names", names).putStringArrayListExtra("ids", ids).putStringArrayListExtra("labels", labels)
-                .putExtra("coordinates", points)
-                .putExtra(PlacesMapActivity.REAL_COORDINATES, routeCoordinates).putExtra("configured", AmapGate.hasConfiguredKey(this));
-        startActivity(map);
+        Intent map = PlacesMapActivity.intent(this, places);
+        if (map != null) startActivity(map);
     }
 
     /** Glass suggestion panel shown while the keyword box is focused. */
