@@ -6,7 +6,10 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -15,6 +18,8 @@ import com.example.travelguide.places.SavedPlaceLinks;
 import com.example.travelguide.ui.TravelUi;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -34,8 +39,15 @@ public final class ItineraryRouteActivity extends Activity {
     private DeviceItineraryStore.Entry entry;
     private ItineraryRoute route;
     private Set<String> visited;
+    // Provider durations per directed leg (from.id -> to.id), filled only by
+    // ItineraryEstimatePanel queries; absent legs show "—", never an estimate.
+    private final Map<String, RouteEstimate.Result> legWalk = new HashMap<>();
+    private final Map<String, RouteEstimate.Result> legDrive = new HashMap<>();
+    private String queryingLeg;
     private long id;
     private boolean saving;
+    private boolean rowsEntered;
+    private boolean sheetCollapsed;
 
     static Intent open(Activity host, long id) {
         return new Intent(host, ItineraryRouteActivity.class).putExtra(ID, id);
@@ -47,38 +59,135 @@ public final class ItineraryRouteActivity extends Activity {
         if (id <= 0) { finish(); return; }
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
-        LinearLayout body = TravelUi.column(this);
-        body.setPadding(dp(16), dp(12), dp(16), dp(16));
-        body.addView(TravelUi.text(this, "地图行程", 25, TravelUi.INK, true));
+        // Stage: map on top, white sheet floating up over its lower edge.
+        FrameLayout stage = new FrameLayout(this);
         map = new ItineraryRouteMap(this);
-        map.addTo(body);
-        estimate = new ItineraryEstimatePanel(this, body, map);
-        status = TravelUi.text(this, "正在读取本机行程…", 14, TravelUi.SECONDARY, false);
-        status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boolean landscape = getResources().getConfiguration().orientation
+            == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        map.addTo(stage, landscape ? 220 : 340);
+        // Glass title bar sampling the map beneath it.
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(18), dp(10), dp(18), dp(10));
+        bar.addView(TravelUi.heading(this, "地图行程", 28),
+            new LinearLayout.LayoutParams(0, -2, 1));
+        FrameLayout.LayoutParams barSpace = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        barSpace.setMargins(dp(16), dp(12), dp(16), 0);
+        View barWrap = TravelUi.glassWrap(this, map, bar, 26);
+        stage.addView(barWrap, barSpace);
+
+        LinearLayout sheet = TravelUi.column(this);
+        sheet.setBackground(TravelUi.glass(this, 28));
+        sheet.setElevation(dp(8));
+        sheet.setPadding(dp(18), dp(2), dp(18), dp(14));
+        // Full-width 28dp grab row (the 44x5 pill alone is too small to drag);
+        // tapping it toggles the same two snaps for non-gesture users.
+        android.widget.FrameLayout handle = new android.widget.FrameLayout(this);
+        handle.setContentDescription("拖动展开或收起行程面板");
+        handle.setClickable(true);
+        handle.setFocusable(true);
+        View pill = new View(this);
+        pill.setBackground(TravelUi.fill(TravelUi.LINE, dp(3)));
+        pill.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        handle.addView(pill, new android.widget.FrameLayout.LayoutParams(
+            dp(44), dp(5), Gravity.CENTER));
+        sheet.addView(handle, new LinearLayout.LayoutParams(-1, dp(28)));
+        // Two snaps like the preview: expanded 0 / collapsed 196dp
+        // (120dp in landscape so the handle and status stay on stage).
+        // Reveal is never applied to the sheet itself: its translationY
+        // belongs to the drag/snap system.
+        int collapsedPx = dp(landscape ? 120 : 196);
+        TravelUi.makeSheetDraggable(sheet, handle,
+            (index, offsetPx) -> sheetCollapsed = offsetPx != 0,
+            0, collapsedPx);
+        handle.setOnClickListener(v -> {
+            int target = sheetCollapsed ? 0 : collapsedPx;
+            sheetCollapsed = !sheetCollapsed;
+            if (TravelUi.animationsEnabled(this)) {
+                sheet.animate().translationY(target)
+                    .setDuration(TravelUi.SHEET_SNAP_MS)
+                    .setInterpolator(TravelUi.SPRING).start();
+            } else {
+                sheet.setTranslationY(target);
+            }
+        });
+        LinearLayout body = TravelUi.column(this);
+        body.setPadding(0, 0, 0, dp(8));
+        status = TravelUi.text(this, "正在读取本机行程…", 13, TravelUi.SECONDARY, false);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         body.addView(status);
-        progressStatus = TravelUi.text(this, "", 14, TravelUi.SECONDARY, false);
-        progressStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        progressStatus.setVisibility(android.view.View.GONE);
-        body.addView(progressStatus);
+        progressStatus = TravelUi.text(this, "", 13, TravelUi.BLUE, true);
+        progressStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        progressStatus.setVisibility(View.GONE);
+        LinearLayout.LayoutParams progressSpace = new LinearLayout.LayoutParams(-1, -2);
+        progressSpace.topMargin = dp(6);
+        body.addView(progressStatus, progressSpace);
+        estimate = new ItineraryEstimatePanel(this, body, new ItineraryEstimatePanel.RoadListener() {
+            @Override public void onRouteQuery(RouteEstimate.Segment segment) {
+                map.onRouteQuery(segment);
+                queryingLeg = legKey(segment.from(), segment.to());
+                legWalk.remove(queryingLeg);
+                legDrive.remove(queryingLeg);
+                if (route != null && entry != null) render();
+            }
+            @Override public void onRoadResult(RouteEstimate.Segment segment,
+                    RouteEstimate.Mode mode, RouteEstimate.Result result) {
+                map.onRoadResult(segment, mode, result);
+                String key = legKey(segment.from(), segment.to());
+                (mode == RouteEstimate.Mode.WALK ? legWalk : legDrive).put(key, result);
+                if (legWalk.containsKey(key) && legDrive.containsKey(key)) queryingLeg = null;
+                if (route != null && entry != null) render();
+            }
+            @Override public void onInvalidate() {
+                map.onInvalidate();
+                legWalk.clear();
+                legDrive.clear();
+                queryingLeg = null;
+            }
+        });
+        rows = TravelUi.column(this);
+        body.addView(rows);
+        showOriginal = button("查看原始安排", v -> showOriginal());
+        showOriginal.setEnabled(false);
+        LinearLayout.LayoutParams originalSpace = new LinearLayout.LayoutParams(-1, -2);
+        originalSpace.topMargin = dp(16);
+        body.addView(showOriginal, originalSpace);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setClipToPadding(false);
+        scroll.addView(body);
+        sheet.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout.LayoutParams sheetSpace = new FrameLayout.LayoutParams(-1, -1, Gravity.BOTTOM);
+        sheetSpace.topMargin = dp(landscape ? 190 : 300);
+        sheetSpace.leftMargin = dp(10);
+        sheetSpace.rightMargin = dp(10);
+        stage.addView(sheet, sheetSpace);
+        root.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        // Bottom glass action bar over the page gradient.
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.setPadding(dp(8), dp(8), dp(8), dp(8));
         nextStop = button("规划去下一站", v -> {
             if (saving || dirty() || visited == null) return;
             ItineraryRoute.Stop next = new ItineraryVisitProgress(entry.route, visited).next;
             if (next != null) chooseDirections(next);
         });
-        nextStop.setVisibility(android.view.View.GONE);
-        body.addView(nextStop);
-        rows = TravelUi.column(this);
-        body.addView(rows);
-        showOriginal = button("查看原始安排", v -> showOriginal());
-        showOriginal.setEnabled(false);
-        body.addView(showOriginal);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(body);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        nextStop.setVisibility(View.GONE);
+        TravelUi.soften(this, nextStop, 0x8cd9ecec, TravelUi.BLUE, 16);
+        LinearLayout.LayoutParams nextSpace = new LinearLayout.LayoutParams(0, -2, 1);
+        nextSpace.rightMargin = dp(8);
+        actions.addView(nextStop, nextSpace);
         save = button("保存顺序和地点", v -> save());
         save.setEnabled(false);
-        root.addView(save);
+        TravelUi.soften(this, save, TravelUi.BLUE, TravelUi.WHITE, 16);
+        actions.addView(save, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams actionsSpace = new LinearLayout.LayoutParams(-1, -2);
+        actionsSpace.setMargins(dp(16), dp(8), dp(16), dp(10));
+        View actionsWrap = TravelUi.glassWrap(this, null, actions, 26);
+        root.addView(actionsWrap, actionsSpace);
         setContentView(root);
+        TravelUi.reveal(barWrap);
+        TravelUi.reveal(actionsWrap, TravelUi.STAGGER_STEP_MS);
 
         load(state);
     }
@@ -120,23 +229,45 @@ public final class ItineraryRouteActivity extends Activity {
         ItineraryVisitProgress progress = visited == null ? null : new ItineraryVisitProgress(entry.route, visited);
         renderProgress(progress, dirty);
         rows.removeAllViews();
+        // Vertical stop timeline inside the sheet: node + connector per stop.
         for (int i = 0; i < route.stops().size(); i++) {
             int index = i;
             ItineraryRoute.Stop stop = route.stops().get(i);
-            LinearLayout item = TravelUi.column(this);
-            item.setPadding(0, dp(10), 0, 0);
-            LinearLayout heading = new LinearLayout(this);
             boolean marked = progress != null && progress.hasVisited(stop.id);
+            LinearLayout item = new LinearLayout(this);
+            LinearLayout rail = TravelUi.column(this);
+            rail.setGravity(Gravity.CENTER_HORIZONTAL);
+            TextView node = TravelUi.text(this, marked && !dirty ? "✓" : String.valueOf(i + 1),
+                13, marked && !dirty ? TravelUi.WHITE : TravelUi.BLUE, true);
+            node.setGravity(Gravity.CENTER);
+            node.setBackground(TravelUi.fill(
+                marked && !dirty ? TravelUi.BLUE : 0x99d9ecec, dp(14)));
+            node.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            rail.addView(node, new LinearLayout.LayoutParams(dp(28), dp(28)));
+            if (i < route.stops().size() - 1) {
+                View line = new View(this);
+                line.setBackgroundColor(TravelUi.LINE);
+                line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                LinearLayout.LayoutParams lineSpace = new LinearLayout.LayoutParams(dp(2), 0, 1);
+                lineSpace.topMargin = dp(4);
+                rail.addView(line, lineSpace);
+            }
+            item.addView(rail, new LinearLayout.LayoutParams(dp(28), -1));
+
+            LinearLayout content = TravelUi.column(this);
+            LinearLayout heading = new LinearLayout(this);
+            heading.setGravity(Gravity.CENTER_VERTICAL);
             heading.addView(TravelUi.text(this, (i + 1) + ". " + stop.name + (marked && !dirty ? " · 已到访" : ""),
-                16, TravelUi.INK, true),
+                17, TravelUi.INK, true),
                 new LinearLayout.LayoutParams(0, -2, 1));
             if (progress != null && !dirty) {
                 Button visit = button(marked ? "撤销到访" : "标记到访", v -> markVisit(stop, !marked));
+                visit.setTextSize(13);
                 visit.setContentDescription((marked ? "撤销到访 " : "标记到访 ") + stop.name);
                 visit.setEnabled(!saving);
                 heading.addView(visit);
             }
-            item.addView(heading);
+            content.addView(heading);
             LinearLayout controls = new LinearLayout(this);
             Button up = button("上移", v -> change(route.move(index, index - 1)));
             up.setContentDescription("上移 " + stop.name);
@@ -151,13 +282,55 @@ public final class ItineraryRouteActivity extends Activity {
             directions.setContentDescription("用高德规划到 " + stop.name + " 的路线");
             directions.setEnabled(!saving);
             for (Button control : new Button[]{up, down, replace, directions}) {
-                controls.addView(control, new LinearLayout.LayoutParams(0, -2, 1));
+                control.setTextSize(13);
+                LinearLayout.LayoutParams controlSpace = new LinearLayout.LayoutParams(0, -2, 1);
+                if (controls.getChildCount() > 0) controlSpace.leftMargin = dp(6);
+                controls.addView(control, controlSpace);
             }
-            item.addView(controls);
-            rows.addView(item);
+            LinearLayout.LayoutParams controlsSpace = new LinearLayout.LayoutParams(-1, -2);
+            controlsSpace.topMargin = dp(8);
+            content.addView(controls, controlsSpace);
+            if (i < route.stops().size() - 1) {
+                // Distance from saved coordinates (straight line, labelled);
+                // durations only from the provider query, otherwise "—".
+                ItineraryRoute.Stop next = route.stops().get(i + 1);
+                String key = legKey(stop, next);
+                TextView leg = TravelUi.text(this,
+                    "↓ 直线约 " + RouteEstimate.formatDistance(
+                        RouteEstimate.straightMeters(stop, next))
+                        + " · 步行 " + legDuration(legWalk, key)
+                        + " · 驾车 " + legDuration(legDrive, key),
+                    13, TravelUi.SECONDARY, false);
+                leg.setBackground(TravelUi.glass(this, 12));
+                leg.setPadding(dp(10), dp(6), dp(10), dp(6));
+                LinearLayout.LayoutParams legSpace = new LinearLayout.LayoutParams(-2, -2);
+                legSpace.topMargin = dp(10);
+                content.addView(leg, legSpace);
+            }
+            LinearLayout.LayoutParams contentSpace = new LinearLayout.LayoutParams(0, -2, 1);
+            contentSpace.leftMargin = dp(12);
+            contentSpace.bottomMargin = dp(16);
+            item.addView(content, contentSpace);
+            LinearLayout.LayoutParams itemSpace = new LinearLayout.LayoutParams(-1, -2);
+            itemSpace.topMargin = dp(i == 0 ? 16 : 0);
+            rows.addView(item, itemSpace);
         }
         map.show(route);
         estimate.show(route, !saving);
+        if (!rowsEntered) {
+            rowsEntered = true;
+            TravelUi.enterStagger(rows);
+        }
+    }
+
+    private static String legKey(ItineraryRoute.Stop from, ItineraryRoute.Stop to) {
+        return from.id + "->" + to.id;
+    }
+
+    private String legDuration(Map<String, RouteEstimate.Result> legs, String key) {
+        RouteEstimate.Result result = legs.get(key);
+        if (result != null) return RouteEstimate.duration(result);
+        return key.equals(queryingLeg) ? RouteEstimate.duration(null) : "—";
     }
 
     private void renderProgress(ItineraryVisitProgress progress, boolean dirty) {
@@ -340,7 +513,12 @@ public final class ItineraryRouteActivity extends Activity {
             .setNegativeButton("继续编辑", null).setPositiveButton("放弃修改", (d, w) -> finish()).show();
     }
 
-    @Override protected void onResume() { super.onResume(); if (map != null) map.resume(); }
+    @Override protected void onResume() {
+        super.onResume();
+        if (map != null) map.resume();
+        // onStop invalidated provider durations; repaint legs so they show "—" again.
+        if (route != null && entry != null) render();
+    }
     @Override protected void onPause() { if (map != null) map.pause(); super.onPause(); }
     @Override protected void onStop() {
         if (estimate != null) estimate.invalidate();
@@ -361,7 +539,8 @@ public final class ItineraryRouteActivity extends Activity {
     private Button button(String title, android.view.View.OnClickListener listener) {
         Button button = new Button(this);
         button.setText(title);
-        TravelUi.soften(this, button, TravelUi.PALE_BLUE, TravelUi.BLUE, 12);
+        button.setTextSize(14);
+        TravelUi.soften(this, button, 0x8cd9ecec, TravelUi.BLUE, 16);
         button.setOnClickListener(listener);
         return button;
     }
