@@ -56,6 +56,8 @@ Connector 只读 OVSA 自己在 `tempDir/outbox/upload-*/` 生成的发送快照
 
 ## 测试和独立部署
 
+下方命令在源码仓库的 server 目录运行。若使用 CI 下载包，直接在解压后的目录运行 node --test 或 npm test，无需再切换到 server。下载包包含本地 HTTP、输入合同、规划工具与高德响应解析自检；这些用例均不要求凭证，也不调用真实模型或高德。
+
 ```powershell
 cd server
 node --test

@@ -5,6 +5,9 @@ import { join } from 'node:path';
 const PACKAGE_FILES = [
   'main.mjs', 'bridge.mjs', 'amap-road-lookup.mjs', 'contract.mjs', 'package.json', 'README.md',
   'plan-trip-contract.mjs', 'plan-trip-executor.mjs', 'plan-trip-reply.mjs', 'plan-trip-receipts.mjs', 'plan-trip-contract.md', 'plan-trip-worker.mjs', 'plan-trip-native.mjs',
+  // Self-contained tests and the documented interop check are part of the release contract.
+  'amap-road-lookup.test.mjs', 'bridge.test.mjs', 'check-ovsa-interop.mjs',
+  'plan-trip-contract.test.mjs', 'plan-trip-executor.test.mjs',
 ];
 
 const [destination, extra] = process.argv.slice(2);
