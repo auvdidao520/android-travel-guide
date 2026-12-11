@@ -46,18 +46,18 @@ final class PlanTripClient {
 
     record Draft(String revision, ItineraryRoute route, List<String> stopNotes, List<Leg> legs,
             List<String> notes) {
-        ArrayList<String> rows() {
-            ArrayList<String> result = new ArrayList<>();
+        ArrayList<PlanRow> rows() {
+            ArrayList<PlanRow> result = new ArrayList<>();
             for (int i=0;i<route.stops().size();i++) {
-                result.add(route.stops().get(i).name);
-                if (!stopNotes.get(i).isEmpty()) result.add("提示：" + stopNotes.get(i));
+                result.add(PlanRow.stop(route.stops().get(i).name));
+                if (!stopNotes.get(i).isEmpty()) result.add(PlanRow.tip("提示：" + stopNotes.get(i)));
                 if (i < legs.size()) {
                     Leg leg = legs.get(i);
-                    result.add(leg.road != null ? "建议" + leg.label() + " · 高德约 " + RouteEstimate.duration(leg.road)
-                        : "建议" + leg.label() + (leg.state.equals("pending") ? " · 路线待查询" : " · 暂无高德路线"));
+                    result.add(PlanRow.transport(leg.road != null ? "建议" + leg.label() + " · 高德约 " + RouteEstimate.duration(leg.road)
+                        : "建议" + leg.label() + (leg.state.equals("pending") ? " · 路线待查询" : " · 暂无高德路线")));
                 }
             }
-            for (String note : notes) result.add("提示：" + note);
+            for (String note : notes) result.add(PlanRow.tip("提示：" + note));
             return result;
         }
     }
