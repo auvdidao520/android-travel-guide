@@ -294,8 +294,19 @@ try {
     assert.equal(planned.isError, undefined, JSON.stringify(planned));
     file = 'tasks/' + id + '/map-draft.json';
     assert.ok(planned.content[0].text.endsWith(file));
-    draft = JSON.parse(await readFile(join(workspace, file), 'utf8'));
-    assert.equal((await plan(turn.authority)).isError, true, 'a second call must not overwrite a completed artifact');
+    const published = await readFile(join(workspace, file));
+    draft = JSON.parse(published.toString('utf8'));
+    // A retry after a transient disconnect replays the same proposal and
+    // recovers the same artifact without rewriting it; a different proposal
+    // still cannot overwrite the completed artifact.
+    const replayed = await plan(turn.authority);
+    assert.equal(replayed.isError, undefined, JSON.stringify(replayed));
+    assert.ok(replayed.content[0].text.endsWith(file));
+    assert.deepEqual(await readFile(join(workspace, file)), published);
+    const different = { ...proposal, stops: [...proposal.stops].reverse() };
+    assert.equal((await plan(turn.authority, different)).isError, true,
+      'a different proposal must not overwrite a completed artifact');
+    assert.deepEqual(await readFile(join(workspace, file)), published);
   } else {
     draft = await executePlanTrip({ request: received, proposal }, { taskId: id, revision });
     const artifact = join(turn.task.workdir, 'map-draft.json');
