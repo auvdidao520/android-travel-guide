@@ -82,11 +82,11 @@ export async function readDraftReply(content, { request, revision, tempDir }) {
 }
 
 /** Only enrich a locally validated snapshot; the provider never sees goal text, identity or receipt. */
-export async function enrichDraftReply(parsed, { request, revision, taskId, roadLookup, signal }) {
+export async function enrichDraftReply(parsed, { request, revision, taskId, roadLookup, signal, allowMultipart = false }) {
   const { draft } = await executePlanTrip({ request, proposal: parsed.proposal }, {
     revision, taskId, roadLookup: (binding, options) => {
       if (signal.aborted) return null;
-      return roadLookup(binding, { signal: AbortSignal.any([signal, options.signal]) });
+      return roadLookup(binding, { signal: AbortSignal.any([signal, options.signal]), allowMultipart });
     },
   });
   // The previous Android wire budget is 16 KiB. Omit oversized legs, not
@@ -95,7 +95,7 @@ export async function enrichDraftReply(parsed, { request, revision, taskId, road
     fromPlaceId, toPlaceId, mode, status: 'unavailable',
   })) };
   for (const [i, leg] of draft.legs.entries()) {
-    if (leg.status !== 'ready') continue;
+    if (leg.status !== 'ready' || (!allowMultipart && leg.geometryParts)) continue;
     compact.legs[i] = leg;
     if (Buffer.byteLength(JSON.stringify({ draft: compact })) > MAX_HTTP_DRAFT_BYTES) {
       compact.legs[i] = { fromPlaceId: leg.fromPlaceId, toPlaceId: leg.toPlaceId, mode: leg.mode, status: 'unavailable' };

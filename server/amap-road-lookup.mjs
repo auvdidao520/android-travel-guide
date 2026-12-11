@@ -15,23 +15,35 @@ function same(a, b) {
   return a && b && a[0] === b[0] && a[1] === b[1];
 }
 
-function geometry(steps) {
+function geometry(steps, allowMultipart) {
   if (!Array.isArray(steps) || !steps.length) return null;
-  const points = [];
+  const parts = [];
+  let points = [], count = 0;
   for (const step of steps) {
     if (typeof step?.polyline !== 'string') return null;
     const raw = step.polyline.split(';');
     if (raw.length < 2) return null;
     // A gap is not a road. Do not draw a synthetic segment between provider steps.
-    if (points.length && !same(points.at(-1), point(raw[0]))) return null;
+    if (points.length && !same(points.at(-1), point(raw[0]))) {
+      if (!allowMultipart) return null;
+      // A one-point segment is a degenerate provider step, not a part that
+      // may be dropped while the rest still claims the full duration.
+      if (points.length === 1) return null;
+      parts.push(points);
+      points = [];
+    }
     for (const chunk of raw) {
       const next = point(chunk);
       if (!next) return null;
-      if (!same(points.at(-1), next)) points.push(next);
-      if (points.length > MAX_POINTS) return null;
+      if (!same(points.at(-1), next)) {
+        points.push(next);
+        if (++count > MAX_POINTS) return null;
+      }
     }
   }
-  return points.length >= 2 ? points : null;
+  if (points.length === 1) return null;
+  if (points.length >= 2) parts.push(points);
+  return !parts.length ? null : parts.length === 1 ? { geometry: parts[0] } : { geometryParts: parts };
 }
 
 async function limitedJson(response) {
@@ -60,7 +72,7 @@ const coordinates = ({ longitude, latitude }) => longitude.toFixed(6) + ',' + la
 /** Returns no adapter when deployment has not supplied a Web Service key. */
 export function createAmapRoadLookup({ apiKey, fetchImpl = globalThis.fetch } = {}) {
   if (typeof apiKey !== 'string' || !apiKey.trim()) return undefined;
-  return async (binding, { signal }) => {
+  return async (binding, { signal, allowMultipart = false }) => {
     const mode = MODES.get(binding.mode);
     if (!mode || binding.coordinateSystem !== 'GCJ-02' || signal?.aborted) return null;
     const origin = coordinates(binding.from), destination = coordinates(binding.to);
@@ -75,10 +87,10 @@ export function createAmapRoadLookup({ apiKey, fetchImpl = globalThis.fetch } = 
           || typeof route.origin !== 'string' || !same(point(route.origin), point(origin))
           || typeof route.destination !== 'string' || !same(point(route.destination), point(destination))) return null;
       const duration = path.cost?.duration;
-      const line = geometry(path.steps);
+      const line = geometry(path.steps, allowMultipart);
       if (!line || typeof duration !== 'string' || !/^\d{1,10}$/.test(duration) || Number(duration) <= 0) return null;
       // Binding comes from the current validated task/request, never from response fields.
-      return { ...binding, geometry: line, durationSeconds: Number(duration) };
+      return { ...binding, ...line, durationSeconds: Number(duration) };
     } catch {
       // Provider errors and URLs may contain the key. No raw details go to the client.
       return null;

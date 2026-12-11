@@ -83,3 +83,41 @@ test('stop reading oversized and HTTP-error bodies; hide credential-bearing exce
   });
   assert.equal(await lookup(trip, {}), null);
 });
+
+test('preserve separated provider lines only for clients accepting multipart roads', async () => {
+  const x = response();
+  x.route.paths[0].steps[1].polyline = '120.145,30.262;120.15,30.27';
+  const lookup = createAmapRoadLookup({apiKey:'fixture-only',fetchImpl:()=>Response.json(x)});
+  assert.equal(await lookup(trip,{}), null);
+  assert.deepEqual(await lookup(trip,{allowMultipart:true}), {
+    ...trip, durationSeconds:420,
+    geometryParts:[[[120.14,30.25],[120.143,30.261]],[[120.145,30.262],[120.15,30.27]]],
+  });
+  x.route.paths[0].steps[1].polyline = '120.14,93;120.15,30.27';
+  assert.equal(await lookup(trip,{allowMultipart:true}),null);
+});
+
+test('a degenerate separated segment fails the whole road instead of being dropped', async () => {
+  // A trailing C;C step dedupes to one point; dropping it would label the
+  // remaining A;B part ready with the full-route duration.
+  for (const steps of [
+    ['120.14,30.25;120.143,30.261', '120.145,30.262;120.145,30.262'],
+    ['120.14,30.25;120.143,30.261', '120.145,30.262;120.145,30.262', '120.146,30.263;120.15,30.27'],
+    ['120.14,30.25;120.14,30.25', '120.145,30.262;120.15,30.27'],
+  ]) {
+    const x = response();
+    x.route.paths[0].steps = steps.map((polyline) => ({ polyline }));
+    const lookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: () => Response.json(x) });
+    assert.equal(await lookup(trip, { allowMultipart: true }), null, steps.join(' | '));
+  }
+  // Continuous zero-length steps stay harmless: no segment is closed.
+  const x = response();
+  x.route.paths[0].steps = [
+    { polyline: '120.14,30.25;120.143,30.261' },
+    { polyline: '120.143,30.261;120.143,30.261' },
+    { polyline: '120.143,30.261;120.15,30.27' },
+  ];
+  const lookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: () => Response.json(x) });
+  assert.deepEqual(await lookup(trip, { allowMultipart: true }),
+    { ...trip, durationSeconds: 420, geometry: line });
+});

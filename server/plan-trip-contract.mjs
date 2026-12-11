@@ -108,14 +108,24 @@ function mapSegment(from, to, mode, revision, evidence) {
     && row.mode === mode && sameEndpoint(row.from, from) && sameEndpoint(row.to, to));
   if (!matches.length) return { ...common, status: 'pending' };
   const [result] = matches;
+  const multipart = Object.hasOwn(result, 'geometryParts');
+  const shape = multipart ? 'geometryParts' : 'geometry';
   if (matches.length !== 1 || result.status !== 'ready'
-      || !fields(result, [...ROAD_IDENTITY, 'geometry', 'durationSeconds'])
-      || !Number.isSafeInteger(result.durationSeconds) || result.durationSeconds <= 0
-      || !Array.isArray(result.geometry) || result.geometry.length < 2
-      || result.geometry.length > MAX_GEOMETRY_POINTS
-      || !Array.from(result.geometry).every((point) => Array.isArray(point) && point.length === 2
-        && coordinates(point[0], point[1]))) return { ...common, status: 'unavailable' };
-  return { ...common, status: 'ready', geometry: result.geometry.map((point) => [...point]),
+      || !fields(result, [...ROAD_IDENTITY, shape, 'durationSeconds'])
+      || !Number.isSafeInteger(result.durationSeconds) || result.durationSeconds <= 0) {
+    return { ...common, status: 'unavailable' };
+  }
+  const parts = multipart ? result.geometryParts : [result.geometry];
+  if (!Array.isArray(parts) || parts.length < (multipart ? 2 : 1)
+      || parts.length > MAX_GEOMETRY_POINTS / 2) return { ...common, status: 'unavailable' };
+  let total = 0;
+  for (const line of parts) {
+    if (!Array.isArray(line) || line.length < 2 || (total += line.length) > MAX_GEOMETRY_POINTS
+        || !Array.from(line).every((point) => Array.isArray(point) && point.length === 2
+          && coordinates(point[0], point[1]))) return { ...common, status: 'unavailable' };
+  }
+  const copy = parts.map(line => line.map(point => [...point]));
+  return { ...common, status: 'ready', [shape]: multipart ? copy : copy[0],
     durationSeconds: result.durationSeconds };
 }
 

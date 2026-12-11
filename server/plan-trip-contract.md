@@ -36,6 +36,9 @@
 
 `executePlanTrip({ request, proposal }, trustedContext)` 接受结构化提议对象，先校验整个行程，再按已验证顺序查询相邻路段，最后返回 `{ taskId, draft }`。它不接正文里的 task ID、revision、地图供应商或工具地址。预览宿主从已授权的原生任务上下文读取 task ID 和 Connector 已生成的 revision。Worker 文件自身不包含可信道路：Connector 可在校验文件后，复用本入口为显式请求的客户端查询道路。测试替身不访问真实模型或高德。
 
-`trustedContext` 为 `{ taskId, revision, roadLookup, timeoutMs? }`，默认每段 4,000 ms，上限 10,000 ms。最多 3 站、同时最多 2 段查询。 `roadLookup(binding, { signal })` 需要尊重取消信号；`binding` 包含两端坐标和地点 ID、方式、坐标系、task ID、revision。可信 adapter 捕获对应请求绑定后附上真正的路网结果 `{ ...binding, geometry, durationSeconds }`；找不到路线可返回 `null`。不应信任地图响应或任意正文携带的绑定值。
+`trustedContext` 为 `{ taskId, revision, roadLookup?, timeoutMs? }`，默认每段 4,000 ms，上限 10,000 ms。最多 3 站、同时最多 2 段查询。 `roadLookup(binding, { signal })` 需要尊重取消信号；`binding` 包含两端坐标和地点 ID、方式、坐标系、task ID、revision。可信 adapter 捕获对应请求绑定后附上真正的路网结果 `{ ...binding, geometry, durationSeconds }`；未设置查询函数时保留 pending；配置的服务查不到路线可返回 `null`。不应信任地图响应或任意正文携带的绑定值。
 
 执行入口只会给完成段标 `ready`，失败段标 `unavailable`，不携带时长或几何。每段截止后，工具不再等待迟到结果并发送取消信号；是否真正停止第三方请求取决于 adapter 是否传递该信号。工具不自行重试、没有降级直线、不再调用 Vika、也不写盘。接原会话时由原生 Router 检查 output task ID 和仍有效的 revision，再交付 DTO 或引用；本地工具不发送或落地这些产物。
+
+### 不相连的真实路段
+异步请求传入 `X-Travel-Route-Evidence: amap-v5-parts` 才会用 `geometryParts: [[[lon,lat],...],...]` 表示分段道路；各部分各自绘制，不跨断点连线。连续路线仍回 `geometry`，旧协议 `amap-v5` 从不返回 `geometryParts`。同一回执重试不得切换协议；体积限制不变。

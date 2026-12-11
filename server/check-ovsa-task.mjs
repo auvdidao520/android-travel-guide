@@ -297,14 +297,14 @@ try {
     draft = JSON.parse(await readFile(join(workspace, file), 'utf8'));
     assert.equal((await plan(turn.authority)).isError, true, 'a second call must not overwrite a completed artifact');
   } else {
-    draft = await executePlanTrip({ request: received, proposal }, { taskId: id, revision, roadLookup: () => null });
+    draft = await executePlanTrip({ request: received, proposal }, { taskId: id, revision });
     const artifact = join(turn.task.workdir, 'map-draft.json');
     await writeFile(artifact, JSON.stringify(draft), { flag: 'wx' });
     file = relative(workspace, artifact).split('\\').join('/');
   }
   assert.equal(draft.taskId, id);
   assert.equal(draft.draft.revision, revision);
-  assert.equal(draft.draft.legs[0].status, 'unavailable');
+  assert.equal(draft.draft.legs[0].status, 'pending');
   await call('task_report', { state: 'done', summary: '地图草案已生成', artifacts: [file] }, turn.authority);
   turn.finish({ text: '' });
   for (let i = 0; i < 10 && tasks.get(id).status !== 'done'; i++) {

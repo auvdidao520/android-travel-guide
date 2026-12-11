@@ -25,9 +25,6 @@ const tool = {
   },
 };
 
-// A preview artifact only; the Connector cannot yet attest provider geometry in a file.
-const noRoadLookup = () => null;
-
 function publish({ workspace, task, output }) {
   const directory = join(workspace, 'tasks', task.id);
   const bytes = Buffer.from(JSON.stringify(output));
@@ -92,7 +89,7 @@ export function withPlanTripWorker({ service, tasks, store, workspace, instance 
       running.add(task.id);
       try {
         const output = await executePlanTrip({ request, proposal: input }, {
-          taskId: task.id, revision, roadLookup: noRoadLookup,
+          taskId: task.id, revision,
         });
         const live = binding(caller?.authority);
         if (live?.task.id !== task.id || live.revision !== revision) {
