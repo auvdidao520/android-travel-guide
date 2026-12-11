@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -43,4 +43,31 @@ test('the staged download runs the connector and the plan_trip executor without 
     fileURLToPath(new URL('./package-connector.mjs', import.meta.url)), stage,
   ], { encoding: 'utf8', cwd: root, timeout: 5_000 });
   assert.equal(repeated.status, 1);
+});
+
+test('a packaged name that is a symlink to a file outside the list fails packaging', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'travel-package-link-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  // Rebuild the packager's own directory so a listed name can be a link
+  // without touching the checkout.
+  const source = join(root, 'server');
+  await mkdir(source);
+  await copyFile(fileURLToPath(new URL('./package-connector.mjs', import.meta.url)),
+    join(source, 'package-connector.mjs'));
+  for (const file of [
+    'main.mjs', 'bridge.mjs', 'contract.mjs', 'package.json',
+    'plan-trip-contract.mjs', 'plan-trip-executor.mjs', 'plan-trip-contract.md',
+  ]) await writeFile(join(source, file), 'fixture\n');
+  const outside = join(root, 'deployment-secret.txt');
+  await writeFile(outside, 'must never be packaged\n');
+  try { await symlink(outside, join(source, 'README.md')); }
+  catch (error) {
+    if (error.code === 'EPERM' && process.platform === 'win32') return t.skip('file links disabled');
+    throw error;
+  }
+  const stage = join(root, 'release');
+  const packaging = spawnSync(process.execPath, [join(source, 'package-connector.mjs'), stage],
+    { encoding: 'utf8', cwd: root, timeout: 5_000 });
+  assert.equal(packaging.status, 1, packaging.stdout + packaging.stderr);
+  await assert.rejects(readdir(stage), { code: 'ENOENT' });
 });

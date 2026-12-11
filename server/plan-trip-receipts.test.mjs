@@ -36,15 +36,15 @@ async function scenario(t, options = {}) {
       headers: { 'content-type': 'application/json', prefer: 'respond-async', ...(authorization && { authorization }),
         ...(road && { 'x-travel-route-evidence': road }) },
     }),
-    status: (authorization) => fetch(url + '/api/plan-trip/status', {
-      headers: authorization ? { authorization } : {},
+    status: (authorization, method = 'GET') => fetch(url + '/api/plan-trip/status', {
+      method, headers: authorization ? { authorization } : {},
     }),
     mark(event, id = 't1') {
       return bridge.handle(envelope('action', { name: TRIP_PROGRESS_ACTION, input: {
         message_id: event.message.id, revision: event.data.travel_plan_v1.revision, task_id: id, state: 'started',
       } }));
     },
-    async complete(event, {
+    async prepare(event, {
       proposal = { stops: [{ placeId: 'lake' }], modes: [], notes: [] },
       taskId = 't1', mutate,
     } = {}) {
@@ -60,6 +60,10 @@ async function scenario(t, options = {}) {
         name: 'message.reply',
         input: { message_id: event.message.id, content: { type: 'file', name: 'map-draft.json', path } },
       };
+      return { payload, draft };
+    },
+    async complete(event, options) {
+      const { payload, draft } = await this.prepare(event, options);
       const received = await bridge.handle(envelope('action', payload));
       return { received, draft };
     },
@@ -402,4 +406,96 @@ test('explicit native trip refusal ends only its original receipt immediately', 
   assert.deepEqual(await reply(event.message.id, 'TRIP_PLAN_UNAVAILABLE'), refusal);
   await expect(s.status(original), 502, { error: 'plan_trip_unavailable' });
   await expect(s.status(another), 200, { draft: second.draft });
+});
+
+const abandoned = { error: 'trip_receipt_cancelled' };
+const cancelled = { state: 'cancelled' };
+
+test('only the original receipt can cancel; releasing it waits for the valid native reply', async (t) => {
+  const s = await scenario(t, { roadLookup: assert.fail });
+  const original = key(), stranger = key();
+  await expect(s.start(original, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  await expect(s.status(undefined, 'DELETE'), 404, { error: 'trip_receipt_unknown' });
+  await expect(s.status(stranger, 'DELETE'), 404, { error: 'trip_receipt_unknown' });
+  await expect(s.status(original, 'DELETE'), 200, cancelled);
+  await expect(s.status(original, 'DELETE'), 200, cancelled);
+  const status = await s.status(original);
+  assert.equal(status.headers.get(TRIP_PROGRESS_HEADER), null);
+  await expect(status, 410, abandoned);
+  await expect(s.start(original, roadRequest, undefined, optIn), 410, abandoned);
+  await expect(s.start(stranger), 429, { error: 'itinerary_busy' });
+  assert.equal(s.events.length, 1);
+
+  const forged = await s.complete(event, { proposal: proposedRoute, mutate(draft) { draft.revision = 'stale'; } });
+  assert.equal(forged.received.error, 'invalid_map_draft_reply');
+  await expect(s.start(stranger), 429, { error: 'itinerary_busy' });
+
+  assert.equal((await s.complete(event, { proposal: proposedRoute })).received.ok, true);
+  await expect(s.status(original), 410, abandoned);
+  await expect(s.start(stranger), 202, waiting);
+  assert.equal((await s.complete(event, { proposal: proposedRoute })).received.ok, true);
+  await expect(s.status(stranger), 202, waiting);
+  const later = await s.complete(s.events[1]);
+  await expect(s.status(stranger), 200, { draft: later.draft });
+  await expect(s.status(stranger, 'DELETE'), 409, { error: 'trip_receipt_already_finished' });
+  await expect(s.status(stranger), 200, { draft: later.draft });
+  await expect(s.status(original), 410, abandoned);
+});
+
+test('cancelling after artifact acceptance aborts only the downstream road lookup', async (t) => {
+  let entered;
+  const started = new Promise((resolve) => { entered = resolve; });
+  const s = await scenario(t, { roadLookup(binding, { signal }) {
+    if (binding.mode !== 'walk') return null;
+    return new Promise((complete) => entered({ binding, signal, complete }));
+  } });
+  const original = key(), latest = key();
+  await expect(s.start(original, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  const action = s.complete(event, { proposal: proposedRoute });
+  const road = await started;
+  assert.equal((await action).received.ok, true);
+  await expect(s.status(original), 202, waiting);
+  await expect(s.status(original, 'DELETE'), 200, cancelled);
+  assert.equal(road.signal.aborted, true);
+  await expect(s.start(latest), 202, waiting);
+  road.complete(success(road.binding));
+  await new Promise((resume) => setImmediate(resume));
+  await expect(s.status(original), 410, abandoned);
+  await expect(s.status(latest), 202, waiting);
+});
+
+test('the original deadline still frees a cancelled slot without converting cancellation into timeout', async (t) => {
+  const s = await scenario(t, { asyncTimeoutMs: 250 });
+  const original = key(), latest = key();
+  await expect(s.start(original), 202, waiting);
+  await expect(s.status(original, 'DELETE'), 200, cancelled);
+  await expect(s.start(latest), 429, { error: 'itinerary_busy' });
+  await sleep(290);
+  await expect(s.status(original), 410, abandoned);
+  await expect(s.status(original, 'DELETE'), 200, cancelled);
+  await expect(s.start(latest), 202, waiting);
+  const ghost = await s.complete(s.events[0]);
+  assert.equal(ghost.received.error, 'unknown_itinerary_request');
+  await expect(s.status(latest), 202, waiting);
+});
+
+test('concurrent duplicate native replies share one delivery and settle the receipt once', async (t) => {
+  const s = await scenario(t);
+  const authorization = key();
+  await expect(s.start(authorization), 202, waiting);
+  const { payload, draft } = await s.prepare(s.events[0]);
+  // Core retrying while the first reply still reads the snapshot must not
+  // fail with unknown_itinerary_request after the receipt settled as 200.
+  const [first, second] = await Promise.all([
+    s.bridge.handle(envelope('action', payload)),
+    s.bridge.handle(envelope('action', payload)),
+  ]);
+  assert.equal(first.ok, true, first.error);
+  assert.equal(second.ok, true, second.error);
+  assert.deepEqual(first.result, second.result);
+  await expect(s.status(authorization), 200, { draft });
 });

@@ -119,7 +119,8 @@ public final class ContractCheck {
                 VALID_RESPONSE.replace("\"09:00\"", "\"24:00\""),
                 VALID_RESPONSE.replace("\"walk\"", "\"jet\""),
                 VALID_RESPONSE + "trailing",
-                "{")) {
+                "{",
+                "[".repeat(8000) + "]".repeat(8000))) {
                 response.set(bad.getBytes(StandardCharsets.UTF_8));
                 expectFailure(OvsaClient.Problem.INVALID_REPLY, 200, () -> client.plan(SAMPLE));
             }

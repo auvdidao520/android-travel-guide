@@ -23,13 +23,20 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.example.travelguide.ui.GlassDetails;
+import com.example.travelguide.ui.TravelUi;
+
 import java.io.IOException;
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
@@ -49,11 +56,13 @@ public final class TravelNotesActivity extends Activity {
     private static final String EXTRA_PIN_IDS = "com.example.travelguide.notes.PIN_IDS";
     private static final String EXTRA_PIN_LABELS = "com.example.travelguide.notes.PIN_LABELS";
     private static final int CHOOSE_PHOTOS = 808;
-    private static final int BACKGROUND = 0xfff2f2f7;
-    private static final int INK = 0xff17171c;
-    private static final int MUTED = 0xff62626e;
-    private static final int ACCENT = 0xff0063ca;
-    private static final int PALE_BLUE = 0xffe7f1ff;
+    private static final int IMPORT_NOTE = 809;
+    private static final int EXPORT_NOTE = 810;
+    // Unified with TravelUi: lake-wash page, white cards, teal accent.
+    private static final int INK = TravelUi.INK;
+    private static final int MUTED = TravelUi.SECONDARY;
+    private static final int ACCENT = TravelUi.BLUE;
+    private static final int PALE_BLUE = TravelUi.PALE_BLUE;
     private static final int DESTRUCTIVE = 0xffb3262e;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
 
@@ -65,7 +74,9 @@ public final class TravelNotesActivity extends Activity {
     private EditText titleField;
     private EditText bodyField;
     private TextView primaryAction;
+    private View newNoteFab;
     private Draft draft;
+    private String pendingExport;
     private boolean busy;
     private int generation;
 
@@ -95,31 +106,42 @@ public final class TravelNotesActivity extends Activity {
         if (getActionBar() != null) getActionBar().hide();
         setTitle("旅行笔记");
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        getWindow().setStatusBarColor(BACKGROUND);
-        getWindow().setNavigationBarColor(BACKGROUND);
-        getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         unpackPins();
 
         frame = new LinearLayout(this);
         frame.setOrientation(LinearLayout.VERTICAL);
-        frame.setBackgroundColor(BACKGROUND);
-        frame.setFitsSystemWindows(true);
+        TravelUi.inset(this, frame);
         toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(14), 0, dp(14), 0);
-        frame.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(52)));
+        toolbar.setPadding(dp(8), dp(4), dp(8), dp(4));
+        // Glass toolbar floating over the page gradient.
+        View glassBar = TravelUi.glassWrap(this, null, toolbar, 26);
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-1, dp(56));
+        barParams.setMargins(dp(14), dp(8), dp(14), dp(4));
+        frame.addView(glassBar, barParams);
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(8), dp(20), dp(32));
+        content.setPadding(dp(20), dp(8), dp(20), dp(110));
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
         frame.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
-        setContentView(frame);
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.addView(frame, new FrameLayout.LayoutParams(-1, -1));
+        newNoteFab = newNoteFab();
+        FrameLayout.LayoutParams fabParams = new FrameLayout.LayoutParams(-2, dp(56),
+                Gravity.BOTTOM | Gravity.END);
+        fabParams.setMargins(0, 0, dp(20), dp(24));
+        overlay.addView(newNoteFab, fabParams);
+        setContentView(overlay);
+        TravelUi.reveal(glassBar);
+        TravelUi.reveal(newNoteFab, TravelUi.STAGGER_STEP_MS);
 
+        pendingExport = savedState == null ? null : savedState.getString("pendingExport");
+        final String retainedExport = pendingExport;
         IO.execute(() -> {
+            new NoteTransfer(getApplicationContext()).prune(retainedExport);
             try (NotesStore store = new NotesStore(getApplicationContext())) {
                 store.pruneAbandonedPhotos();
             } catch (RuntimeException ignored) {
@@ -141,6 +163,7 @@ public final class TravelNotesActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         syncFields();
         if (draft != null) out.putBundle("editor", draft.snapshot());
+        out.putString("pendingExport", pendingExport);
         super.onSaveInstanceState(out);
     }
 
@@ -166,8 +189,10 @@ public final class TravelNotesActivity extends Activity {
         titleField = null;
         bodyField = null;
         final int request = ++generation;
-        header("返回", v -> finish(), "新建", v -> startDraft(null));
+        newNoteFab.setVisibility(View.VISIBLE);
+        header("返回", v -> finish(), "导入游记", v -> chooseImport());
         showListTitle();
+        add(GlassDetails.skeletonCard(this, "正在读取笔记"), -2, 0);
         IO.execute(() -> {
             try (NotesStore store = new NotesStore(getApplicationContext())) {
                 List<NotesStore.Note> notes = store.list();
@@ -176,12 +201,13 @@ public final class TravelNotesActivity extends Activity {
                     showListTitle();
                     if (notes.isEmpty()) addEmptyRow();
                     for (NotesStore.Note item : notes) addNoteRow(item);
+                    TravelUi.enterStagger(content);
                 });
             } catch (RuntimeException e) {
                 runOnUiThread(() -> {
                     if (!alive() || generation != request || draft != null) return;
                     showListTitle();
-                    add(action("重试", ACCENT, v -> showList()), dp(44), 0);
+                    add(actionRow("重试", ACCENT, v -> showList()), dp(52), 0);
                     toast("暂时无法读取笔记。");
                 });
             }
@@ -190,50 +216,93 @@ public final class TravelNotesActivity extends Activity {
 
     private void showListTitle() {
         content.removeAllViews();
-        add(label("旅行笔记", 33, INK, true), -2, 14);
+        add(TravelUi.heading(this, "旅行笔记", 28), -2, 14);
+    }
+
+    /** Glass pill FAB over the card stream; label stays readable text. */
+    private View newNoteFab() {
+        TextView fab = label("新建", 16, ACCENT, true);
+        fab.setGravity(Gravity.CENTER);
+        fab.setPadding(dp(24), 0, dp(24), 0);
+        fab.setContentDescription("新建");
+        fab.setFocusable(true);
+        fab.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(android.widget.Button.class.getName());
+            }
+        });
+        fab.setOnClickListener(v -> startDraft(null));
+        return TravelUi.glassWrap(this, null, fab, 28);
     }
 
     private void addEmptyRow() {
-        TextView empty = label("还没有笔记", 16, MUTED, false);
-        empty.setGravity(Gravity.CENTER);
-        empty.setBackground(paper(Color.WHITE, 19));
-        add(empty, dp(96), 0);
+        // Glass empty state; original message kept, with a way to start writing.
+        add(GlassDetails.emptyCard(this, "荷花", "还没有笔记", "新建笔记",
+            v -> startDraft(null)), -2, 0);
     }
 
     private void addNoteRow(NotesStore.Note note) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
-        card.setBackground(tappable(Color.WHITE, 19));
+        LinearLayout card = TravelUi.card(this);
+        card.setPadding(0, 0, 0, dp(16));
+        card.setClipToOutline(true);
+        card.setForeground(tappable(Color.TRANSPARENT, 24));
         card.setClickable(true);
         card.setFocusable(true);
         card.setOnClickListener(v -> openNote(note.id));
 
-        TextView title = label(note.title.isEmpty() ? "未命名笔记" : note.title, 19, INK, true);
+        // 自绘矢量封面（无外部版权素材），按标题选景；玻璃场景签压图采样封面。
+        card.addView(GlassDetails.coverWithGlassChip(this,
+            note.title.isEmpty() ? "未命名笔记" : note.title, "", 86, 24, true));
+
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.setPadding(dp(18), dp(14), dp(18), 0);
+        card.addView(words);
+
+        TextView title = label(note.title.isEmpty() ? "未命名笔记" : note.title, 17, INK, true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        card.addView(title);
+        words.addView(title);
         if (!note.body.isEmpty()) {
             TextView excerpt = label(note.body, 15, MUTED, false);
             excerpt.setMaxLines(2);
             excerpt.setEllipsize(TextUtils.TruncateAt.END);
-            card.addView(excerpt);
+            excerpt.setPadding(0, dp(5), 0, 0);
+            words.addView(excerpt);
         }
-        String when = android.text.format.DateFormat.getDateFormat(this).format(new Date(note.updatedAt));
-        TextView details = label(when, 13, MUTED, false);
-        details.setPadding(0, dp(7), 0, 0);
-        card.addView(details);
+        String when = chineseDate(note.updatedAt);
+        TextView details = label(note.imported ? "收到的游记 · " + when : when,
+                13, note.imported ? ACCENT : MUTED, false);
+        details.setPadding(0, dp(9), 0, 0);
+        words.addView(details);
+        if (note.receivedPlace != null) {
+            TextView place = label(note.receivedPlace, 13, MUTED, false);
+            place.setPadding(0, dp(3), 0, 0);
+            words.addView(place);
+        }
         if (note.pin != null) {
             if (canReturnPin()) {
                 TextView pin = action(note.pin.label + "  ›", ACCENT, v -> returnPin(note.pin));
                 pin.setPadding(0, 0, 0, 0);
                 pin.setContentDescription("在地图上查看 " + note.pin.label);
-                card.addView(pin, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
+                words.addView(pin, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
             } else {
-                card.addView(label(note.pin.label, 14, ACCENT, false));
+                TextView pin = label(note.pin.label, 14, ACCENT, false);
+                pin.setPadding(0, dp(5), 0, 0);
+                words.addView(pin);
             }
         }
-        add(card, -2, 10);
+        add(card, -2, 12);
+    }
+
+    private String chineseDate(long millis) {
+        Calendar now = Calendar.getInstance();
+        Calendar then = Calendar.getInstance();
+        then.setTimeInMillis(millis);
+        String pattern = now.get(Calendar.YEAR) == then.get(Calendar.YEAR)
+                ? "M月d日" : "yyyy年M月d日";
+        return new SimpleDateFormat(pattern, Locale.CHINA).format(new Date(millis));
     }
 
     private void openNote(String id) {
@@ -251,6 +320,8 @@ public final class TravelNotesActivity extends Activity {
                         toast("这条笔记已不存在。");
                     } else {
                         draft = new Draft(note.id, true, note.title, note.body, note.pin, note.photoIds);
+                        draft.imported = note.imported;
+                        draft.receivedPlace = note.receivedPlace;
                         drawEditor();
                         scroll.post(() -> scroll.scrollTo(0, 0));
                     }
@@ -271,20 +342,23 @@ public final class TravelNotesActivity extends Activity {
     private void drawEditor() {
         final Draft current = draft;
         ++generation;
+        if (current.imported) {
+            drawReceived(current);
+            return;
+        }
+        newNoteFab.setVisibility(View.GONE);
         header("取消", v -> closeEditor(), "保存", v -> save());
         content.removeAllViews();
-        add(label(current.existing ? "编辑笔记" : "新建笔记", 32, INK, true), -2, 14);
-        LinearLayout editor = new LinearLayout(this);
-        editor.setOrientation(LinearLayout.VERTICAL);
-        editor.setBackground(paper(Color.WHITE, 21));
-        editor.setPadding(dp(16), dp(9), dp(16), dp(12));
+        add(TravelUi.heading(this, current.existing ? "编辑笔记" : "新建笔记", 28), -2, 14);
+        LinearLayout editor = TravelUi.card(this);
+        editor.setPadding(dp(18), dp(9), dp(18), dp(14));
         titleField = field("标题", current.title, false);
         titleField.setTextSize(22);
         titleField.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         editor.addView(titleField, new LinearLayout.LayoutParams(-1, dp(52)));
 
         View rule = new View(this);
-        rule.setBackgroundColor(0xffe5e5ea);
+        rule.setBackgroundColor(TravelUi.LINE);
         editor.addView(rule, new LinearLayout.LayoutParams(-1, dp(1)));
 
         bodyField = field("记录此刻…", current.body, true);
@@ -297,20 +371,47 @@ public final class TravelNotesActivity extends Activity {
         if (!knownPins.isEmpty() || current.pin != null) {
             String title = current.pin == null ? "关联地点" : "地点： " + current.pin.label;
             TextView chip = action(title, ACCENT, v -> choosePin());
+            chip.setBackground(tappable(PALE_BLUE, 16));
             chip.setMaxLines(2);
             chip.setEllipsize(TextUtils.TruncateAt.END);
-            add(chip, -2, 6);
+            add(chip, -2, 8);
             if (current.pin != null && canReturnPin()) {
-                add(action("在地图上查看", ACCENT, v -> returnPin(current.pin)), dp(44), 10);
+                add(actionRow("在地图上查看", ACCENT, v -> returnPin(current.pin)), dp(52), 10);
             }
         }
         drawPhotos(current);
         if (current.existing) {
-            add(action("删除笔记", DESTRUCTIVE, v -> confirmDelete()), dp(46), 0);
+            add(actionRow("导出游记", ACCENT, v -> chooseExport()), dp(52), 8);
+            add(actionRow("删除笔记", DESTRUCTIVE, v -> confirmDelete()), dp(52), 0);
         }
         // Do not launch the keyboard until the user chooses a field.
         content.setFocusableInTouchMode(true);
         if (!titleField.hasFocus() && !bodyField.hasFocus()) content.requestFocus();
+    }
+
+    private void drawReceived(Draft current) {
+        titleField = null;
+        bodyField = null;
+        newNoteFab.setVisibility(View.GONE);
+        header("返回", v -> closeEditor(), "导出", v -> chooseExport());
+        content.removeAllViews();
+        TextView eyebrow = label("收到的游记", 13, ACCENT, true);
+        eyebrow.setLetterSpacing(.08f);
+        add(eyebrow, -2, 7);
+        add(TravelUi.heading(this, current.title.isEmpty() ? "未命名游记" : current.title, 28), -2, 10);
+        if (current.receivedPlace != null) {
+            add(label(current.receivedPlace, 15, MUTED, false), -2, 12);
+        }
+        if (!current.body.isEmpty()) {
+            LinearLayout paperCard = TravelUi.card(this);
+            TextView text = label(current.body, 16, INK, false);
+            text.setTextIsSelectable(true);
+            text.setLineSpacing(0, 1.35f);
+            paperCard.addView(text);
+            add(paperCard, -2, 16);
+        }
+        drawPhotos(current);
+        add(actionRow("删除收到的游记", DESTRUCTIVE, v -> confirmDelete()), dp(52), 0);
     }
 
     private EditText field(String hint, String value, boolean multiline) {
@@ -374,34 +475,37 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void drawPhotos(Draft current) {
-        add(label("照片", 19, INK, true), -2, 8);
-        if (current.photos.size() < NotesStore.MAX_PHOTOS) {
-            add(action("添加照片", ACCENT, v -> choosePhotos()), dp(48), 10);
+        if (current.imported && current.photos.isEmpty()) return;
+        add(label("照片", 17, INK, true), -2, 8);
+        if (!current.imported && current.photos.size() < NotesStore.MAX_PHOTOS) {
+            add(actionRow("添加照片", ACCENT, v -> choosePhotos()), dp(52), 10);
         }
         for (int index = 0; index < current.photos.size(); index++) {
             final String photoId = current.photos.get(index);
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(11), dp(8), dp(8), dp(8));
-            row.setBackground(paper(Color.WHITE, 15));
+            row.setBackground(paper(Color.WHITE, 20));
             ImageView picture = new ImageView(this);
             picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            picture.setBackground(paper(BACKGROUND, 9));
+            picture.setBackground(paper(PALE_BLUE, 14));
             picture.setClipToOutline(true);
             picture.setContentDescription("查看照片 " + (index + 1));
             picture.setOnClickListener(v -> openPhoto(photoId));
             row.addView(picture, new LinearLayout.LayoutParams(dp(72), dp(66)));
-            View spacer = new View(this);
-            row.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-            TextView remove = action("移除", DESTRUCTIVE, v -> removePhoto(photoId));
-            row.addView(remove, new LinearLayout.LayoutParams(-2, dp(48)));
+            if (!current.imported) {
+                View spacer = new View(this);
+                row.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+                TextView remove = action("移除", DESTRUCTIVE, v -> removePhoto(photoId));
+                row.addView(remove, new LinearLayout.LayoutParams(-2, dp(48)));
+            }
             add(row, -2, 9);
             loadPhoto(picture, photoId);
         }
     }
 
     private void choosePhotos() {
-        if (busy || draft == null || draft.photos.size() >= NotesStore.MAX_PHOTOS) return;
+        if (busy || draft == null || draft.imported || draft.photos.size() >= NotesStore.MAX_PHOTOS) return;
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         try {
@@ -411,9 +515,83 @@ public final class TravelNotesActivity extends Activity {
         }
     }
 
+    private void chooseImport() {
+        if (busy || draft != null) return;
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain",
+                        "application/octet-stream"});
+        try {
+            startActivityForResult(picker, IMPORT_NOTE);
+        } catch (ActivityNotFoundException e) {
+            toast("找不到系统文件选择器。");
+        }
+    }
+
+    private void chooseExport() {
+        if (busy || draft == null || !draft.existing) return;
+        syncFields();
+        if (draft.dirty()) {
+            toast("请先保存修改，再导出游记。");
+            return;
+        }
+        String noteId = draft.id;
+        int request = generation;
+        setBusy(true);
+        IO.execute(() -> {
+            NoteTransfer transfer = new NoteTransfer(getApplicationContext());
+            try {
+                String token = transfer.prepareExport(noteId);
+                runOnUiThread(() -> {
+                    if (!alive() || generation != request) {
+                        IO.execute(() -> transfer.discard(token));
+                        return;
+                    }
+                    setBusy(false);
+                    openExportPicker(token);
+                });
+            } catch (IOException | RuntimeException e) {
+                runOnUiThread(() -> fail(request, "无法准备游记，未创建导出文件。"));
+            }
+        });
+    }
+
+    private void openExportPicker(String token) {
+        Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
+                .putExtra(Intent.EXTRA_TITLE, "旅行游记.json");
+        pendingExport = token;
+        try {
+            startActivityForResult(picker, EXPORT_NOTE);
+        } catch (ActivityNotFoundException e) {
+            pendingExport = null;
+            discardExport(token);
+            toast("找不到系统文件选择器。");
+        }
+    }
+
+    private void discardExport(String token) {
+        IO.execute(() -> new NoteTransfer(getApplicationContext()).discard(token));
+    }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
         super.onActivityResult(requestCode, resultCode, result);
-        if (requestCode != CHOOSE_PHOTOS || resultCode != RESULT_OK || result == null || draft == null) return;
+        Uri selection = resultCode == RESULT_OK && result != null ? result.getData() : null;
+        if (requestCode == IMPORT_NOTE) {
+            if (selection != null) importNote(selection);
+            return;
+        }
+        if (requestCode == EXPORT_NOTE) {
+            String token = pendingExport;
+            pendingExport = null;
+            if (token != null) {
+                if (selection != null && "content".equals(selection.getScheme())) exportNote(token, selection);
+                else discardExport(token);
+            }
+            return;
+        }
+        if (requestCode != CHOOSE_PHOTOS || resultCode != RESULT_OK || result == null
+                || draft == null || draft.imported) return;
         LinkedHashSet<Uri> uris = new LinkedHashSet<>();
         if (result.getData() != null) uris.add(result.getData());
         ClipData clips = result.getClipData();
@@ -455,6 +633,42 @@ public final class TravelNotesActivity extends Activity {
                 drawEditor();
                 if (incomplete) toast(added.isEmpty() ? "未能添加照片。" : "有照片未加入（每篇最多六张）。");
             });
+        });
+    }
+
+    private void importNote(Uri selection) {
+        if (busy || draft != null || !"content".equals(selection.getScheme())) return;
+        final int request = generation;
+        setBusy(true);
+        IO.execute(() -> {
+            try {
+                new NoteTransfer(getApplicationContext()).importFrom(selection);
+            } catch (IOException | RuntimeException e) {
+                runOnUiThread(() -> fail(request, "未能导入。请选择有效的旅行游记 JSON（不超过 4 MB）。"));
+                return;
+            }
+            runOnUiThread(() -> {
+                if (!alive() || generation != request) return;
+                showList();
+                toast("游记已导入。");
+            });
+        });
+    }
+
+    private void exportNote(String token, Uri document) {
+        final int request = generation;
+        setBusy(true);
+        IO.execute(() -> {
+            try {
+                new NoteTransfer(getApplicationContext()).writePrepared(token, document);
+                runOnUiThread(() -> {
+                    if (!alive() || generation != request) return;
+                    setBusy(false);
+                    toast("游记已导出。");
+                });
+            } catch (IOException | RuntimeException e) {
+                runOnUiThread(() -> fail(request, "未能导出，所选文件可能为空或不完整。"));
+            }
         });
     }
 
@@ -504,7 +718,7 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void removePhoto(String id) {
-        if (busy || draft == null) return;
+        if (busy || draft == null || draft.imported) return;
         syncFields();
         draft.photos.remove(id);
         if (!draft.originalPhotos.contains(id)) discardUnattached(Collections.singletonList(id));
@@ -512,7 +726,7 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void save() {
-        if (busy || draft == null) return;
+        if (busy || draft == null || draft.imported) return;
         syncFields();
         final String id = draft.id;
         final String title = draft.title;
@@ -543,12 +757,12 @@ public final class TravelNotesActivity extends Activity {
                 .setPositiveButton("删除", (d, which) -> {
                     final int request = generation;
                     final String noteId = draft.id;
-                    final List<String> photos = new ArrayList<>(draft.photos);
+                    final List<String> photos = draft.pendingPhotos();
                     setBusy(true);
                     IO.execute(() -> {
                         try (NotesStore store = new NotesStore(getApplicationContext())) {
                             store.delete(noteId);
-                            for (String photo : photos) store.deleteUnattachedPhoto(photo);
+                            discardUnattached(photos);
                             runOnUiThread(() -> {
                                 if (alive() && generation == request) showList();
                             });
@@ -572,9 +786,7 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void abandon() {
-        ArrayList<String> pending = new ArrayList<>(draft.photos);
-        pending.removeAll(draft.originalPhotos);
-        discardUnattached(pending);
+        discardUnattached(draft.pendingPhotos());
         showList();
     }
 
@@ -582,7 +794,7 @@ public final class TravelNotesActivity extends Activity {
         if (photos.isEmpty()) return;
         IO.execute(() -> {
             try (NotesStore store = new NotesStore(getApplicationContext())) {
-                for (String photo : photos) store.deleteUnattachedPhoto(photo);
+                store.cleanupPhotos(photos);
             } catch (RuntimeException ignored) {
                 // Maintenance retries after the grace period.
             }
@@ -634,7 +846,7 @@ public final class TravelNotesActivity extends Activity {
         button.setGravity(Gravity.CENTER_VERTICAL);
         button.setPadding(dp(13), 0, dp(13), 0);
         button.setMinHeight(dp(44));
-        button.setBackground(tappable(Color.TRANSPARENT, 11));
+        button.setBackground(tappable(Color.TRANSPARENT, 16));
         button.setFocusable(true);
         button.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
@@ -652,10 +864,19 @@ public final class TravelNotesActivity extends Activity {
         content.addView(view, row);
     }
 
+    /** Standalone full-width action on a white card row. */
+    private TextView actionRow(String title, int color, View.OnClickListener listener) {
+        TextView row = action(title, color, listener);
+        row.setPadding(dp(18), 0, dp(18), 0);
+        row.setBackground(tappable(Color.WHITE, 16));
+        return row;
+    }
+
     private GradientDrawable paper(int color, int radiusDp) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(color);
         shape.setCornerRadius(dp(radiusDp));
+        if (color == Color.WHITE) shape.setStroke(dp(1), 0x140e222b);
         return shape;
     }
 
@@ -682,6 +903,8 @@ public final class TravelNotesActivity extends Activity {
     private static final class Draft {
         final String id;
         final boolean existing;
+        boolean imported;
+        String receivedPlace;
         final String originalTitle;
         final String originalBody;
         final NotesStore.Pin originalPin;
@@ -706,10 +929,18 @@ public final class TravelNotesActivity extends Activity {
                     || !Objects.equals(originalPin, pin) || !originalPhotos.equals(photos);
         }
 
+        List<String> pendingPhotos() {
+            List<String> pending = new ArrayList<>(photos);
+            pending.removeAll(originalPhotos);
+            return pending;
+        }
+
         Bundle snapshot() {
             Bundle out = new Bundle();
             out.putString("id", id);
             out.putBoolean("existing", existing);
+            out.putBoolean("imported", imported);
+            out.putString("receivedPlace", receivedPlace);
             out.putString("originalTitle", originalTitle);
             out.putString("originalBody", originalBody);
             out.putStringArrayList("originalPhotos", new ArrayList<>(originalPhotos));
@@ -726,6 +957,8 @@ public final class TravelNotesActivity extends Activity {
             Draft result = new Draft(saved.getString("id"), saved.getBoolean("existing"),
                     saved.getString("originalTitle", ""), saved.getString("originalBody", ""),
                     getPin(saved, "originalPin"), originals == null ? new ArrayList<>() : originals);
+            result.imported = saved.getBoolean("imported");
+            result.receivedPlace = saved.getString("receivedPlace");
             result.title = saved.getString("title", "");
             result.body = saved.getString("body", "");
             result.pin = getPin(saved, "pin");

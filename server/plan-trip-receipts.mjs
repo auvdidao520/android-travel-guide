@@ -40,6 +40,10 @@ export function createPlanTripReceipts({ now = () => performance.now() } = {}) {
       return row;
     },
     settle(row, status, body, delivered = status === 200) {
+      // A cancelled receipt may still own the dispatch slot; its later reply
+      // or deadline releases the slot but cannot change this terminal result.
+      // Still record that the original reply was delivered, for idempotent retries.
+      if (row.status !== 202) { row.delivered ||= delivered; return; }
       row.status = status;
       row.body = body;
       row.delivered = delivered;

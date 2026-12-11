@@ -26,7 +26,10 @@ function geometry(steps, allowMultipart) {
     // A gap is not a road. Do not draw a synthetic segment between provider steps.
     if (points.length && !same(points.at(-1), point(raw[0]))) {
       if (!allowMultipart) return null;
-      if (points.length >= 2) parts.push(points);
+      // A one-point segment is a degenerate provider step, not a part that
+      // may be dropped while the rest still claims the full duration.
+      if (points.length === 1) return null;
+      parts.push(points);
       points = [];
     }
     for (const chunk of raw) {
@@ -38,6 +41,7 @@ function geometry(steps, allowMultipart) {
       }
     }
   }
+  if (points.length === 1) return null;
   if (points.length >= 2) parts.push(points);
   return !parts.length ? null : parts.length === 1 ? { geometry: parts[0] } : { geometryParts: parts };
 }
