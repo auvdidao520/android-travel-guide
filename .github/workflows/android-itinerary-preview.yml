@@ -126,6 +126,7 @@ jobs:
               sleep 1
             done
             echo "UI node not found: $1" >&2
+            if [ -f /tmp/ui.xml ]; then cp /tmp/ui.xml preview/failed-ui.xml; fi
             return 1
           }
           # Absence only counts on a successfully dumped hierarchy, so a failed
@@ -363,7 +364,11 @@ jobs:
           tap_text '保存标记点'
           find_text '已保存'
           tap_text '关闭'
+          # Do not send BACK while the dialog's dismissal animation is active.
+          wait_absent '关闭'
+          find_text '旅行地点'
           adb shell input keyevent 4
+          find_text '高德地图未配置'
           tap_text '我的'
           find_text '旅行资料'
           scroll_to_text '西湖 · 示例'
