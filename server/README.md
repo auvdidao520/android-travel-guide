@@ -46,6 +46,8 @@ Android → POST /api/itinerary → 校验三个地点
 
 Android 取消、HTTP 客户端断开或离开页面，并不取消已发给 OVSA 的请求。断开后不继续持有 HTTP 响应，但行程占用仍保留到同一条请求回复、发送失败、原来的 45 秒超时或 Connector 停止；期间再次提交返回 `429 itinerary_busy`。这个超时只是释放本地占用，不是 OVSA 已取消的确认。过期回复不能结束下一条请求。
 
+OVSA 协议行超过 64,000 个 UTF-16 代码单元时不会执行。可在诊断上限（128 Ki 个代码单元）内解析并确认是当前行程回包的，立即返回 HTTP `502 ovsa_reply_too_large`；其他超长协议行不会结束当前行程。无法确认归属时，仍按原回包或超时规则处理。
+
 ## 新接口：返回可编辑草案
 
 `POST /api/plan-trip` 接收 [地图草案请求](./plan-trip-contract.md) 中的字段，只供本机已启动的 External Connector 使用；旧的 `POST /api/itinerary` 保持文字回复和原 JSON。新请求使用同一调度槽，与旧请求互斥。服务为草案创建独立版本，仅接收发给原 `message_id` 的 `map-draft.json` 原生文件回包。客户端请求体不能传文件路径。
@@ -61,7 +63,7 @@ cd server
 node --test
 ```
 
-有后端改动的 PR 会在 Node.js 22 和 24 上分别运行 `Travel backend` 合约测试。两项通过后产出 `travel-ovsa-connector` 下载包，供独立实例联调，不自动部署。测试从独立暂存目录运行协议握手和草案执行入口；打包只复制所需源码和文档，不读取部署配置。测试会打开真实的回环 HTTP 端口并验证客户端断开，但上游仍使用固定测试响应，不代替真实模型验收。
+有后端改动的 PR 会在 Node.js 22 和 24 上分别运行 `Travel backend` 合约测试，并复用现有 [Java 客户端合同测试](../docs/ovsa-client.md) 把当前分支的 `OvsaClient` 连到真实的本机 Node HTTP 服务，验证三个地点、中文偏好和行程响应。三项通过后产出 `travel-ovsa-connector` 下载包，供独立实例联调，不自动部署。测试从独立暂存目录运行协议握手和草案执行入口；打包只复制所需源码和文档，不读取部署配置。测试会打开真实的回环 HTTP 端口并验证客户端断开，但上游仍使用固定测试响应，不代替真机、高德或真实模型验收。
 
 另外可通过本地 OpenViking 源码副本复核协议互操作。以本页注明的提交为基准，不读取配置或凭证。下列命令仅加载官方 `ConnectorProcess`，启动真实的课程子进程，在本机随机端口跑一条请求后用固定响应检查往返。这不是模型联调。
 
@@ -135,6 +137,20 @@ only in this header; never put it in an address, prompt, analytics event or log.
   gives access to **one result**, not a substitute for account authentication
   or a shared release gateway. The optional native milestone header does not
   require any change to existing clients.
+
+### 放弃异步行程回执（后端合同）
+
+持同一 Bearer 回执发 `DELETE /api/plan-trip/status` 可放弃等待中的草案。
+首次和重复取消均返回 `200 {"state":"cancelled"}`；之后原回执的 GET 和原请求重试返回
+`410 {"error":"trip_receipt_cancelled"}`。未知或无权限回执返回 404；已经有其他终态的回执返回
+409，原结果保留。正常 GET、没有主动取消的旧客户端及阻塞接口保持不变。
+
+这不是停止原生 Vika 工单。原生文件回包尚未通过校验时，即使已取消，原派工槽也只在有效回包
+或原始等待截止时释放，期间新请求返回 429。已经收到合法草案、仅在补道路的请求，则取消
+Connector 内的查询并释放槽位。取消后的路线或草案不会回到旧回执，也不会覆盖之后的请求。
+如其他终态，取消状态最多保留 10 分钟，只在原 Connector 进程内有效。
+用 `node server/check-ovsa-task.mjs /path/to/openviking --async --worker-tool --cancel-fixture`
+验证原生工单继续执行、重叠派工被拒及迟到产物不会回填。
 
 ### 返回道路数据（可选的新客户端合同）
 
