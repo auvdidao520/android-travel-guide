@@ -56,17 +56,28 @@ final class AsyncPlanTrip {
         while (active.getAsBoolean()) {
             if (Thread.interrupted()) throw new InterruptedException();
             PlanTripClient.Draft draft;
+            int waitMs = 2_000;
             try {
                 draft = client.poll(selected, authorization, deadline, stage -> {
                     this.stage = stage;
                     progress.accept(stage);
                 });
             } catch (OvsaClient.Failure terminal) {
-                // A received HTTP status is the receipt's real outcome
-                // (cancelled, failed, invalid reply): never retry it, and
-                // keep it so a recreated owner sees the same outcome.
+                // A received HTTP status with an explicit outcome
+                // (cancelled, failed, invalid reply) is the receipt's
+                // real outcome: never retry it, and keep it so a
+                // recreated owner sees the same outcome.
                 terminalFailure = terminal;
                 throw terminal;
+            } catch (PlanTripClient.GatewayTransient gateway) {
+                // A bare gateway 502/503/504 with no terminal error body
+                // is not the accepted ticket's outcome (#151). Keep
+                // polling the same receipt -- never resubmit -- honouring
+                // Retry-After when the gateway advertised one, until the
+                // whole-request deadline.
+                if (System.nanoTime() >= deadline) throw timedOut();
+                if (gateway.retryAfterMs > 0) waitMs = gateway.retryAfterMs;
+                draft = null;
             } catch (IOException transientFault) {
                 // No status was received (one poll stalled past its read
                 // timeout, connection reset, ...). The accepted ticket may
@@ -80,7 +91,7 @@ final class AsyncPlanTrip {
                 return draft;
             }
             if (!active.getAsBoolean()) return null;
-            pause();
+            pause(waitMs);
         }
         return null;
     }
@@ -112,8 +123,12 @@ final class AsyncPlanTrip {
     }
 
     private void pause() throws InterruptedException, OvsaClient.Failure {
+        pause(2_000);
+    }
+
+    private void pause(int millis) throws InterruptedException, OvsaClient.Failure {
         try {
-            Thread.sleep(Math.min(2_000, OvsaClient.remaining(deadline)));
+            Thread.sleep(Math.min(millis, OvsaClient.remaining(deadline)));
         } catch (SocketTimeoutException expired) {
             throw timedOut();
         }

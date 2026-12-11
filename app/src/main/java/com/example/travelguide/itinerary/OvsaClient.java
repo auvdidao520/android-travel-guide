@@ -107,11 +107,23 @@ public final class OvsaClient {
         public final Problem problem;
         /** 0 if no HTTP status was received. */
         public final int status;
+        /**
+         * True when the response carried an explicit {@code {"error":...}}
+         * terminal body: a definite answer from the Connector, as opposed
+         * to a bare gateway response (HTML, plain text, empty) that says
+         * nothing about the receipt itself (#151).
+         */
+        final boolean explicitError;
 
         Failure(Problem problem, int status) {
+            this(problem, status, false);
+        }
+
+        Failure(Problem problem, int status, boolean explicitError) {
             super(problem.name());
             this.problem = problem;
             this.status = status;
+            this.explicitError = explicitError;
         }
     }
 
@@ -354,6 +366,7 @@ public final class OvsaClient {
      */
     static Failure failure(HttpURLConnection connection, int status, long deadline, int readMs) {
         String code = null;
+        boolean explicitError = false;
         try {
             InputStream in = connection.getErrorStream();
             if (in != null) {
@@ -361,16 +374,22 @@ public final class OvsaClient {
                     JSONTokener tokens = new JSONTokener(readResponse(in, connection, deadline, readMs));
                     Object root = tokens.nextValue();
                     if (root instanceof JSONObject object && tokens.nextClean() == 0
-                            && object.length() == 1 && object.opt("error") instanceof String value
-                            && value.matches("[a-z0-9_]{1,64}")) {
-                        code = value;
+                            && object.opt("error") instanceof String value && !value.isEmpty()) {
+                        // Any explicit error body is a definite answer,
+                        // even one whose code this build does not know;
+                        // only the strict single-field shape classifies.
+                        explicitError = true;
+                        if (object.length() == 1 && value.matches("[a-z0-9_]{1,64}")) {
+                            code = value;
+                        }
                     }
                 }
             }
         } catch (Exception unreadableErrorBody) {
             code = null;
+            explicitError = false;
         }
-        return new Failure(classify(status, code), status);
+        return new Failure(classify(status, code), status, explicitError);
     }
 
     private static Plan parse(String json, Set<String> originalIds) throws JSONException, Failure {

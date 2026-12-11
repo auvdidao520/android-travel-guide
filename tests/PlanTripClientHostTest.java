@@ -26,6 +26,14 @@ import java.util.concurrent.atomic.AtomicReference;
  * never resends the POST, and still returns the final draft with its road.
  * A real terminal status (cancelled 410, failed 502) is not retried.
  *
+ * Regression check for issue #151: the ticket is accepted (202), then the
+ * first status GET meets a gateway that is briefly unavailable (503 with
+ * Retry-After and no terminal JSON, likewise a bare 502/504). Polling must
+ * continue on the original receipt within the whole-request budget -- one
+ * POST, no second ticket -- and still return the draft once the gateway
+ * recovers. A response carrying an explicit {"error":...} terminal body
+ * (e.g. 502 plan_trip_failed) still ends the wait at once.
+ *
  * Regression check for issue #125: rotating while the plan-trip ticket is
  * still awaiting its reply destroys and recreates the Activity in the same
  * process. The retained request must keep polling the original receipt --
@@ -97,6 +105,10 @@ final class PlanTripClientHostTest {
             "single prefixed stop is the one numbered row");
 
         stalledPollRecoversOnOriginalReceipt();
+        gateway503RecoversOnOriginalReceipt();
+        gatewayTransientWithoutErrorBodyRecovers(502);
+        gatewayTransientWithoutErrorBodyRecovers(504);
+        explicitErrorBodyOn503IsTerminal();
         terminalStatusIsNotRetried(410);
         terminalStatusIsNotRetried(502);
         // Issue #126: terminal 502s are classified by the server's error
@@ -168,6 +180,130 @@ final class PlanTripClientHostTest {
                     && road.lines().get(0).size() == 2
                     && road.lines().get(1).size() == 2,
                 "recovered draft keeps the complete multipart road");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #151: POST accepted, first GET gets a gateway 503 with
+     *  Retry-After and no terminal JSON. The same receipt must be polled
+     *  again (after the advertised delay) and return the draft; the POST
+     *  is never resent. */
+    private static void gateway503RecoversOnOriginalReceipt() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        AtomicReference<String> submittedReceipt = new AtomicReference<>();
+        AtomicReference<String> polledReceipt = new AtomicReference<>();
+        AtomicReference<Long> firstGetAt = new AtomicReference<>();
+        AtomicReference<Long> secondGetAt = new AtomicReference<>();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                submittedReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else if (gets.incrementAndGet() == 1) {
+                polledReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                firstGetAt.set(System.nanoTime());
+                // Gateway briefly unavailable: no terminal JSON at all.
+                byte[] body = "<html><body>Service Unavailable</body></html>"
+                    .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/html");
+                exchange.getResponseHeaders().set("Retry-After", "3");
+                exchange.sendResponseHeaders(503, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            } else {
+                polledReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                secondGetAt.set(System.nanoTime());
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            check(posts.get() == 1, "gateway 503 does not resend the POST");
+            check(gets.get() == 2, "gateway 503 is retried once, got " + gets.get());
+            check(submittedReceipt.get() != null
+                    && submittedReceipt.get().equals(polledReceipt.get()),
+                "the retry after a gateway 503 uses the submitted receipt");
+            check(draft.route().stops().stream().map(stop -> stop.id).toList()
+                    .equals(List.of("A", "B")),
+                "draft recovered after a gateway 503 keeps both stops");
+            check(draft.legs().get(0).road() != null
+                    && draft.legs().get(0).road().seconds() == 600,
+                "draft recovered after a gateway 503 keeps the road");
+            long gapMs = (secondGetAt.get() - firstGetAt.get()) / 1_000_000L;
+            check(gapMs >= 2_500,
+                "Retry-After is honoured before repolling, gap was " + gapMs + " ms");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #151: a bare gateway 502/504 (no {"error":...} terminal
+     *  body) is likewise transient, unlike the Connector's explicit
+     *  502 plan_trip_failed below. */
+    private static void gatewayTransientWithoutErrorBodyRecovers(int gateway)
+            throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else if (gets.incrementAndGet() == 1) {
+                byte[] body = "Bad Gateway".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/plain");
+                exchange.sendResponseHeaders(gateway, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            } else {
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            check(posts.get() == 1 && gets.get() == 2,
+                "bare gateway " + gateway + " is retried on the same receipt, POST once");
+            check(draft.route().stops().size() == 2,
+                "draft recovered after a bare gateway " + gateway);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #151: the status alone does not make a response transient.
+     *  A 503 carrying an explicit {"error":...} terminal body is a
+     *  definite answer and ends the wait without a retry. */
+    private static void explicitErrorBodyOn503IsTerminal() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 503, "{\"error\":\"plan_trip_failed\"}");
+            }
+        });
+        try {
+            OvsaClient.Failure failure = null;
+            try {
+                new AsyncPlanTrip(twoStops(), "慢慢逛").await(
+                    new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            } catch (OvsaClient.Failure expected) {
+                failure = expected;
+            }
+            check(failure != null && failure.status == 503
+                    && failure.problem == OvsaClient.Problem.UNAVAILABLE,
+                "explicit error body on 503 surfaces as a terminal failure");
+            check(posts.get() == 1 && gets.get() == 1,
+                "explicit error body on 503 is not retried and the POST is not resent");
         } finally {
             server.stop(0);
         }
