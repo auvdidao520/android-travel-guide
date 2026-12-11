@@ -36,6 +36,7 @@ jobs:
           classes="$(mktemp -d)"
           javac --release 17 -encoding UTF-8 -cp "$json_jar" -d "$classes" \
             app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
+            app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryVisitProgress.java \
             tests/ItineraryVisitProgressHostTest.java
@@ -53,6 +54,7 @@ jobs:
           classes="$(mktemp -d)"
           javac --release 17 -encoding UTF-8 -cp "$json_jar" -d "$classes" \
             app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
+            app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
             app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanTripClient.java \
@@ -61,5 +63,13 @@ jobs:
             tests/TripMapPreviewHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.TripMapPreviewHostTest
+      - name: Check OVSA client contract
+        run: |
+          json_jar="$(mktemp -d)/json-20240303.jar"
+          curl -fsSL -o "$json_jar" \
+            https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $json_jar" \
+            | sha256sum -c -
+          bash tools/ovsa-client/check.sh "$json_jar"
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
