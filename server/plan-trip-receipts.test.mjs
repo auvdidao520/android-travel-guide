@@ -576,8 +576,8 @@ test('trusted native final failure ends only its receipt and releases the dispat
   assert.deepEqual((await fail()).result, { failed: true });
   const terminal = await s.status(original);
   assert.equal(terminal.headers.get(TRIP_PROGRESS_HEADER), null);
-  await expect(terminal, 502, { error: 'plan_trip_unavailable' });
-  await expect(s.start(original), 502, { error: 'plan_trip_unavailable' });
+  await expect(terminal, 502, { error: 'plan_trip_failed' });
+  await expect(s.start(original), 502, { error: 'plan_trip_failed' });
 
   // The slot is free at once; the next receipt is unaffected by late notices
   // or a late refusal for the failed task.
@@ -592,7 +592,7 @@ test('trusted native final failure ends only its receipt and releases the dispat
   const second = await s.complete(s.events[1], { taskId: 't2' });
   assert.equal(second.received.ok, true, second.received.error);
   await expect(s.status(another), 200, { draft: second.draft });
-  await expect(s.status(original), 502, { error: 'plan_trip_unavailable' });
+  await expect(s.status(original), 502, { error: 'plan_trip_failed' });
 });
 
 test('native final failure drains a cancelled receipt without reviving it', async (t) => {
@@ -628,7 +628,7 @@ test('native final failure also ends a blocking draft request instead of its dea
       task_id: 't1', state: 'failed' },
   }));
   assert.deepEqual(failed.result, { failed: true });
-  await expect(response, 502, { error: 'plan_trip_unavailable' });
+  await expect(response, 502, { error: 'plan_trip_failed' });
 });
 
 const stopNotice = (s, event, overrides = {}) => s.bridge.handle(envelope('action', {
@@ -655,8 +655,8 @@ test('trusted native task stop ends only its started receipt and releases the di
   assert.deepEqual((await stopNotice(s, event)).result, { stopped: true });
   const terminal = await s.status(original);
   assert.equal(terminal.headers.get(TRIP_PROGRESS_HEADER), null);
-  await expect(terminal, 502, { error: 'plan_trip_unavailable' });
-  await expect(s.start(original), 502, { error: 'plan_trip_unavailable' });
+  await expect(terminal, 502, { error: 'plan_trip_stopped' });
+  await expect(s.start(original), 502, { error: 'plan_trip_stopped' });
 
   // The slot is free at once, without waiting for the receipt deadline, and a
   // late duplicate stop notice cannot end the next receipt.
@@ -666,7 +666,7 @@ test('trusted native task stop ends only its started receipt and releases the di
   const second = await s.complete(s.events[1], { taskId: 't2' });
   assert.equal(second.received.ok, true, second.received.error);
   await expect(s.status(another), 200, { draft: second.draft });
-  await expect(s.status(original), 502, { error: 'plan_trip_unavailable' });
+  await expect(s.status(original), 502, { error: 'plan_trip_stopped' });
 });
 
 test('native task stop also ends a receipt whose task never started', async (t) => {
@@ -683,7 +683,7 @@ test('native task stop also ends a receipt whose task never started', async (t) 
       assert.deepEqual(marked.result, { updated: true });
     }
     assert.deepEqual((await stopNotice(s, event)).result, { stopped: true });
-    await expect(s.status(original), 502, { error: 'plan_trip_unavailable' });
+    await expect(s.status(original), 502, { error: 'plan_trip_stopped' });
     await expect(s.start(another), 202, waiting);
   }
 });

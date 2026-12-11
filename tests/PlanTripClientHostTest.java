@@ -97,6 +97,18 @@ final class PlanTripClientHostTest {
         stalledPollRecoversOnOriginalReceipt();
         terminalStatusIsNotRetried(410);
         terminalStatusIsNotRetried(502);
+        // Issue #126: terminal 502s are classified by the server's error
+        // code, not lumped together as a damaged reply. An owner stop and
+        // an explicit "cannot plan" are not INVALID_REPLY; a damaged reply
+        // still is; a native final failure is temporarily unavailable.
+        terminalCodeClassifies("plan_trip_stopped", OvsaClient.Problem.STOPPED);
+        terminalCodeClassifies("plan_trip_unavailable", OvsaClient.Problem.PLAN_UNAVAILABLE);
+        terminalCodeClassifies("ovsa_reply_too_large", OvsaClient.Problem.INVALID_REPLY);
+        terminalCodeClassifies("invalid_ovsa_reply", OvsaClient.Problem.INVALID_REPLY);
+        terminalCodeClassifies("plan_trip_failed", OvsaClient.Problem.UNAVAILABLE);
+        terminalCodeClassifies("connector_pipe_failed", OvsaClient.Problem.UNAVAILABLE);
+        // An unknown or malformed error body keeps the status fallback.
+        terminalCodeClassifies("terminal", OvsaClient.Problem.INVALID_REPLY);
         stalledPostRecoversOnOriginalReceipt();
         droppedPostRecoversOnOriginalReceipt();
         explicitSubmitRejectionIsNotPolled();
@@ -334,6 +346,39 @@ final class PlanTripClientHostTest {
                     + (failure == null ? "no failure" : failure.problem + "/" + failure.status));
             check(posts.get() == 1 && gets.get() == 1,
                 "unknown receipt is queried once and the POST is not resent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #126: one terminal 502 with the given error code must surface
+     *  as exactly the expected problem, without retrying the receipt. */
+    private static void terminalCodeClassifies(String code, OvsaClient.Problem expected)
+            throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 502, "{\"error\":\"" + code + "\"}");
+            }
+        });
+        try {
+            OvsaClient.Failure failure = null;
+            try {
+                new PlanTripClient(endpoint(server), true).plan(twoStops(), "慢慢逛", stage -> { });
+            } catch (OvsaClient.Failure caught) {
+                failure = caught;
+            }
+            check(failure != null && failure.status == 502 && failure.problem == expected,
+                code + " classifies as " + expected + ", got "
+                    + (failure == null ? "no failure" : failure.problem + "/" + failure.status));
+            check(posts.get() == 1 && gets.get() == 1,
+                code + " is terminal: not retried, POST not resent");
         } finally {
             server.stop(0);
         }

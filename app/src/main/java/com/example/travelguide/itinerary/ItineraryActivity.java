@@ -499,6 +499,10 @@ public final class ItineraryActivity extends Activity {
         switch (failure.problem) {
             case BUSY: return "行程服务正忙，稍后再试。";
             case TIMED_OUT: return receipt ? "等待已超时，任务可能仍在执行。未重新发送。" : "这次规划超时了。";
+            case STOPPED: return "此行程已停止。";
+            case PLAN_UNAVAILABLE: return "这次无法规划出合适的行程，请调整地点或需求后再试。";
+            case CANCELLED: return "已取消等待此行程。";
+            case UNAVAILABLE: return "行程服务暂时不可用，请稍后再试。";
             case INVALID_REPLY: return "行程返回不完整，请重试。";
             case INVALID_REQUEST: return "地点或偏好不符合要求。";
             default: return "暂时连不上行程服务。";

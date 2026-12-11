@@ -295,7 +295,7 @@ try {
     assert.equal(await sentMilestone(id, 'task.reported'), true);
     assert.equal(failed.status, 502);
     assert.equal(failed.headers.get(TRIP_PROGRESS_HEADER), null);
-    assert.deepEqual(await failed.json(), { error: 'plan_trip_unavailable' });
+    assert.deepEqual(await failed.json(), { error: 'plan_trip_failed' });
     const next = await submit('Bearer ' + randomBytes(32).toString('base64url'));
     assert.equal(next.status, 202, 'the next request must enter after the final failure');
     assert.deepEqual(await next.json(), { state: 'awaiting_reply' });
@@ -315,7 +315,7 @@ try {
     const stopped = await poll({ authorization });
     assert.equal(stopped.status, 502);
     assert.equal(stopped.headers.get(TRIP_PROGRESS_HEADER), null);
-    assert.deepEqual(await stopped.json(), { error: 'plan_trip_unavailable' });
+    assert.deepEqual(await stopped.json(), { error: 'plan_trip_stopped' });
     const next = await submit('Bearer ' + randomBytes(32).toString('base64url'));
     assert.equal(next.status, 202, 'the next request must enter after the native stop');
     assert.deepEqual(await next.json(), { state: 'awaiting_reply' });
