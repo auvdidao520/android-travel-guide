@@ -82,14 +82,7 @@ export async function readDraftReply(content, { request, revision, tempDir }) {
   }
 }
 
-/** Only enrich a locally validated snapshot; the provider never sees goal text, identity or receipt. */
-export async function enrichDraftReply(parsed, { request, revision, taskId, roadLookup, signal, allowMultipart = false }) {
-  const { draft } = await executePlanTrip({ request, proposal: parsed.proposal }, {
-    revision, taskId, roadLookup: (binding, options) => {
-      if (signal.aborted) return null;
-      return roadLookup(binding, { signal: AbortSignal.any([signal, options.signal]), allowMultipart });
-    },
-  });
+function compactDraft(draft, allowMultipart) {
   // The previous Android wire budget is 16 KiB. Omit oversized legs, not
   // original stops or small usable segments; never truncate a provider path.
   const compact = { ...draft, legs: draft.legs.map(({ fromPlaceId, toPlaceId, mode }) => ({
@@ -103,4 +96,23 @@ export async function enrichDraftReply(parsed, { request, revision, taskId, road
     }
   }
   return compact;
+}
+
+/** Only enrich a locally validated snapshot; the provider never sees goal text, identity or receipt. */
+export async function enrichDraftReply(parsed, { request, revision, taskId, roadLookup, signal, allowMultipart = false, onProgress }) {
+  const proposalText = JSON.stringify(parsed.proposal);
+  const { draft } = await executePlanTrip({ request, proposal: parsed.proposal }, {
+    revision, taskId, roadLookup: (binding, options) => {
+      if (signal.aborted) return null;
+      return roadLookup(binding, { signal: AbortSignal.any([signal, options.signal]), allowMultipart });
+    },
+    // Publish each settled leg only after the same validation and wire-size
+    // cap as the final draft; unfinished legs stay unavailable in the
+    // snapshot, so an overall deadline keeps finished roads, nothing more.
+    ...(onProgress && { onTrustedRoadResults: (trustedRoadResults) => {
+      onProgress(compactDraft(
+        buildPlanTripDraft({ request, proposalText, revision, trustedRoadResults }), allowMultipart));
+    } }),
+  });
+  return compactDraft(draft, allowMultipart);
 }
