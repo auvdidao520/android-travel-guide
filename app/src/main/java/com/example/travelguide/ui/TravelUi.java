@@ -600,6 +600,13 @@ public final class TravelUi {
         lens.setTintAlpha(.45f);
         lens.bind((ViewGroup) backdrop);
         lens.setElevation(dp(host, 5));
+        // The lens does not reliably measure a MATCH_PARENT child under
+        // wrap_content; seed its minimum size from the content so
+        // wrap-content callers (state pill, chips) get real bounds.
+        int unspecified = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        content.measure(unspecified, unspecified);
+        lens.setMinimumWidth(content.getMeasuredWidth());
+        lens.setMinimumHeight(content.getMeasuredHeight());
         lens.addView(content, new FrameLayout.LayoutParams(-1, -1));
         return lens;
     }

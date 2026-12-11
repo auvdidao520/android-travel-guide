@@ -160,7 +160,11 @@ jobs:
             read -r x y <<< "$pos"
             adb shell input tap "$x" "$y"
           }
-          find_text '高德地图未配置'
+          if ! find_text '高德地图未配置'; then
+            echo '--- ui hierarchy at failure ---'
+            cat /tmp/ui.xml || true
+            exit 1
+          fi
           # The dock is icon-only; each control still exposes a useful accessible name.
           python - <<'PY'
           from xml.etree import ElementTree as ET
