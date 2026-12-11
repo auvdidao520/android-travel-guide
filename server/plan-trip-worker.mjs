@@ -7,7 +7,7 @@ import { MAP_DRAFT_FILENAME, MAX_DRAFT_ARTIFACT_BYTES } from './plan-trip-reply.
 const tool = {
   name: 'plan_trip',
   description: 'Build an editable map draft for this task’s original travel request. '
-    + 'Reorder the original selected place IDs, include a mode between consecutive stops, '
+    + 'For edits, keep the already-visited IDs first in the original saved order, then reorder only unvisited selected IDs. Include each ID once and a mode between adjacent stops; '
     + 'then include the returned artifact in task_report. Do not supply identity, coordinates or paths.',
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['stops', 'modes', 'notes'],

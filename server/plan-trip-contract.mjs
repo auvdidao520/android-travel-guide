@@ -72,16 +72,15 @@ function stopsAndModes(text, { places, locked }) {
       || !Array.isArray(proposal.notes) || proposal.notes.length > 5
       || !proposal.notes.every((note) => shortText(note, 180))) fail();
   const unused = new Map(places.map((stop) => [stop.placeId, stop]));
-  const lockedIds = new Set(locked.map(({ placeId }) => placeId));
-  let nextLocked = 0;
-  const stops = proposal.stops.map((row) => {
+  const stops = proposal.stops.map((row, index) => {
     const withNote = fields(row, ['placeId', 'note']);
     if (!(fields(row, ['placeId']) || (withNote && shortText(row.note, 180)))) fail();
     const stop = unused.get(row.placeId);
     if (!stop) fail();
     unused.delete(row.placeId);
-    if (lockedIds.has(stop.placeId)) {
-      if (locked[nextLocked++]?.placeId !== stop.placeId || (withNote && stop.note !== row.note)) fail();
+    // Completed stops are the immutable prefix; only upcoming stops may be reordered.
+    if (index < locked.length) {
+      if (locked[index].placeId !== stop.placeId || (withNote && stop.note !== row.note)) fail();
       return { ...stop, lockedVisited: true };
     }
     return { ...stop, ...(withNote ? { note: row.note } : {}), lockedVisited: false };
