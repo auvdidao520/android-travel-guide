@@ -356,3 +356,27 @@ test('a timed-out receipt aborts provider requests and an old result cannot sett
   await sleep(15);
   await expect(s.status(latest), 202, waiting);
 });
+
+test('multipart road negotiation stays bound to the original receipt, without changing legacy output', async (t) => {
+  const parts=[[[120.14,30.25],[120.142,30.252]],[[120.143,30.253],[120.15,30.27]]];
+  const seen=[];
+  const s=await scenario(t,{roadLookup(binding,{allowMultipart}){
+    seen.push(allowMultipart);
+    return binding.mode==='walk'?{...binding,geometryParts:parts,durationSeconds:420}:null;
+  }});
+  const newVersion='amap-v5-parts';
+  for(const [version,ready] of [[optIn,false],[newVersion,true]]){
+    const authorization=key();
+    await expect(s.start(authorization,roadRequest,undefined,version),202,waiting);
+    const event=s.events.at(-1);
+    await expect(s.start(authorization,roadRequest,undefined,ready?optIn:newVersion),409,{error:'trip_request_mismatch'});
+    assert.equal((await s.mark(event)).ok,true);
+    const done=await s.complete(event,{proposal:proposedRoute});
+    assert.equal(done.received.ok,true);
+    await expect(finished(s,authorization),200,{draft:{...done.draft,legs:[
+      ready?{...done.draft.legs[0],status:'ready',geometryParts:parts,durationSeconds:420}:{...done.draft.legs[0],status:'unavailable'},
+      {...done.draft.legs[1],status:'unavailable'},
+    ]}});
+  }
+  assert.deepEqual(seen,[false,false,true,true]);
+});

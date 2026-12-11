@@ -23,6 +23,7 @@ const manifest = {
 const maxBody = 8 * 1024;
 const ROAD_HEADER = 'x-travel-route-evidence';
 const ROAD_VERSION = 'amap-v5';
+const ROAD_PARTS_VERSION = 'amap-v5-parts';
 function respond(res, status, body, nativeMilestone) {
   if (res.writableEnded || res.destroyed) return;
   res.writeHead(status, {
@@ -91,10 +92,10 @@ export function createBridge({
       const key = asyncDraft ? receiptKey(req.headers.authorization) : undefined;
       if (asyncDraft && !key) throw new RequestFault(400, 'invalid_trip_receipt');
       const roadHeader = draftRequest && req.headers[ROAD_HEADER];
-      if (roadHeader && (!asyncDraft || roadHeader !== ROAD_VERSION)) {
+      if (roadHeader && (!asyncDraft || ![ROAD_VERSION, ROAD_PARTS_VERSION].includes(roadHeader))) {
         throw new RequestFault(400, 'invalid_trip_route_evidence');
       }
-      const wantsRoadEvidence = roadHeader === ROAD_VERSION;
+      const roadEvidence = roadHeader || null;
       req.setTimeout(8_000, () => req.destroy());
       const body = await bodyJson(req);
       if (draftRequest) validatePlanTripRequest(body);
@@ -102,7 +103,7 @@ export function createBridge({
       req.setTimeout(0);
       if (res.destroyed) return;
       // The same receipt cannot change representation on a retry.
-      const receiptInput = key && { itinerary, wantsRoadEvidence };
+      const receiptInput = key && { itinerary, roadEvidence };
       const known = key && receipts.find(key, receiptInput);
       if (known) return respond(res, known.status, known.body);
       if (!accepting) throw new RequestFault(503, 'connector_not_accepting');
@@ -115,7 +116,8 @@ export function createBridge({
       const receipt = key ? receipts.reserve(key, receiptInput, id) : undefined;
       const timer = setTimeout(() => settle(504, { error: 'ovsa_timeout' }), receipt ? asyncTimeoutMs : timeoutMs);
       const slot = pending = { id, res: receipt ? undefined : res, timer, receipt, revision,
-        roadAbort: wantsRoadEvidence && roadLookup ? new AbortController() : null,
+        roadAbort: roadEvidence && roadLookup ? new AbortController() : null,
+          allowMultipart: roadEvidence === ROAD_PARTS_VERSION,
         ...(draftRequest ? { request: itinerary } : { places: itinerary.places }) };
       if (!receipt) {
         res.once('close', () => {
@@ -169,7 +171,7 @@ export function createBridge({
     try {
       draft = await enrichDraftReply(parsed, {
         request: slot.request, revision: slot.revision, taskId, roadLookup,
-        signal: slot.roadAbort.signal,
+        signal: slot.roadAbort.signal, allowMultipart: slot.allowMultipart,
       });
     } catch {
       // The artifact was already validated; preserve its stops if enriching fails.

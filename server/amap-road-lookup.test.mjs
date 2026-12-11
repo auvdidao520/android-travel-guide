@@ -83,3 +83,16 @@ test('stop reading oversized and HTTP-error bodies; hide credential-bearing exce
   });
   assert.equal(await lookup(trip, {}), null);
 });
+
+test('preserve separated provider lines only for clients accepting multipart roads', async () => {
+  const x = response();
+  x.route.paths[0].steps[1].polyline = '120.145,30.262;120.15,30.27';
+  const lookup = createAmapRoadLookup({apiKey:'fixture-only',fetchImpl:()=>Response.json(x)});
+  assert.equal(await lookup(trip,{}), null);
+  assert.deepEqual(await lookup(trip,{allowMultipart:true}), {
+    ...trip, durationSeconds:420,
+    geometryParts:[[[120.14,30.25],[120.143,30.261]],[[120.145,30.262],[120.15,30.27]]],
+  });
+  x.route.paths[0].steps[1].polyline = '120.14,93;120.15,30.27';
+  assert.equal(await lookup(trip,{allowMultipart:true}),null);
+});
