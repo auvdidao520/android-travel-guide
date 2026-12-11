@@ -647,7 +647,24 @@ public final class ItineraryActivity extends Activity {
         // old-direction road at once and are re-queried when the map shows
         // them. Cancelling returns above, leaving the drawn trip untouched.
         TripMapPreview.publishEdited(edit);
+        // Changed legs now show their pending road state in the session
+        // too, not only on the map (#162).
+        syncRoadRows();
         showBottom();
+    }
+
+    /**
+     * Re-labels session rows from the retained map draft's leg results:
+     * a changed leg's fresh road query resolves on the map page, and
+     * returning here must show its mode and real duration (or the
+     * explicit unavailable) instead of leaving the leg unlabelled
+     * forever (#162). A preview that is not this route syncs nothing.
+     */
+    private void syncRoadRows() {
+        if (plannedRoute == null || rows == null) return;
+        ArrayList<PlanRow> synced = PlanRow.withRoadResults(
+                plannedRoute, rows, TripMapPreview.retained());
+        if (synced != null) rows = synced;
     }
 
     private static ArrayList<PlanRow> planRows(OvsaClient.Plan plan, List<OvsaClient.Poi> source) {
@@ -994,6 +1011,11 @@ public final class ItineraryActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         screenResumed = true;
+        // A road query that landed while the map page was foreground
+        // updates the session labels on return (#162).
+        ArrayList<PlanRow> before = rows;
+        syncRoadRows();
+        if (rows != before && lastRequest != null) render();
     }
     @Override protected void onPause() {
         screenResumed = false;

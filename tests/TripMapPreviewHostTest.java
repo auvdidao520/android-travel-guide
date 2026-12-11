@@ -226,7 +226,7 @@ final class TripMapPreviewHostTest {
             List.of(new TripMapPreview.Point(30.22, 120.10),
                     new TripMapPreview.Point(30.25, 120.15)));
         check(TripMapPreview.publishRoadResult(editedTrip,
-                editedTrip.pendingRoads().get(0), List.of(lineBA)),
+                editedTrip.pendingRoads().get(0), List.of(lineBA), 600),
             "issue 123: queried road result accepted");
         var merged = TripMapPreview.take();
         check(merged != null && merged.lines().equals(List.of(lineBA))
@@ -236,13 +236,13 @@ final class TripMapPreviewHostTest {
             "issue 123: queried road drawn for the new direction only, "
                 + "delivered once as the pending trip");
         check(!TripMapPreview.publishRoadResult(editedTrip,
-                new TripMapPreview.Leg("a", "b", true, true), List.of(lineBA)),
+                new TripMapPreview.Leg("a", "b", true, true), List.of(lineBA), 600),
             "issue 123: stale old-direction road result rejected");
         var lineAC = new TripMapPreview.Line("a", "c", false,
             List.of(new TripMapPreview.Point(30.25, 120.15),
                     new TripMapPreview.Point(30.24, 120.10)));
         check(TripMapPreview.publishRoadResult(merged,
-                merged.pendingRoads().get(0), List.of(lineAC)),
+                merged.pendingRoads().get(0), List.of(lineAC), 900),
             "issue 123: second queried road result accepted");
         var completed = TripMapPreview.take();
         check(completed != null && completed.pendingRoads().isEmpty()
@@ -314,7 +314,7 @@ final class TripMapPreviewHostTest {
         // and returns only acceptance), so the foreground listener sees the
         // merged trip once and nothing is left pending for a second redraw.
         check(TripMapPreview.publishRoadResult(foreground.get(1),
-                new TripMapPreview.Leg("b", "a", true, true), List.of(lineBA))
+                new TripMapPreview.Leg("b", "a", true, true), List.of(lineBA), 600)
             && foreground.size() == 3
             && foreground.get(2).lines().equals(List.of(lineBA))
             && TripMapPreview.take() == null,
@@ -324,7 +324,7 @@ final class TripMapPreviewHostTest {
         // pending and is consumed exactly once when the page returns.
         TripMapPreview.unlisten(foregroundListener);
         check(TripMapPreview.publishRoadResult(foreground.get(2),
-                new TripMapPreview.Leg("a", "c", false, true), List.of(lineAC))
+                new TripMapPreview.Leg("a", "c", false, true), List.of(lineAC), 900)
             && foreground.size() == 3,
             "issue 147: road result while away is not delivered to the old page");
         TripMapPreview.listen(foregroundListener);
@@ -347,7 +347,7 @@ final class TripMapPreviewHostTest {
             "issue 147: superseding edit published");
         var currentEdit = TripMapPreview.take();
         check(!TripMapPreview.publishRoadResult(staleEdit,
-                new TripMapPreview.Leg("b", "a", true, true), List.of(lineBA))
+                new TripMapPreview.Leg("b", "a", true, true), List.of(lineBA), 600)
             && TripMapPreview.take() == null
             && TripMapPreview.retained() == currentEdit,
             "issue 147: late result for superseded edit delivers nothing");

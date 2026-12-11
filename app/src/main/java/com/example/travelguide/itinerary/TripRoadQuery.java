@@ -60,7 +60,7 @@ public final class TripRoadQuery {
             // trip to the foreground map listener, or leaves it pending for
             // the next resume. Forwarding it here as well redrew the same
             // result twice (#147).
-            TripMapPreview.publishRoadResult(trip, leg, List.copyOf(road));
+            TripMapPreview.publishRoadResult(trip, leg, List.copyOf(road), result.seconds());
         });
         Runnable expire = () -> callback.accept(RouteEstimate.UNAVAILABLE);
         timeout.set(expire);

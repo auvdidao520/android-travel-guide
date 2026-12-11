@@ -40,9 +40,18 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
      * drawn for the leg (public transit). {@code roadPending} marks a leg changed
      * by an edit whose fresh road still has to be queried before it can be drawn;
      * legs of the original draft are never pending, so a pending/unavailable
-     * original road is not silently re-queried.
+     * original road is not silently re-queried. {@code roadSeconds} is the
+     * queried road's real duration so the session can label the leg with the
+     * same result the map draws (#162): positive when a road was found,
+     * negative when a fresh query found none, zero when no duration is known
+     * yet (never queried, or the original draft carried no road).
      */
-    public record Leg(String fromId,String toId,Boolean walking,boolean roadPending) {}
+    public record Leg(String fromId,String toId,Boolean walking,boolean roadPending,
+            long roadSeconds) {
+        public Leg(String fromId,String toId,Boolean walking,boolean roadPending) {
+            this(fromId,toId,walking,roadPending,0);
+        }
+    }
 
     /** Receives a published preview while the map page is in the foreground. */
     public interface Listener { void onTrip(TripMapPreview trip); }
@@ -73,7 +82,8 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
             PlanTripClient.Leg leg=i<draft.legs().size()?draft.legs().get(i):null;
             RouteEstimate.Mode mode=leg==null?null:leg.mapMode();
             legs.add(new Leg(from.id,to.id,
-                mode==null?null:mode==RouteEstimate.Mode.WALK,false));
+                mode==null?null:mode==RouteEstimate.Mode.WALK,false,
+                leg!=null&&leg.road()!=null?leg.road().seconds():0));
             if(leg==null||leg.road()==null||mode==null)continue;
             for(var part:leg.road().lines()){
                 List<Point> points=new ArrayList<>(part.size());
@@ -144,9 +154,10 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
             if(oldFrom!=null&&oldTo!=null
                 &&oldFrom.latitude==from.latitude&&oldFrom.longitude==from.longitude
                 &&oldTo.latitude==to.latitude&&oldTo.longitude==to.longitude){
-                // Keep a still-pending road pending: a second edit before the
-                // fresh query lands must not strand the leg without a road.
-                return new Leg(leg.fromId(),leg.toId(),leg.walking(),leg.roadPending());
+                // Keep the leg as it stands: a still-pending road stays
+                // pending (a second edit before the fresh query lands must
+                // not strand it), and a queried duration stays labelled.
+                return leg;
             }
             return null;
         }
@@ -172,24 +183,31 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
      * map a second time and redraw it twice (#147). Returns whether the
      * result was accepted.
      */
-    static boolean publishRoadResult(TripMapPreview expected,Leg leg,List<Line> road) {
+    static boolean publishRoadResult(TripMapPreview expected,Leg leg,List<Line> road,
+            long roadSeconds) {
         TripMapPreview current=pending.get();
         if(current==null)current=retained.get();
         if(current==null||expected==null||current.route()!=expected.route())return false;
-        TripMapPreview next=current.withRoad(leg,road);
+        TripMapPreview next=current.withRoad(leg,road,roadSeconds);
         if(next==null)return false;
         retained.set(next);
         publish(next);
         return true;
     }
 
-    /** This trip with one pending leg resolved (empty road = query unavailable). */
-    TripMapPreview withRoad(Leg leg,List<Line> road) {
+    /**
+     * This trip with one pending leg resolved (empty road = query
+     * unavailable). The duration rides along so the session label and
+     * the drawn road come from the same answer (#162); an unavailable
+     * answer records a negative duration, never an invented time.
+     */
+    TripMapPreview withRoad(Leg leg,List<Line> road,long roadSeconds) {
         List<Leg> nextLegs=new ArrayList<>(legs.size());
         boolean resolved=false;
         for(Leg current:legs){
             if(current.equals(leg)&&current.roadPending()){
-                nextLegs.add(new Leg(current.fromId(),current.toId(),current.walking(),false));
+                nextLegs.add(new Leg(current.fromId(),current.toId(),current.walking(),false,
+                    road.isEmpty()||roadSeconds<=0?-1:roadSeconds));
                 resolved=true;
             }else nextLegs.add(current);
         }
