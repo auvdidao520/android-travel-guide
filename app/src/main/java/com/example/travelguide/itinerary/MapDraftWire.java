@@ -15,6 +15,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Map drafts from real selected POIs only. A leg may carry trusted road evidence
@@ -65,22 +67,54 @@ final class MapDraftWire {
         }
     }
 
+    enum Stage { CREATED, STARTED }
+
+    static final class NativeTask {
+        private static final Pattern HEADER = Pattern.compile("(t[0-9]{1,6}) (created|started)");
+        final String id;
+        final Stage stage;
+
+        private NativeTask(String id, Stage stage) {
+            this.id = id;
+            this.stage = stage;
+        }
+
+        private static NativeTask parse(String value) {
+            if (value == null || value.length() > 15) return null;
+            Matcher match = HEADER.matcher(value);
+            if (!match.matches()) return null;
+            return new NativeTask(match.group(1), "created".equals(match.group(2)) ? Stage.CREATED : Stage.STARTED);
+        }
+
+        static NativeTask advance(NativeTask current, NativeTask candidate) {
+            if (candidate == null) return current;
+            if (current == null) return candidate;
+            return current.id.equals(candidate.id) && current.stage == Stage.CREATED && candidate.stage == Stage.STARTED
+                ? candidate : current;
+        }
+    }
+
     static final class Step {
         final Reply reply;
         final int waitMs;
-        private Step(Reply reply, int waitMs) { this.reply = reply; this.waitMs = waitMs; }
+        final NativeTask nativeTask;
+        private Step(Reply reply, int waitMs, NativeTask nativeTask) {
+            this.reply = reply;
+            this.waitMs = waitMs;
+            this.nativeTask = nativeTask;
+        }
     }
 
-    static Step step(String raw, int status, String retryAfter, ItineraryRoute selected)
+    static Step step(String raw, int status, String retryAfter, String taskHeader, ItineraryRoute selected)
             throws JSONException, OvsaClient.Failure {
-        if (status == 200) return new Step(parse(raw, selected), 0);
+        if (status == 200) return new Step(parse(raw, selected), 0, null);
         if (status != 202) throw badPlan();
         JSONObject root = parseObject(raw);
         fields(root, "state");
         if (!"awaiting_reply".equals(root.get("state"))) throw badPlan();
         int seconds = retryAfter != null && retryAfter.matches("[1-9][0-9]?")
             ? Math.min(15, Integer.parseInt(retryAfter)) : 2;
-        return new Step(null, seconds * 1_000);
+        return new Step(null, seconds * 1_000, NativeTask.parse(taskHeader));
     }
 
     static String request(ItineraryRoute selected, String goal) throws JSONException {

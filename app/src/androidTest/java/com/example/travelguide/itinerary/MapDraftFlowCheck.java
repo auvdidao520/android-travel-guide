@@ -51,11 +51,17 @@ final class MapDraftFlowCheck {
 
             submit(chat, "旋转及重连");
             waitFor(chat, "已受理，等待行程草案…", false);
-            chat = recreate(chat);
+            require(fixtureStatus("POST", "native-created") == 204, "real Connector accepts the scripted creation notice");
+            String created = "工单 t1 已建立，等待 Worker 接手…";
+            waitFor(chat, created, false);
             require(fixtureStatus("POST", "begin-reconnect") == 204, "drop polling connections");
-            waitFor(chat, "连接中断，正在查询同一回执…", false);
+            chat = recreate(chat);
+            waitFor(chat, created + "\n连接中断，正在查询同一回执…", false);
             require(fixtureStatus("GET", "rotated-once") == 200, "recreating chat cannot start a second HTTP POST");
-            require(fixtureStatus("POST", "finish-rotation") == 204, "reconnect and release the same native draft");
+            require(fixtureStatus("POST", "native-started") == 204, "resume polling after the worker notice");
+            waitFor(chat, "工单 t1 的 Worker 已接手，等待行程草案…", false);
+            require(fixtureStatus("POST", "finish-rotation") == 204, "release the same native draft");
+            require(fixtureStatus("GET", "rotated-once") == 200, "milestones did not create another submission");
             waitFor(chat, "Vika 地图草案", false);
             require(entries(app).isEmpty(), "recovered drafts are not saved automatically");
 

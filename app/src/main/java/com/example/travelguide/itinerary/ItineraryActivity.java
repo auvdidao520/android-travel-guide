@@ -497,8 +497,15 @@ public final class ItineraryActivity extends Activity {
 
     private String loadingLabel() {
         if (asyncDraft == null) return waitText();
+        MapDraftWire.NativeTask task = asyncDraft.nativeTask();
+        String milestone = task == null ? null : "工单 " + task.id
+            + (task.stage == MapDraftWire.Stage.CREATED ? " 已建立，等待 Worker 接手…" : " 的 Worker 已接手，等待行程草案…");
+        if (receiptProgress == AsyncMapDraft.Progress.RECONNECTING) {
+            String reconnect = "连接中断，正在查询同一回执…";
+            return milestone == null ? reconnect : milestone + "\n" + reconnect;
+        }
+        if (milestone != null) return milestone;
         if (receiptProgress == AsyncMapDraft.Progress.ACCEPTED) return "已受理，等待行程草案…";
-        if (receiptProgress == AsyncMapDraft.Progress.RECONNECTING) return "连接中断，正在查询同一回执…";
         return "正在提交行程请求…";
     }
 

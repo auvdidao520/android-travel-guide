@@ -206,7 +206,7 @@ public final class OvsaClient {
     private MapDraftWire.Step draftReceiptStep(URL target, byte[] request, ItineraryRoute selected, String receipt)
             throws Failure {
         return exchange(target, request, receipt, 8_000,
-            (json, code, retry) -> MapDraftWire.step(json, code, retry, selected));
+            (json, code, retry, taskHeader) -> MapDraftWire.step(json, code, retry, taskHeader, selected));
     }
 
     private byte[] mapDraftRequest(ItineraryRoute selected, String goal) throws Failure {
@@ -219,10 +219,12 @@ public final class OvsaClient {
     }
 
     private interface Decoder<T> { T read(String json) throws JSONException, Failure; }
-    private interface HttpDecoder<T> { T read(String json, int status, String retryAfter) throws JSONException, Failure; }
+    private interface HttpDecoder<T> {
+        T read(String json, int status, String retryAfter, String taskHeader) throws JSONException, Failure;
+    }
 
     private <T> T exchange(byte[] request, Decoder<T> decoder) throws Failure {
-        return exchange(endpoint, request, null, totalMs, (json, status, retryAfter) -> decoder.read(json));
+        return exchange(endpoint, request, null, totalMs, (json, status, retryAfter, taskHeader) -> decoder.read(json));
     }
 
     private <T> T exchange(URL target, byte[] request, String receipt, int budgetMs, HttpDecoder<T> decoder)
@@ -261,7 +263,11 @@ public final class OvsaClient {
                 throw new Failure(Problem.INVALID_REPLY, status);
             }
             try (InputStream in = connection.getInputStream()) {
-                return decoder.read(readResponse(in, connection, deadline, readMs), status, connection.getHeaderField("Retry-After"));
+                // Only a pending GET on the original receipt can carry a native milestone.
+                String taskHeader = request == null && receipt != null && status == 202
+                    ? connection.getHeaderField("X-Travel-Native-Task") : null;
+                return decoder.read(readResponse(in, connection, deadline, readMs), status,
+                    connection.getHeaderField("Retry-After"), taskHeader);
             }
         } catch (Failure failure) {
             throw failure;
