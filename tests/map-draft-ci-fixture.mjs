@@ -24,8 +24,23 @@ createServer(async (req, res) => {
     }
     const request = JSON.parse(raw);
     const stops = request.selectedPlaces.map(({ placeId }) => ({ placeId })).reverse();
+    if (request.goal === '道路已返回' && stops.length) stops[0] = { ...stops[0], note: '先看湖边日落' };
     const proposalText = JSON.stringify({ stops, modes: stops.slice(1).map(() => 'walk'), notes: [] });
-    const draft = buildPlanTripDraft({ request, proposalText, revision: randomUUID() });
+    const revision = randomUUID();
+    // '道路已返回' exercises the ready-leg contract: trusted evidence for the first
+    // leg, and evidence that fails validation for the second (when present), which
+    // the contract reports as unavailable. Other goals stay pending.
+    const byId = new Map(request.selectedPlaces.map((place) => [place.placeId, place]));
+    const evidence = (index, durationSeconds) => {
+      const from = byId.get(stops[index].placeId), to = byId.get(stops[index + 1].placeId);
+      const endpoint = ({ placeId, longitude, latitude }) => ({ placeId, longitude, latitude });
+      return { revision, coordinateSystem: 'GCJ-02', from: endpoint(from), to: endpoint(to),
+        mode: 'walk', status: 'ready',
+        geometry: [[from.longitude, from.latitude], [to.longitude, to.latitude]], durationSeconds };
+    };
+    const trustedRoadResults = request.goal !== '道路已返回' || stops.length < 2 ? []
+      : [evidence(0, 1500), ...(stops.length > 2 ? [evidence(1, 0)] : [])];
+    const draft = buildPlanTripDraft({ request, proposalText, revision, trustedRoadResults });
     if (request.goal === '旧请求') {
       await new Promise((done) => {
         const limit = setTimeout(done, 12000);

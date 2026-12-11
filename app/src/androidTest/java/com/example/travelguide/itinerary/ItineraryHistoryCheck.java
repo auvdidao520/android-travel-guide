@@ -158,6 +158,15 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 require(!store.updateRoute(1, original.toJson(), original), "old history is not treated as editable");
                 store.save("demo", "", "sample", true, original);
                 require(store.list().get(0).route == null, "demo cannot persist coordinate markers");
+                require(store.contains("ignored", "", "A then B, original ETA 09:00", false, edited),
+                    "contains finds the landed save so a recreated page can reconcile");
+                require(!store.saveOnce("ignored", "", "A then B, original ETA 09:00", false, edited),
+                    "re-saving the identical trip after recreation must not duplicate it");
+                int before = store.list().size();
+                require(store.saveOnce("ignored", "", "another snapshot", false, edited)
+                    && !store.saveOnce("ignored", "", "another snapshot", false, edited)
+                    && store.list().size() == before + 1,
+                    "saveOnce inserts a new trip exactly once");
             }
             try (DeviceItineraryStore store = new DeviceItineraryStore(target, database)) {
                 var updated = store.get(id);

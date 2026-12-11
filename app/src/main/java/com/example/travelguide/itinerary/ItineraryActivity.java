@@ -40,6 +40,7 @@ public final class ItineraryActivity extends Activity {
     private static final String REQUEST = "requested_preferences";
     private static final String SAMPLE_PLACES = "sample_places";
     private static final String SAVED = "saved_fingerprint";
+    private static final String PENDING_SAVE = "pending_save_fingerprint";
     private static final String DRAFT = "draft_preferences";
     private static final List<String> SAMPLE = Arrays.asList("西湖", "灵隐寺", "龙井村");
     private static final String SAMPLE_REQUEST = "我有半天，想少走路，顺路吃点东西。";
@@ -70,6 +71,10 @@ public final class ItineraryActivity extends Activity {
     private String lastRequest;
     private ItineraryRoute selectedRoute, plannedRoute;
     private String savedFingerprint;
+    // Fingerprint of an accepted save whose completion has not been observed by
+    // this instance; survives recreation so the new instance can reconcile.
+    private String pendingSaveFingerprint;
+    private boolean reconcilingSave;
 
     public static void chooseFrom(Activity from, List<String> names, List<String> ids,
             List<ItineraryRoute.Stop> coordinateCandidates) {
@@ -210,9 +215,11 @@ public final class ItineraryActivity extends Activity {
             if (plannedRoute != null) draftRevision = state.getString(REVISION);
             error = state.getString(ERROR);
             savedFingerprint = state.getString(SAVED);
+            pendingSaveFingerprint = state.getString(PENDING_SAVE);
             composer.setText(state.getString(DRAFT, ""));
         }
         render();
+        reconcilePendingSave();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -235,6 +242,7 @@ public final class ItineraryActivity extends Activity {
         rows = null;
         error = null;
         savedFingerprint = null;
+        pendingSaveFingerprint = null;
         composer.setText("");
         render();
     }
@@ -245,6 +253,7 @@ public final class ItineraryActivity extends Activity {
         state.putString(REQUEST, lastRequest);
         state.putString(REVISION, draftRevision);
         state.putString(SAVED, savedFingerprint);
+        state.putString(PENDING_SAVE, pendingSaveFingerprint);
         state.putStringArrayList(PLAN, rows);
         state.putBoolean(DEMO, demoPlan);
         if (plannedRoute != null) state.putString(PLANNED_ROUTE, plannedRoute.toJson());
@@ -277,6 +286,7 @@ public final class ItineraryActivity extends Activity {
         lastRequest = text;
         draftRevision = null;
         savedFingerprint = null;
+        pendingSaveFingerprint = null;
         rows = null;
         plannedRoute = null;
         error = null;
@@ -328,10 +338,10 @@ public final class ItineraryActivity extends Activity {
                         .planMapDraft(selected, text);
                     route = draft.route;
                     revision = draft.revision;
-                    formatted = draftRows(route);
+                    formatted = draftRows(draft);
                     for (String note : draft.notes) formatted.add("提示：" + note);
                 } else {
-                    OvsaClient client = endpoint.startsWith("http://")
+                    OvsaClient client = endpoint.regionMatches(true, 0, "http://", 0, 7)
                         ? OvsaClient.forDemo(endpoint, BuildConfig.DEBUG) : OvsaClient.forHttps(endpoint);
                     OvsaClient.Plan plan = client.plan(pois, text);
                     formatted = planRows(plan, pois);
@@ -375,6 +385,29 @@ public final class ItineraryActivity extends Activity {
         return result;
     }
 
+    /** Stop names with each stop's note and the recommended mode for the leg that follows it. */
+    private static ArrayList<String> draftRows(MapDraftWire.Reply draft) {
+        ArrayList<String> result = new ArrayList<>();
+        List<ItineraryRoute.Stop> stops = draft.route.stops();
+        for (int i = 0; i < stops.size(); i++) {
+            result.add(stops.get(i).name);
+            String note = draft.stopNotes.get(i);
+            if (note != null) result.add("提示：" + note);
+            if (i < draft.legs.size()) result.add(legLine(draft.legs.get(i)));
+        }
+        return result;
+    }
+
+    private static String legLine(MapDraftWire.Leg leg) {
+        String mode = "walk".equals(leg.mode) ? "步行"
+            : "publicTransit".equals(leg.mode) ? "公共交通" : "打车";
+        if ("ready".equals(leg.status)) {
+            long minutes = Math.max(1, Math.round(leg.durationSeconds / 60.0));
+            return "建议" + mode + " · 约 " + minutes + " 分钟";
+        }
+        return "建议" + mode + ("unavailable".equals(leg.status) ? " · 道路暂不可用" : " · 道路待确认");
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != EDIT_DRAFT || result != RESULT_OK || loading) return;
@@ -409,7 +442,7 @@ public final class ItineraryActivity extends Activity {
         replies.removeAllViews();
         LinearLayout context = panel(TINT);
         context.addView(label(samplePlaces ? "示例地点" : "从地图带入", 12, ACCENT, true));
-        add(context, label(String.join("  ·  ", places), 16, INK, true), 4);
+        add(context, label(contextTitle(), 16, INK, true), 4);
         replies.addView(context);
 
         if (lastRequest == null) {
@@ -450,7 +483,7 @@ public final class ItineraryActivity extends Activity {
         plan.addView(label(demoPlan ? "行程卡  /  本地示例" : draftRevision == null ? "OVSA 行程建议" : "Vika 地图草案", 12, ACCENT, true));
         add(plan, label(demoPlan ? "半日游排版示例" : "行程安排", 21, INK, true), 6);
         if (demoPlan) add(plan, label("这是一份固定示例，不是模型生成或实时导航结果。", 13, MUTED, false), 6);
-        else if (draftRevision != null) add(plan, label("高德道路与用时未随草案返回。", 13, MUTED, false), 6);
+        else if (draftRevision != null) add(plan, label("出行方式与道路状态见每段标注。", 13, MUTED, false), 6);
         int stopNumber = 0;
         for (String line : rows) {
             if (line.startsWith("建议") || line.startsWith("提示：")) {
@@ -482,16 +515,63 @@ public final class ItineraryActivity extends Activity {
             add(plan, edit, 12);
         }
         Button save = button(alreadySaved ? "已保存" : "保存行程", false);
-        save.setEnabled(!alreadySaved);
+        save.setEnabled(!alreadySaved && !reconcilingSave);
         Button editControl = edit;
         save.setOnClickListener(v -> saveCurrent(save, editControl));
         add(plan, save, 12);
         add(replies, plan, 13);
     }
 
+    /** Title of the plan as it currently stands: the (possibly edited) route wins over the original selection. */
+    private String currentTitle() {
+        return plannedRoute != null ? plannedRoute.title() : String.join(" · ", places);
+    }
+
+    private String contextTitle() {
+        if (plannedRoute == null) return String.join("  ·  ", places);
+        List<String> names = new ArrayList<>();
+        for (ItineraryRoute.Stop stop : plannedRoute.stops()) names.add(stop.name);
+        return String.join("  ·  ", names);
+    }
+
     private String currentFingerprint() {
-        return String.join(" · ", places) + "\n" + lastRequest + "\n" + String.join("\n", rows)
+        return currentTitle() + "\n" + lastRequest + "\n" + String.join("\n", rows)
             + (plannedRoute == null ? "" : "\n" + plannedRoute.toJson());
+    }
+
+    /**
+     * After recreation, an accepted save may already have landed while its completion
+     * callback was dropped with the old instance. Check the store before offering
+     * 保存 again; if it has not landed yet, saveOnce still prevents a duplicate row.
+     */
+    private void reconcilePendingSave() {
+        String pending = pendingSaveFingerprint;
+        if (pending == null || pending.equals(savedFingerprint) || rows == null
+                || !pending.equals(currentFingerprint())) return;
+        String title = currentTitle(), request = lastRequest, plan = String.join("\n", rows);
+        boolean demo = demoPlan;
+        ItineraryRoute route = plannedRoute;
+        reconcilingSave = true;
+        render();
+        historyIo.execute(() -> {
+            boolean stored;
+            try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
+                stored = store.contains(title, request, plan, demo, route);
+            } catch (RuntimeException error) {
+                stored = false;
+            }
+            boolean found = stored;
+            runOnUiThread(() -> {
+                reconcilingSave = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (found && pending.equals(pendingSaveFingerprint)
+                        && pending.equals(currentFingerprint())) {
+                    savedFingerprint = pending;
+                    pendingSaveFingerprint = null;
+                }
+                render();
+            });
+        });
     }
 
     private void saveCurrent(Button entry, Button edit) {
@@ -499,16 +579,17 @@ public final class ItineraryActivity extends Activity {
         if (edit != null) edit.setEnabled(false);
         long generation = requestGeneration;
         String request = lastRequest;
-        String title = String.join(" · ", places);
+        String title = currentTitle();
         String plan = String.join("\n", rows);
         boolean demo = demoPlan;
         ItineraryRoute route = plannedRoute;
         String fingerprint = currentFingerprint();
+        pendingSaveFingerprint = fingerprint;
         historyIo.execute(() -> {
             boolean done = false;
             String status = "行程已保存到「我的」。";
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                store.save(title, request, plan, demo, route);
+                store.saveOnce(title, request, plan, demo, route);
                 done = true;
             } catch (RuntimeException error) {
                 status = "暂时无法保存行程，请重试。";
@@ -516,6 +597,7 @@ public final class ItineraryActivity extends Activity {
             boolean saved = done;
             String message = status;
             runOnUiThread(() -> {
+                if (fingerprint.equals(pendingSaveFingerprint)) pendingSaveFingerprint = null;
                 if (isFinishing() || isDestroyed() || generation != requestGeneration) return;
                 if (saved) {
                     savedFingerprint = fingerprint;
