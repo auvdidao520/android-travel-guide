@@ -10,6 +10,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -24,6 +25,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * not end the session. The client retries the GET on the original receipt,
  * never resends the POST, and still returns the final draft with its road.
  * A real terminal status (cancelled 410, failed 502) is not retried.
+ *
+ * Regression check for issue #125: rotating while the plan-trip ticket is
+ * still awaiting its reply destroys and recreates the Activity in the same
+ * process. The retained request must keep polling the original receipt --
+ * exactly one POST, same Authorization -- and deliver the final draft to
+ * the recreated instance, including when recreation lands while the POST
+ * response is still in flight.
  */
 final class PlanTripClientHostTest {
     private static int assertions;
@@ -91,6 +99,24 @@ final class PlanTripClientHostTest {
         stalledPollRecoversOnOriginalReceipt();
         terminalStatusIsNotRetried(410);
         terminalStatusIsNotRetried(502);
+        // Issue #126: terminal 502s are classified by the server's error
+        // code, not lumped together as a damaged reply. An owner stop and
+        // an explicit "cannot plan" are not INVALID_REPLY; a damaged reply
+        // still is; a native final failure is temporarily unavailable.
+        terminalCodeClassifies("plan_trip_stopped", OvsaClient.Problem.STOPPED);
+        terminalCodeClassifies("plan_trip_unavailable", OvsaClient.Problem.PLAN_UNAVAILABLE);
+        terminalCodeClassifies("ovsa_reply_too_large", OvsaClient.Problem.INVALID_REPLY);
+        terminalCodeClassifies("invalid_ovsa_reply", OvsaClient.Problem.INVALID_REPLY);
+        terminalCodeClassifies("plan_trip_failed", OvsaClient.Problem.UNAVAILABLE);
+        terminalCodeClassifies("connector_pipe_failed", OvsaClient.Problem.UNAVAILABLE);
+        // An unknown or malformed error body keeps the status fallback.
+        terminalCodeClassifies("terminal", OvsaClient.Problem.INVALID_REPLY);
+        stalledPostRecoversOnOriginalReceipt();
+        droppedPostRecoversOnOriginalReceipt();
+        explicitSubmitRejectionIsNotPolled();
+        stalledPostUnknownReceiptIsNotClaimedAccepted();
+        rotationResumesOriginalReceipt();
+        recreationDuringSubmitDoesNotResendPost();
 
         System.out.println("PASS_PLAN_TRIP_CLIENT " + assertions + " assertions");
     }
@@ -126,8 +152,8 @@ final class PlanTripClientHostTest {
             }
         });
         try {
-            var draft = new PlanTripClient(endpoint(server), true)
-                .plan(twoStops(), "慢慢逛", stage -> { });
+            var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
             check(posts.get() == 1, "the POST is submitted exactly once");
             check(gets.get() == 2, "the stalled GET is retried once, got " + gets.get());
             check(submittedReceipt.get() != null
@@ -165,7 +191,8 @@ final class PlanTripClientHostTest {
         try {
             OvsaClient.Failure failure = null;
             try {
-                new PlanTripClient(endpoint(server), true).plan(twoStops(), "慢慢逛", stage -> { });
+                new AsyncPlanTrip(twoStops(), "慢慢逛").await(
+                    new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
             } catch (OvsaClient.Failure expected) {
                 failure = expected;
             }
@@ -173,6 +200,309 @@ final class PlanTripClientHostTest {
                 "terminal " + terminal + " surfaces as a failure");
             check(posts.get() == 1 && gets.get() == 1,
                 "terminal " + terminal + " is not retried and the POST is not resent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+
+    /** Issue #125: POST accepted, first GET still 202, then the owning
+     *  Activity is destroyed for rotation. The recreated instance resumes
+     *  the retained request: no second POST, same receipt, draft delivered. */
+    private static void rotationResumesOriginalReceipt() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        AtomicReference<String> submittedReceipt = new AtomicReference<>();
+        AtomicReference<String> polledReceipt = new AtomicReference<>();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                submittedReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else if (gets.incrementAndGet() == 1) {
+                polledReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                exchange.getResponseHeaders().set("X-Travel-Native-Task", "t7 started");
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                polledReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var client = new PlanTripClient(endpoint(server), true);
+            AsyncPlanTrip request = new AsyncPlanTrip(twoStops(), "慢慢逛");
+            AtomicBoolean alive = new AtomicBoolean(true);
+            AtomicReference<PlanTripClient.Draft> delivered = new AtomicReference<>();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread polling = new Thread(() -> {
+                try {
+                    delivered.set(request.await(client, alive::get, stage -> { }));
+                } catch (Throwable error) {
+                    failure.set(error);
+                }
+            });
+            polling.start();
+            long waitDeadline = System.currentTimeMillis() + 10_000;
+            while (gets.get() < 1 && System.currentTimeMillis() < waitDeadline) Thread.sleep(25);
+            check(posts.get() == 1 && gets.get() >= 1,
+                "ticket submitted once and polling before rotation");
+
+            // Rotation destroys the owner; its polling winds down undelivered.
+            alive.set(false);
+            polling.join(5_000);
+            check(!polling.isAlive(), "polling stops after the owner is destroyed");
+            check(failure.get() == null, "stopping for rotation is not an error: " + failure.get());
+            check(delivered.get() == null, "no draft is delivered to the destroyed owner");
+            check("t7 started".equals(request.stage()),
+                "the retained request keeps the last task stage for the recreated page");
+
+            // The recreated Activity resumes the same retained request.
+            var draft = request.await(client, () -> true, stage -> { });
+            check(posts.get() == 1, "rotation does not resend the POST, got " + posts.get());
+            check(submittedReceipt.get() != null
+                    && submittedReceipt.get().equals(polledReceipt.get()),
+                "the recreated instance polls the original receipt");
+            check(draft != null && draft.route().stops().stream().map(stop -> stop.id).toList()
+                    .equals(List.of("A", "B")),
+                "the recreated instance receives the final draft");
+            check(draft.legs().get(0).road() != null
+                    && draft.legs().get(0).road().seconds() == 600,
+                "the recreated instance receives the draft road");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #125: recreation lands while the POST response is still in
+     *  flight. The recreated instance must wait for that submission and
+     *  poll its receipt instead of submitting a second ticket. */
+    private static void recreationDuringSubmitDoesNotResendPost() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                Thread.sleep(1_500);
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var client = new PlanTripClient(endpoint(server), true);
+            AsyncPlanTrip request = new AsyncPlanTrip(twoStops(), "慢慢逛");
+            AtomicBoolean alive = new AtomicBoolean(true);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread first = new Thread(() -> {
+                try {
+                    request.await(client, alive::get, stage -> { });
+                } catch (Throwable error) {
+                    failure.set(error);
+                }
+            });
+            first.start();
+            long waitDeadline = System.currentTimeMillis() + 10_000;
+            while (posts.get() < 1 && System.currentTimeMillis() < waitDeadline) Thread.sleep(25);
+            check(posts.get() == 1, "the POST is in flight before recreation");
+            alive.set(false);
+            var draft = request.await(client, () -> true, stage -> { });
+            first.join(5_000);
+            check(failure.get() == null, "the destroyed owner ends cleanly: " + failure.get());
+            check(posts.get() == 1,
+                "recreation during submit does not resend the POST, got " + posts.get());
+            check(gets.get() >= 1 && draft != null
+                    && draft.route().stops().size() == 2,
+                "the recreated instance polls the in-flight ticket to its draft");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #124: the POST is accepted but its 202 body stalls past the
+     *  6 s read timeout. The client must GET the original receipt (the
+     *  server can already answer it) instead of reporting TIMED_OUT, and
+     *  must not submit a second POST. */
+    private static void stalledPostRecoversOnOriginalReceipt() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        AtomicReference<String> submittedReceipt = new AtomicReference<>();
+        AtomicReference<String> polledReceipt = new AtomicReference<>();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                submittedReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                // Accepted, but only part of the 202 body arrives before
+                // the response stalls past the client's read timeout.
+                byte[] partial = "{\"state\":\"awaiting".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(202, partial.length + 32);
+                exchange.getResponseBody().write(partial);
+                exchange.getResponseBody().flush();
+                Thread.sleep(8_000);
+                exchange.close();
+            } else {
+                gets.incrementAndGet();
+                polledReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            check(posts.get() == 1, "stalled POST is submitted exactly once");
+            check(gets.get() == 1, "stalled POST is followed by one receipt GET, got " + gets.get());
+            check(submittedReceipt.get() != null
+                    && submittedReceipt.get().equals(polledReceipt.get()),
+                "the GET after a stalled POST uses the submitted receipt");
+            check(draft.route().stops().stream().map(stop -> stop.id).toList()
+                    .equals(List.of("A", "B")),
+                "draft recovered after a stalled POST keeps both stops");
+            var road = draft.legs().get(0).road();
+            check(road != null && road.seconds() == 600 && road.lines().size() == 2,
+                "draft recovered after a stalled POST keeps the road");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #124: same uncertainty when the POST connection drops
+     *  mid-body instead of stalling; only the receipt GET may follow. */
+    private static void droppedPostRecoversOnOriginalReceipt() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                byte[] partial = "{\"state\":\"awaiting".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(202, partial.length + 32);
+                exchange.getResponseBody().write(partial);
+                exchange.getResponseBody().flush();
+                exchange.close();
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            check(posts.get() == 1 && gets.get() == 1,
+                "dropped POST is not resent; the original receipt is queried once");
+            check(draft.route().stops().size() == 2,
+                "draft recovered after a dropped POST keeps both stops");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #124: an explicit HTTP rejection of the submission is a
+     *  definite outcome; it surfaces at once with no receipt GET. */
+    private static void explicitSubmitRejectionIsNotPolled() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 429, "{\"error\":\"busy\"}");
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            OvsaClient.Failure failure = null;
+            try {
+                new AsyncPlanTrip(twoStops(), "慢慢逛").await(
+                    new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            } catch (OvsaClient.Failure expected) {
+                failure = expected;
+            }
+            check(failure != null && failure.status == 429
+                    && failure.problem == OvsaClient.Problem.BUSY,
+                "explicit submit rejection surfaces immediately");
+            check(posts.get() == 1 && gets.get() == 0,
+                "explicit submit rejection is not polled and not resent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #124: if the stalled POST never landed, the receipt GET
+     *  says so (404); that answer surfaces instead of a false claim
+     *  that the task was accepted or a bare timeout. */
+    private static void stalledPostUnknownReceiptIsNotClaimedAccepted() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                byte[] partial = "{\"state\":\"awaiting".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(202, partial.length + 32);
+                exchange.getResponseBody().write(partial);
+                exchange.getResponseBody().flush();
+                Thread.sleep(8_000);
+                exchange.close();
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 404, "{\"error\":\"unknown receipt\"}");
+            }
+        });
+        try {
+            OvsaClient.Failure failure = null;
+            try {
+                new AsyncPlanTrip(twoStops(), "慢慢逛").await(
+                    new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            } catch (OvsaClient.Failure expected) {
+                failure = expected;
+            }
+            check(failure != null && failure.status == 404,
+                "unknown receipt after a stalled POST surfaces as 404, got "
+                    + (failure == null ? "no failure" : failure.problem + "/" + failure.status));
+            check(posts.get() == 1 && gets.get() == 1,
+                "unknown receipt is queried once and the POST is not resent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #126: one terminal 502 with the given error code must surface
+     *  as exactly the expected problem, without retrying the receipt. */
+    private static void terminalCodeClassifies(String code, OvsaClient.Problem expected)
+            throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 502, "{\"error\":\"" + code + "\"}");
+            }
+        });
+        try {
+            OvsaClient.Failure failure = null;
+            try {
+                new AsyncPlanTrip(twoStops(), "慢慢逛").await(
+                    new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            } catch (OvsaClient.Failure caught) {
+                failure = caught;
+            }
+            check(failure != null && failure.status == 502 && failure.problem == expected,
+                code + " classifies as " + expected + ", got "
+                    + (failure == null ? "no failure" : failure.problem + "/" + failure.status));
+            check(posts.get() == 1 && gets.get() == 1,
+                code + " is terminal: not retried, POST not resent");
         } finally {
             server.stop(0);
         }

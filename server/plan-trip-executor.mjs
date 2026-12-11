@@ -54,8 +54,10 @@ export async function executePlanTrip(input, trustedContext) {
       || Array.isArray(input.proposal)) {
     throw new RequestFault(400, 'invalid_plan_trip_tool_input');
   }
-  const { taskId, revision, roadLookup, timeoutMs = DEFAULT_ROAD_TIMEOUT_MS } = trustedContext ?? {};
+  const { taskId, revision, roadLookup, timeoutMs = DEFAULT_ROAD_TIMEOUT_MS,
+    onTrustedRoadResults } = trustedContext ?? {};
   if (!validPlaceId(taskId) || !shortText(revision, 128) || (roadLookup !== undefined && typeof roadLookup !== 'function')
+      || (onTrustedRoadResults !== undefined && typeof onTrustedRoadResults !== 'function')
       || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_ROAD_TIMEOUT_MS) {
     throw new TypeError('invalid plan_trip tool context');
   }
@@ -72,9 +74,16 @@ export async function executePlanTrip(input, trustedContext) {
   const initial = buildPlanTripDraft({ request, proposalText, revision });
   if (roadLookup === undefined || !initial.legs.length) return { taskId, draft: initial };
   // The builder enforces 1–3 stops, so there are at most two outstanding lookups.
+  // Report each settled leg as it lands: a caller with an overall deadline
+  // can keep a finished leg instead of discarding it with a stalled sibling.
+  const settled = [];
   const trustedRoadResults = await Promise.all(initial.legs.map(({ mode }, i) => queryRoad(Object.freeze({
     taskId, revision, coordinateSystem: initial.coordinateSystem, mode,
     from: endpoint(initial.stops[i]), to: endpoint(initial.stops[i + 1]),
-  }), roadLookup, timeoutMs)));
+  }), roadLookup, timeoutMs).then((result) => {
+    settled[i] = result;
+    try { onTrustedRoadResults?.(settled.filter(Boolean)); } catch { /* Progress never breaks a lookup. */ }
+    return result;
+  })));
   return { taskId, draft: buildPlanTripDraft({ request, proposalText, revision, trustedRoadResults }) };
 }

@@ -113,9 +113,9 @@ CI 安装固定源码的依赖（禁用安装脚本），不会运行实际的�
 
 持原回执发 `GET /api/plan-trip/status` 时，等待中的 HTTP 202 **可选**带回 `X-Travel-Native-Task: t1 created` 或 `t1 started`（`t1` 为示例）。不修改原 JSON 或初始 POST，旧版客户端可以继续使用。错误回执、原请求结束后和无有效里程碑时不返回该头。重复、迟到及旧请求不能回退或串到新请求。Android 此版尚未显示该字段；也不提供实时百分比、取消状态或跨重启恢复。
 
-同一观察者还转发原生工单的**最终失败**：宿主在 `task.reported`（`state=failed`）且工单行已为 `failed` 时，经同一内部动作发 `state=failed`，绑定原消息、工单和版本，不带 Worker 内部错误详情。Connector 据此把原回执结束为 `502 plan_trip_unavailable`（与明确拒绝相同）并立即释放派工槽，下一单可进入；已取消的回执保持 `410`，已收到合法草案的请求不受影响。单轮临时失败会在 TaskManager 内重试或换运行时，不发此通知——`task.turn_completed` 在重试判定之前触发，不能用作最终失败信号。宿主不接入观察者时，最终失败仍只能等原回执超时。用 `node server/check-ovsa-task.mjs /path/to/openviking --async --worker-tool --failure-fixture` 验证临时失败重试不提前结束、永久失败及时结束并释放槽位。
+同一观察者还转发原生工单的**最终失败**：宿主在 `task.reported`（`state=failed`）且工单行已为 `failed` 时，经同一内部动作发 `state=failed`，绑定原消息、工单和版本，不带 Worker 内部错误详情。Connector 据此把原回执结束为 `502 plan_trip_failed`（与明确拒绝的 `plan_trip_unavailable` 区分，手机提示暂时不可用）并立即释放派工槽，下一单可进入；已取消的回执保持 `410`，已收到合法草案的请求不受影响。单轮临时失败会在 TaskManager 内重试或换运行时，不发此通知——`task.turn_completed` 在重试判定之前触发，不能用作最终失败信号。宿主不接入观察者时，最终失败仍只能等原回执超时。用 `node server/check-ovsa-task.mjs /path/to/openviking --async --worker-tool --failure-fixture` 验证临时失败重试不提前结束、永久失败及时结束并释放槽位。
 
-同一观察者还转发所有者在 Vika 端**停止工单**：宿主在 `task.ended`（`status=stopped`）且工单行已为 `stopped` 时，经同一内部动作发 `state=stopped`，绑定原消息、工单和版本，不带停止原因；已启动与未启动（仍排队）的工单都适用。Connector 据此把原回执结束为 `502 plan_trip_unavailable` 并立即释放派工槽，下一单可进入，不再等总时限。临时重试、其他工单的停止、错误消息/版本不结束当前回执；手机端「只取消等待」仍保持 `410`，由原生停止排水释放槽位；已成功交付或已接受待补路的草案不被晚到停止覆盖。用 `node server/check-ovsa-task.mjs /path/to/openviking --async --worker-tool --stopped-fixture` 验证真实 `task_stop` 后回执及时结束并释放槽位、无关工单停止不影响。
+同一观察者还转发所有者在 Vika 端**停止工单**：宿主在 `task.ended`（`status=stopped`）且工单行已为 `stopped` 时，经同一内部动作发 `state=stopped`，绑定原消息、工单和版本，不带停止原因；已启动与未启动（仍排队）的工单都适用。Connector 据此把原回执结束为 `502 plan_trip_stopped`（与无法规划、损坏回包区分，手机提示「此行程已停止」且不引导重试）并立即释放派工槽，下一单可进入，不再等总时限。临时重试、其他工单的停止、错误消息/版本不结束当前回执；手机端「只取消等待」仍保持 `410`，由原生停止排水释放槽位；已成功交付或已接受待补路的草案不被晚到停止覆盖。用 `node server/check-ovsa-task.mjs /path/to/openviking --async --worker-tool --stopped-fixture` 验证真实 `task_stop` 后回执及时结束并释放槽位、无关工单停止不影响。
 
 ### Asynchronous map-draft receipt (local preview)
 

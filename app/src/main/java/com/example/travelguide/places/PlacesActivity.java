@@ -99,7 +99,11 @@ public final class PlacesActivity extends Activity {
         heroContent.setPadding(dp(20), dp(18), dp(20), dp(42));
         TextView title = TravelUi.heading(this, "旅行地点", 28);
         title.setTextColor(TravelUi.WHITE);
-        heroContent.addView(title);
+        LinearLayout titleRow = row();
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(TravelUi.backButton(this, true, this::finish));
+        titleRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        heroContent.addView(titleRow);
         LinearLayout nav = row();
         nav.setPadding(dp(4), dp(4), dp(4), dp(4));
         searchButton = action("地点搜索", this::search);
@@ -175,14 +179,16 @@ public final class PlacesActivity extends Activity {
         weight(actions, mapButton);
         Button itinerary = action("从当前列表选地点排行程", () -> {
             ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
+            ArrayList<String> addresses = new ArrayList<>();
             List<ItineraryRoute.Stop> stops = new ArrayList<>();
             for (Place place : displayed) {
                 names.add(place.name);
                 ids.add(place.id);
+                addresses.add(place.address);
                 ItineraryRoute.Stop stop = place.routeStop();
                 if (stop != null) stops.add(stop);
             }
-            ItineraryActivity.chooseFrom(this, names, ids, stops);
+            ItineraryActivity.chooseFrom(this, names, ids, addresses, stops);
         });
         itinerary.setTextSize(14);
         weight(actions, itinerary);

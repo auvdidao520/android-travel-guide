@@ -261,7 +261,9 @@ public final class AccountActivity extends Activity {
     private void setControlsEnabled(ViewGroup parent, boolean enabled) {
         for (int i = 0; i < parent.getChildCount(); i++) {
             View child = parent.getChildAt(i);
-            if (child instanceof Button || child instanceof EditText || child.hasOnClickListeners())
+            // Busy disables the form, never the way out (#137).
+            if ((child instanceof Button || child instanceof EditText || child.hasOnClickListeners())
+                    && !"返回".equals(child.getContentDescription()))
                 child.setEnabled(enabled);
             if (child instanceof ViewGroup) setControlsEnabled((ViewGroup) child, enabled);
         }
@@ -276,7 +278,11 @@ public final class AccountActivity extends Activity {
         banner.setPadding(dp(22), dp(26), dp(22), dp(26));
         TextView heading = TravelUi.heading(this, title, 28);
         heading.setTextColor(TravelUi.WHITE);
-        banner.addView(heading);
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(TravelUi.backButton(this, true, this::finish));
+        titleRow.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        banner.addView(titleRow);
         LinearLayout.LayoutParams params = row();
         params.bottomMargin = dp(16);
         page.addView(banner, params);

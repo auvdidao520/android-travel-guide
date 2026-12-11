@@ -60,6 +60,7 @@ public final class ItineraryActivity extends Activity {
     private volatile long requestGeneration;
     private String draftRevision;
     private AsyncMapDraft asyncDraft;
+    private AsyncPlanTrip asyncPlan;
     private Future<?> receiptCheck;
     private AsyncMapDraft.Progress receiptProgress;
     private boolean screenResumed;
@@ -89,24 +90,49 @@ public final class ItineraryActivity extends Activity {
     private String saveOperationId;
 
     public static void chooseFrom(Activity from, List<String> names, List<String> ids,
-            List<ItineraryRoute.Stop> coordinateCandidates) {
+            List<String> addresses, List<ItineraryRoute.Stop> coordinateCandidates) {
+        // Only places with a usable coordinate stop may be picked: a
+        // coordinate-less result stays in the ordinary list but is not
+        // offered here, instead of filling a slot and failing at submit
+        // (#129). ordered() also drops IDs whose candidates disagree.
+        // Addresses filter in step with names/IDs so same-name labels
+        // (#128) stay aligned with the rows that survive.
+        LinkedHashSet<String> plannableIds = new LinkedHashSet<>();
+        if (coordinateCandidates != null) for (ItineraryRoute.Stop stop : coordinateCandidates) {
+            if (stop != null && ItineraryRoute.ordered(coordinateCandidates,
+                    List.of(stop.id)) != null) plannableIds.add(stop.id);
+        }
+        var plannable = PlannablePlaces.filter(names, ids, addresses, plannableIds);
         // Deduped by original ID: the same place listed twice must not be
         // pickable twice, while same-name branches each keep a row (#87).
-        var offered = PlaceSelection.options(names, ids, 30);
+        // Every candidate is offered and the dialog list scrolls to reach
+        // them all; only the number chosen is capped, at 3 (#127). Rows
+        // render labels (name + address on a name collision, #128); picked
+        // values below stay the real names/IDs.
+        var offered = PlaceSelection.options(plannable.names(), plannable.ids(),
+            plannable.addresses());
         ArrayList<String> options = offered.names();
+        ArrayList<String> labels = offered.labels();
         ArrayList<String> originals = offered.ids() != null ? offered.ids()
             : new ArrayList<>(java.util.Collections.nCopies(options.size(), null));
         if (options.size() < 3) {
+            String reason = plannable.excludedNoCoordinate() > 0
+                ? "当前列表只有 " + options.size() + " 个带坐标、可规划的地点，另有 "
+                    + plannable.excludedNoCoordinate()
+                    + " 个地点没有可用坐标，不能排进行程。先搜索或收藏满 3 个带坐标的真实地点。"
+                : "先搜索或收藏 3 个带坐标的真实地点。";
             new AlertDialog.Builder(from).setTitle("还没有可选地点")
-                .setMessage("先搜索或收藏 3 个真实地点。")
+                .setMessage(reason)
                 .setPositiveButton("返回", null)
                 .show();
             return;
         }
         LinkedHashSet<Integer> chosen = new LinkedHashSet<>();
         AlertDialog dialog = new AlertDialog.Builder(from)
-            .setTitle("选择 3 个地点")
-            .setMultiChoiceItems(options.toArray(new String[0]), null, (d, index, checked) -> {
+            .setTitle(plannable.excludedNoCoordinate() > 0
+                ? "选择 3 个地点（已隐藏 " + plannable.excludedNoCoordinate() + " 个无坐标地点）"
+                : "选择 3 个地点")
+            .setMultiChoiceItems(labels.toArray(new String[0]), null, (d, index, checked) -> {
                 AlertDialog shown = (AlertDialog) d;
                 if (!checked) chosen.remove(index);
                 else if (chosen.size() < 3) chosen.add(index);
@@ -209,7 +235,7 @@ public final class ItineraryActivity extends Activity {
         page.addView(composerWrap, composerSpace);
         View tabs = TravelUi.tabs(this, TravelUi.Tab.CHAT);
         TravelUi.dock(this, page, tabs);
-        TravelUi.inset(this, page, tabs);
+        TravelUi.inset(this, page);
         send.setOnClickListener(v -> submit());
         composer.setOnEditorActionListener((v, action, event) -> {
             if (action != EditorInfo.IME_ACTION_SEND) return false;
@@ -239,13 +265,19 @@ public final class ItineraryActivity extends Activity {
         if (retained instanceof AsyncMapDraft && lastRequest != null
                 && lastRequest.equals(((AsyncMapDraft) retained).goal)) {
             resumeDraftReceipt((AsyncMapDraft) retained);
+        } else if (retained instanceof AsyncPlanTrip && lastRequest != null
+                && lastRequest.equals(((AsyncPlanTrip) retained).goal)) {
+            // Rotation while the plan-trip ticket was still awaiting its
+            // reply: keep polling the original receipt, never resubmit (#125).
+            resumePlanReceipt((AsyncPlanTrip) retained);
         } else render();
         reconcilePendingSave();
     }
 
     @Override public Object onRetainNonConfigurationInstance() {
         // Receipts live in this process only; do not put them into the saved Bundle.
-        return asyncDraft;
+        // At most one receipt flow is active at a time (PlannerEntry decides).
+        return asyncPlan != null ? asyncPlan : asyncDraft;
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -267,6 +299,7 @@ public final class ItineraryActivity extends Activity {
         requestGeneration++;
         if (receiptCheck != null) receiptCheck.cancel(true);
         asyncDraft = null;
+        asyncPlan = null;
         receiptCheck = null;
         receiptProgress = null;
         loading = false;
@@ -291,10 +324,12 @@ public final class ItineraryActivity extends Activity {
         state.putString(SAVE_OPERATION, saveOperationId);
         state.putStringArrayList(PLAN, encodeRows(rows));
         if (plannedRoute != null) state.putString(PLANNED_ROUTE, plannedRoute.toJson());
-        state.putString(ERROR, asyncDraft != null ? "此设备已无法继续查询上次回执，未重新发送。"
+        state.putString(ERROR, asyncDraft != null || asyncPlan != null
+            ? "此设备已无法继续查询上次回执，未重新发送。"
             : loading ? "请求已中断，请重试。" : error);
         String input = composer.getText().toString();
-        state.putString(DRAFT, loading && asyncDraft == null && input.isEmpty() ? lastRequest : input);
+        state.putString(DRAFT, loading && asyncDraft == null && asyncPlan == null
+            && input.isEmpty() ? lastRequest : input);
         super.onSaveInstanceState(state);
     }
 
@@ -373,7 +408,12 @@ public final class ItineraryActivity extends Activity {
             composer.setError("请先在出行页选择 3 个可定位的真实地点。");
             return;
         }
-        final long requestId = ++sequence;
+        if (async) {
+            begin(text);
+            resumePlanReceipt(new AsyncPlanTrip(selection, text));
+            return;
+        }
+        ++sequence;
         begin(text);
         long generation = ++requestGeneration;
         loading = true;
@@ -382,16 +422,9 @@ public final class ItineraryActivity extends Activity {
             if (generation != requestGeneration) return; // Do not send plans already replaced while queued.
             ArrayList<PlanRow> formatted = null;
             ItineraryRoute route = null;
-            PlanTripClient.Draft draft = null;
             String revision = null, failure = null;
             try {
-                if (async) {
-                    var client = new PlanTripClient(draftEndpoint, BuildConfig.DEBUG);
-                    draft = client.plan(selection, text, stage -> runOnUiThread(() -> showStage(requestId, stage)));
-                    formatted = draft.rows();
-                    route = draft.route();
-                    revision = draft.revision();
-                } else if (nativeDraft) {
+                if (nativeDraft) {
                     MapDraftWire.Reply reply = OvsaClient.forMapDraft(mapDraftEndpoint, BuildConfig.DEBUG)
                         .planMapDraft(selected, text);
                     route = reply.route;
@@ -413,13 +446,8 @@ public final class ItineraryActivity extends Activity {
                 failure = planFailure(f, false);
             } catch (IllegalArgumentException f) {
                 failure = "行程服务地址不正确。";
-            } catch (java.io.IOException f) {
-                failure = "暂时连不上行程服务。";
-            } catch (InterruptedException cancelled) {
-                Thread.currentThread().interrupt();
-                return;
             }
-            finishPlan(generation, text, formatted, route, revision, failure, draft);
+            finishPlan(generation, text, formatted, route, revision, failure);
         });
     }
 
@@ -459,6 +487,40 @@ public final class ItineraryActivity extends Activity {
         });
     }
 
+    private void resumePlanReceipt(AsyncPlanTrip request) {
+        asyncPlan = request;
+        taskStage = request.stage();
+        final long requestId = ++sequence;
+        long generation = ++requestGeneration;
+        loading = true;
+        error = null;
+        showBottom();
+        receiptCheck = planIo.submit(() -> {
+            if (generation != requestGeneration) return;
+            try {
+                var client = new PlanTripClient(draftEndpoint, BuildConfig.DEBUG);
+                // isDestroyed stops this instance's polling after recreation or
+                // exit; the recreated instance resumes the same receipt, and
+                // startOnce serialization keeps the POST from being resent.
+                PlanTripClient.Draft draft = request.await(client,
+                    () -> generation == requestGeneration && !isDestroyed()
+                        && !Thread.currentThread().isInterrupted(),
+                    stage -> runOnUiThread(() -> showStage(requestId, stage)));
+                if (draft == null) return;
+                finishPlan(generation, request.goal, draft.rows(), draft.route(),
+                    draft.revision(), null, draft);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            } catch (OvsaClient.Failure failure) {
+                finishPlan(generation, request.goal, null, null, null, planFailure(failure, true));
+            } catch (IllegalArgumentException invalid) {
+                finishPlan(generation, request.goal, null, null, null, "行程服务地址不正确。");
+            } catch (java.io.IOException unreachable) {
+                finishPlan(generation, request.goal, null, null, null, "暂时连不上行程服务。");
+            }
+        });
+    }
+
     private boolean current(long generation) {
         return !isFinishing() && !isDestroyed() && generation == requestGeneration;
     }
@@ -476,6 +538,7 @@ public final class ItineraryActivity extends Activity {
             planJob = null;
             taskStage = null;
             asyncDraft = null;
+            asyncPlan = null;
             receiptProgress = null;
             receiptCheck = null;
             rows = formatted;
@@ -499,6 +562,10 @@ public final class ItineraryActivity extends Activity {
         switch (failure.problem) {
             case BUSY: return "行程服务正忙，稍后再试。";
             case TIMED_OUT: return receipt ? "等待已超时，任务可能仍在执行。未重新发送。" : "这次规划超时了。";
+            case STOPPED: return "此行程已停止。";
+            case PLAN_UNAVAILABLE: return "这次无法规划出合适的行程，请调整地点或需求后再试。";
+            case CANCELLED: return "已取消等待此行程。";
+            case UNAVAILABLE: return "行程服务暂时不可用，请稍后再试。";
             case INVALID_REPLY: return "行程返回不完整，请重试。";
             case INVALID_REQUEST: return "地点或偏好不符合要求。";
             default: return "暂时连不上行程服务。";
@@ -580,6 +647,10 @@ public final class ItineraryActivity extends Activity {
         plannedRoute = edit;
         // Recommendations for the original order are no longer current.
         rows = draftRows(edit);
+        // The map gets the same edited route (#123): changed legs lose their
+        // old-direction road at once and are re-queried when the map shows
+        // them. Cancelling returns above, leaving the drawn trip untouched.
+        TripMapPreview.publishEdited(edit);
         showBottom();
     }
 

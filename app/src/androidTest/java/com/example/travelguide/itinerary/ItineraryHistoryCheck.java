@@ -11,12 +11,14 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
+import com.example.travelguide.accounts.AccountActivity;
 import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.places.LocalTravelChecks;
 
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
@@ -52,7 +54,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 report.putString("result", "PASS_SEED_LOGIN");
             } else {
                 checkIsolation();
-                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT PASS_HISTORY_PAGING PASS_READONLY_DAY_ROUTE PASS_SAVE_OPERATION_DEDUPE");
+                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT PASS_HISTORY_PAGING PASS_READONLY_DAY_ROUTE PASS_SAVE_OPERATION_DEDUPE PASS_SECONDARY_BACK");
             }
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
@@ -129,6 +131,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             ItineraryVisitStoreCheck.run(context);
             checkDayLayout(context);
             checkReadOnlyRoute(context);
+            checkSecondaryBack(context);
             checkFileCopy(context);
         } finally {
             Arrays.fill(password, '\0');
@@ -393,6 +396,16 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             waitFor(page, v -> v instanceof TextView
                     && "保存顺序和地点".contentEquals(((TextView) v).getText()) && v.isEnabled(),
                 "ordinary route edit enables saving");
+            // #137: the in-page back arrow reuses onBackPressed, so leaving
+            // with unsaved edits asks first instead of finishing outright.
+            View back = find(page, v -> "返回".equals(String.valueOf(v.getContentDescription())));
+            require(back != null, "map route page offers in-page back");
+            runOnMainSync(() -> require(back.performClick(), "tap in-page back with unsaved route"));
+            SystemClock.sleep(500);
+            require(!page.isFinishing(), "unsaved route back asks before leaving");
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+            SystemClock.sleep(300);
+            require(!page.isFinishing(), "dismissing the confirm keeps editing");
         } finally {
             if (page != null) {
                 Activity open = page;
@@ -402,6 +415,74 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 SQLiteDatabase db = store.getWritableDatabase();
                 db.delete("trips", "id IN (?,?)",
                     new String[]{Long.toString(scheduledId), Long.toString(ordinaryId)});
+            }
+        }
+    }
+
+    /**
+     * Issue #137: secondary pages carry a top-left back arrow and no main
+     * dock. The day-layout page is the clean-exit half here (the map route
+     * dirty-confirm half lives in checkReadOnlyRoute): tapping back with no
+     * unsaved edits leaves the page.
+     */
+    private void checkSecondaryBack(Context context) {
+        String suffix = Long.toString(System.nanoTime(), 36).replace("-", "a");
+        long id = seedRoute(context, "返回" + suffix, "back" + suffix, false);
+        Activity page = null;
+        try {
+            page = startActivitySync(new Intent(context, ItineraryDaysActivity.class)
+                .putExtra("day_trip", id)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(page, v -> v instanceof TextView
+                    && "分天安排".contentEquals(((TextView) v).getText()),
+                "day layout page opens");
+            require(find(page, v -> "对话".equals(String.valueOf(v.getContentDescription()))) == null,
+                "day layout page has no main dock");
+            View back = find(page, v -> "返回".equals(String.valueOf(v.getContentDescription())));
+            require(back != null, "day layout page offers in-page back");
+            Activity open = page;
+            runOnMainSync(() -> require(back.performClick(), "tap in-page back on day layout"));
+            long expires = SystemClock.elapsedRealtime() + 5_000;
+            while (!open.isFinishing() && SystemClock.elapsedRealtime() < expires)
+                SystemClock.sleep(50);
+            require(open.isFinishing(), "clean day layout back leaves the page");
+        } finally {
+            if (page != null && !page.isFinishing()) {
+                Activity open = page;
+                runOnMainSync(open::finish);
+            }
+            try (DeviceItineraryStore store = new DeviceItineraryStore(context)) {
+                SQLiteDatabase db = store.getWritableDatabase();
+                db.delete("trips", "id = ?", new String[]{Long.toString(id)});
+            }
+        }
+
+        // Account half: the hero back arrow exists in every account state
+        // (loading, guest, profile) and busy form disabling must not
+        // disable it; tapping it leaves the page.
+        Activity account = null;
+        try {
+            account = startActivitySync(new Intent(context, AccountActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(account, v -> "返回".equals(String.valueOf(v.getContentDescription())),
+                "account page offers in-page back");
+            // The async account load re-renders the hero once; let it land
+            // so the click hits the live button, not the loading one.
+            SystemClock.sleep(1_500);
+            View accountBack = find(account,
+                v -> "返回".equals(String.valueOf(v.getContentDescription())));
+            require(accountBack != null && accountBack.isEnabled(),
+                "account back stays enabled");
+            Activity openAccount = account;
+            runOnMainSync(() -> require(accountBack.performClick(), "tap account back"));
+            long accountExpires = SystemClock.elapsedRealtime() + 5_000;
+            while (!openAccount.isFinishing() && SystemClock.elapsedRealtime() < accountExpires)
+                SystemClock.sleep(50);
+            require(openAccount.isFinishing(), "account back leaves the page");
+        } finally {
+            if (account != null && !account.isFinishing()) {
+                Activity openAccount = account;
+                runOnMainSync(openAccount::finish);
             }
         }
     }
@@ -468,16 +549,32 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 store.save("existing", "慢慢走", "09:00 地点甲\n11:00 地点乙", false, route);
                 var first = store.list().get(0);
                 require(store.updateRoute(first.id, first.routeJson, route.move(1, 0)), "prepare edited entry");
-                var trip = ItineraryExchange.decode(ItineraryExchange.encode(store.get(first.id).forExchange()));
+                // Issue #132: the export must carry visit progress, and importing
+                // it must restore the marks on the copy without touching the source.
+                require(Set.of("B").equals(store.setVisited(first.id, store.get(first.id).routeJson, "B", true)),
+                    "mark first stop visited");
+                var trip = ItineraryExchange.decode(ItineraryExchange.encode(
+                    store.get(first.id).forExchange(store.visits(first.id))));
+                require(trip.visited.equals(Set.of("B")), "export file carries the visit mark");
                 copy = store.importCopy(trip);
                 require(copy > first.id && store.list().size() == 2, "import creates a new local row");
                 require(store.get(first.id).route.stops().get(0).id.equals("B"), "source row unchanged");
+                require(store.visits(copy).equals(Set.of("B")), "imported copy keeps visit progress");
+                var copyProgress = new ItineraryVisitProgress(store.get(copy).route, store.visits(copy));
+                require(copyProgress.visited == 1 && copyProgress.next.id.equals("A"),
+                    "imported copy progress is 1/2 with the second stop next");
+                require(store.visits(first.id).equals(Set.of("B")), "source progress unaffected by import");
+                // A version-1 file (no marks) still imports, with empty progress.
+                long plainCopy = store.importCopy(ItineraryExchange.decode(
+                    ItineraryExchange.encode(store.get(first.id).forExchange())));
+                require(store.visits(plainCopy).isEmpty(), "unmarked import starts with no progress");
+                require(store.visits(first.id).equals(Set.of("B")), "source progress unaffected by plain import");
                 byte[] corrupted = {1, 2, 3};
                 try {
                     store.importCopy(ItineraryExchange.decode(corrupted));
                     throw new AssertionError("corrupted import should fail");
                 } catch (ItineraryExchange.BadFile expected) {
-                    require(store.list().size() == 2, "validation failure makes no DB write");
+                    require(store.list().size() == 3, "validation failure makes no DB write");
                 }
             }
             try (DeviceItineraryStore store = new DeviceItineraryStore(target, database)) {
@@ -486,6 +583,8 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     && imported.preferences.equals("慢慢走")
                     && imported.snapshot.equals("09:00 地点甲\n11:00 地点乙"),
                     "rebuilt database keeps the exact structured and text content");
+                require(store.visits(copy).equals(Set.of("B")),
+                    "rebuilt database keeps the imported visit progress");
             }
         } finally { target.deleteDatabase(database); }
     }

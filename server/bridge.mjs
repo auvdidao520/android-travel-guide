@@ -195,18 +195,26 @@ export function createBridge({
     if (res) respond(res, status, result);
   }
 
+  // Keep legs that already settled ready (validated and size-capped by the
+  // enriching snapshot); degrade only unfinished legs, stripping any road
+  // evidence from them rather than fabricating or half-keeping a route.
+  function degradedDraft(draft) {
+    return { ...draft, legs: draft.legs.map((leg) => leg.status === 'ready' ? leg
+      : { fromPlaceId: leg.fromPlaceId, toPlaceId: leg.toPlaceId, mode: leg.mode, status: 'unavailable' }) };
+  }
+
   function expire() {
     if (!pending) return;
     if (pending.enriching && pending.acceptedDraft) {
       // A compliant draft was already confirmed before the deadline; only
       // the optional road lookup is unfinished. Deliver the confirmed
-      // stops, degrade every leg to unavailable (never fabricate road
-      // evidence), and let settle() abort the provider calls. Without a
-      // confirmed draft the original timeout still applies.
+      // stops and any leg that already finished, degrade the rest to
+      // unavailable (never fabricate road evidence), and let settle()
+      // abort the provider calls. Without a confirmed draft the original
+      // timeout still applies.
       const { acceptedDraft } = pending;
       lastDeliveredId = pending.id;
-      settle(200, { draft: { ...acceptedDraft,
-        legs: acceptedDraft.legs.map((leg) => ({ ...leg, status: 'unavailable' })) } });
+      settle(200, { draft: degradedDraft(acceptedDraft) });
       return;
     }
     settle(504, { error: 'ovsa_timeout' });
@@ -214,13 +222,24 @@ export function createBridge({
 
   async function finishRoadDraft(slot, parsed, taskId) {
     let { draft } = parsed;
+    let progressed = false;
     try {
       draft = await enrichDraftReply(parsed, {
         request: slot.request, revision: slot.revision, taskId, roadLookup,
         signal: slot.roadAbort.signal, allowMultipart: slot.allowMultipart,
+        // Track the latest settled-leg snapshot on the slot so expire()
+        // can deliver finished legs at the overall deadline instead of
+        // discarding them with a stalled sibling lookup.
+        onProgress(snapshot) {
+          if (pending !== slot) return;
+          progressed = true;
+          slot.acceptedDraft = snapshot;
+        },
       });
     } catch {
-      // The artifact was already validated; preserve its stops if enriching fails.
+      // The artifact was already validated; preserve its stops if enriching
+      // fails, plus any leg that had already settled ready.
+      if (progressed) draft = degradedDraft(slot.acceptedDraft);
     }
     if (pending !== slot) return; // The receipt ended while the provider ran.
     lastDeliveredId = slot.id;
@@ -272,11 +291,15 @@ export function createBridge({
               } else {
                 // The native task ended failed or was stopped by its owner,
                 // with no draft or final reply: end only this receipt and
-                // free the dispatch slot now, the same terminal result as an
-                // explicit refusal. A phone-cancelled receipt keeps its 410;
-                // settle() preserves it while draining the slot.
+                // free the dispatch slot now. Keep the two apart in the
+                // error code (and from an explicit plan_trip_unavailable
+                // refusal) so the phone can say "此行程已停止" for an owner
+                // stop instead of blaming the reply. A phone-cancelled
+                // receipt keeps its 410; settle() preserves it while
+                // draining the slot.
                 lastDeliveredId = pending.id;
-                settle(502, { error: 'plan_trip_unavailable' }, true);
+                settle(502, { error: req.payload.input.state === 'stopped'
+                  ? 'plan_trip_stopped' : 'plan_trip_failed' }, true);
               }
             } else {
               result = recordTripMilestone(pending, req.payload.input);

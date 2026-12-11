@@ -70,7 +70,52 @@ final class AsyncMapDraftHostTest {
         } finally {
             server.stop(0);
         }
+        // Issue #126: a stopped (or finally failed) native task ends the
+        // receipt with its own classification, never as a damaged reply,
+        // and is not retried as a transient network fault.
+        terminalReceiptClassifies("plan_trip_stopped", OvsaClient.Problem.STOPPED);
+        terminalReceiptClassifies("plan_trip_failed", OvsaClient.Problem.UNAVAILABLE);
         System.out.println("PASS_ASYNC_MAP_DRAFT " + assertions + " assertions");
+    }
+
+    private static void terminalReceiptClassifies(String code, OvsaClient.Problem expected)
+            throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/plan-trip", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            boolean post = "POST".equals(exchange.getRequestMethod());
+            if (post) posts.incrementAndGet(); else gets.incrementAndGet();
+            byte[] body = (post ? "{\"state\":\"awaiting_reply\"}"
+                : "{\"error\":\"" + code + "\"}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("Retry-After", "1");
+            exchange.sendResponseHeaders(post ? 202 : 502, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/api/plan-trip";
+            var a = new ItineraryRoute.Stop("A", "甲测试点", 120.12, 30.25);
+            var b = new ItineraryRoute.Stop("B", "乙测试点", 120.17, 30.26);
+            ItineraryRoute selected = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+            OvsaClient.Failure failure = null;
+            try {
+                new AsyncMapDraft(selected, "慢慢逛").await(
+                    OvsaClient.forMapDraft(endpoint, true), () -> true, progress -> { });
+            } catch (OvsaClient.Failure caught) {
+                failure = caught;
+            }
+            check(failure != null && failure.status == 502 && failure.problem == expected,
+                code + " classifies as " + expected + ", got "
+                    + (failure == null ? "no failure" : failure.problem + "/" + failure.status));
+            check(posts.get() == 1 && gets.get() == 1,
+                code + " is terminal: one POST, one GET, no retry");
+        } finally {
+            server.stop(0);
+        }
     }
 
     private static void check(boolean ok, String reason) {

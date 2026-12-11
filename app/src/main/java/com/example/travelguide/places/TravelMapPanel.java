@@ -51,6 +51,11 @@ public final class TravelMapPanel extends FrameLayout {
     private final java.util.List<Marker> tripMarkers = new java.util.ArrayList<>();
     private final java.util.List<com.amap.api.maps.model.Polyline> tripLines = new java.util.ArrayList<>();
     private boolean tripPending;
+    // Edited legs already sent for a fresh road query, keyed by the edited
+    // route instance so a later edit of the same stops queries again while
+    // redraws of this edit do not duplicate the request (#123).
+    private final java.util.Map<com.example.travelguide.itinerary.ItineraryRoute, java.util.Set<String>>
+        roadQueriesStarted = new java.util.WeakHashMap<>();
     private static final String MAP_STATE = "home_native_map";
     private static final long LOAD_WAIT_MS = 12_000L;
     private static final String PIN_OPEN = "home_travel_pins_open";
@@ -215,6 +220,7 @@ public final class TravelMapPanel extends FrameLayout {
             .setPositiveButton("同意并启用", (d, w) -> {
                 AmapGate.grantConsent(host);
                 startMap(null);
+                queryPendingRoads(trip);
             }));
     }
 
@@ -281,6 +287,9 @@ public final class TravelMapPanel extends FrameLayout {
     public void resumeMap() {
         resumed = true;
         refreshPins();
+        // A recreated panel picks up the retained edited trip; its changed
+        // legs still need their fresh roads queried (#123).
+        queryPendingRoads(trip);
         if (mapView == null) return;
         mapView.onResume();
         drawTrip();
@@ -480,7 +489,27 @@ public final class TravelMapPanel extends FrameLayout {
         trip = next;
         tripPending = true;
         com.example.travelguide.itinerary.TripMapPreview.retain(next);
+        queryPendingRoads(next);
         if (resumed) drawTrip();
+    }
+
+    /**
+     * Legs an edit changed arrive without their old-direction line; query the
+     * new direction once per edit and redraw when it lands. Without a
+     * configured key or consent nothing is sent and the legs stay pending,
+     * so granting consent later can still start the query.
+     */
+    private void queryPendingRoads(com.example.travelguide.itinerary.TripMapPreview preview) {
+        if (preview == null || preview.route() == null || preview.pendingRoads().isEmpty()) return;
+        if (!AmapGate.hasConfiguredKey(host) || !AmapGate.hasConsent(host)) return;
+        java.util.Set<String> started = roadQueriesStarted.computeIfAbsent(
+            preview.route(), route -> new java.util.HashSet<>());
+        for (var leg : preview.pendingRoads()) {
+            if (!started.add(leg.fromId() + "->" + leg.toId() + "|" + leg.walking())) continue;
+            com.example.travelguide.itinerary.TripRoadQuery.query(host, preview, leg, next -> {
+                if (active()) showTrip(next);
+            });
+        }
     }
 
     private void drawTrip() {
