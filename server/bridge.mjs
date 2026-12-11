@@ -99,8 +99,10 @@ export function createBridge({
             }
             if (pending.enriching) {
               // A validated artifact already arrived; only our road lookup remains.
+              // Record the delivery on the receipt, not just in lastDeliveredId,
+              // so redelivery still confirms after a newer receipt completes.
               lastDeliveredId = pending.id;
-              settle(410, CANCELLED);
+              settle(410, CANCELLED, true);
             } else {
               // Do not free the shared dispatch slot yet: OVSA may still be
               // running the original task. Its real reply or deadline frees it.

@@ -445,27 +445,46 @@ test('only the original receipt can cancel; releasing it waits for the valid nat
 });
 
 test('cancelling after artifact acceptance aborts only the downstream road lookup', async (t) => {
-  let entered;
+  let entered, walkCalls = 0;
   const started = new Promise((resolve) => { entered = resolve; });
   const s = await scenario(t, { roadLookup(binding, { signal }) {
     if (binding.mode !== 'walk') return null;
+    walkCalls++;
     return new Promise((complete) => entered({ binding, signal, complete }));
   } });
   const original = key(), latest = key();
   await expect(s.start(original, roadRequest, undefined, optIn), 202, waiting);
   const [event] = s.events;
   assert.equal((await s.mark(event)).ok, true);
-  const action = s.complete(event, { proposal: proposedRoute });
+  const { payload } = await s.prepare(event, { proposal: proposedRoute });
+  const action = s.bridge.handle(envelope('action', payload));
   const road = await started;
-  assert.equal((await action).received.ok, true);
+  const accepted = await action;
+  assert.equal(accepted.ok, true, accepted.error);
   await expect(s.status(original), 202, waiting);
   await expect(s.status(original, 'DELETE'), 200, cancelled);
   assert.equal(road.signal.aborted, true);
+  // Redelivering the already-accepted file stays a success confirmation,
+  // before and after the next receipt completes and replaces the
+  // temporary last-delivered ID; it must not restart the road lookup.
+  const redeliver = async (id) => {
+    const reply = await s.bridge.handle({ ...envelope('action', payload), id });
+    assert.equal(reply.request_id, id);
+    assert.deepEqual({ ok: reply.ok, result: reply.result }, { ok: true, result: accepted.result });
+  };
+  await redeliver('retry-before-next');
   await expect(s.start(latest), 202, waiting);
+  await redeliver('retry-while-next-pending');
   road.complete(success(road.binding));
   await new Promise((resume) => setImmediate(resume));
   await expect(s.status(original), 410, abandoned);
   await expect(s.status(latest), 202, waiting);
+  const newer = await s.complete(s.events[1]);
+  assert.equal(newer.received.ok, true, newer.received.error);
+  await redeliver('retry-after-next');
+  await expect(s.status(original), 410, abandoned);
+  await expect(s.status(latest), 200, { draft: newer.draft });
+  assert.equal(walkCalls, 1);
 });
 
 test('the original deadline still frees a cancelled slot without converting cancellation into timeout', async (t) => {
