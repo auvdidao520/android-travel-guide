@@ -126,7 +126,9 @@ final class PlanTripClient {
                 try(var out=c.getOutputStream()){out.write(body);}
             }
             int code=c.getResponseCode();
-            if(code!=202 && (body!=null || code!=200)) throw new OvsaClient.Failure(OvsaClient.classify(code),code);
+            // Classify by the server's error code, not the status alone:
+            // a stopped trip must not read as a damaged reply (#126).
+            if(code!=202 && (body!=null || code!=200)) throw OvsaClient.failure(c,code,deadline,READ_MS);
             String type=c.getContentType();
             if(type==null || !"application/json".equals(type.split(";",2)[0].trim().toLowerCase(Locale.ROOT))
                     || c.getContentLengthLong()>16*1024) throw new JSONException("Wrong content type or size");
