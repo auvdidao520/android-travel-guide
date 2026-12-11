@@ -8,7 +8,6 @@ import org.json.JSONTokener;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
-import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -22,7 +21,7 @@ import java.util.function.Consumer;
 
 /** Async travel draft transport. The capability lives only for one request, never in the UI or logs. */
 final class PlanTripClient {
-    private static final int TIMEOUT_MS = 315_000;
+    static final int TIMEOUT_MS = 315_000;
     private static final int READ_MS = 6_000;
     private final URL submit, status;
     private final boolean local;
@@ -62,8 +61,23 @@ final class PlanTripClient {
         }
     }
 
-    Draft plan(ItineraryRoute route, String goal, Consumer<String> progress) throws IOException, InterruptedException {
-        String authorization = "Bearer " + newCapability();
+    /**
+     * Submit the ticket exactly once for {@code authorization}, the receipt
+     * capability minted by {@link AsyncPlanTrip} before submission so the
+     * same receipt can be polled across Activity recreation (#125).
+     *
+     * <p>Returns true when the server confirmed acceptance (202). An
+     * explicit HTTP rejection surfaces at once as {@link OvsaClient.Failure}
+     * and its receipt must never be polled. Any other outcome -- the
+     * accepted 202 body stalled past the read timeout, the connection
+     * dropped, the reply was truncated -- is uncertain: the submission may
+     * already be accepted, so false is returned and the caller must ask the
+     * original receipt directly instead of reporting a timeout or resending
+     * the POST (#124). Acceptance is never assumed: if the receipt does not
+     * exist, the status GET's own answer says so.
+     */
+    boolean submit(ItineraryRoute route, String goal, String authorization, long deadline,
+            Consumer<String> progress) throws IOException {
         final byte[] request;
         try {
             JSONArray places = new JSONArray();
@@ -74,53 +88,37 @@ final class PlanTripClient {
         } catch (JSONException e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REQUEST,0);
         }
-        long deadline=System.nanoTime()+TIMEOUT_MS*1_000_000L;
         try {
-            // Do not resend the POST. Poll only the exact capability formed for this submission.
-            boolean pollImmediately=false;
-            try {
-                call(submit,authorization,request,deadline,progress);
-            } catch (OvsaClient.Failure explicitRejection) {
-                // The server answered with a definite HTTP status: report
-                // it at once, never poll a receipt it refused.
-                throw explicitRejection;
-            } catch (IOException | JSONException uncertain) {
-                // No definite answer (the accepted 202 body stalled past
-                // the read timeout, the connection dropped, the reply was
-                // truncated): the submission may already be accepted, so
-                // keep the original receipt and ask it directly, exactly
-                // like AsyncMapDraft.startOnce. If the receipt does not
-                // exist, the GET's own status says so below; acceptance
-                // is never assumed here.
-                if (System.nanoTime()>=deadline) throw new SocketTimeoutException();
-                pollImmediately=true;
-            }
-            while (true) {
-                if (Thread.interrupted()) throw new InterruptedException();
-                // After an uncertain submission the receipt is checked at
-                // once; a confirmed submission keeps the 2 s pacing.
-                if (pollImmediately) pollImmediately=false;
-                else Thread.sleep(Math.min(2_000, OvsaClient.remaining(deadline)));
-                JSONObject result;
-                try {
-                    result=call(status,authorization,null,deadline,progress);
-                } catch (OvsaClient.Failure terminal) {
-                    // A received HTTP status is the receipt's real outcome
-                    // (cancelled, failed, invalid reply): never retry it.
-                    throw terminal;
-                } catch (IOException transientFault) {
-                    // No status was received (one poll stalled past its read
-                    // timeout, connection reset, ...). The accepted task may
-                    // still finish, so keep polling the same receipt until
-                    // the whole-request deadline; the loop's sleep paces the
-                    // retry and remaining() ends it once the budget is spent.
-                    if (System.nanoTime()>=deadline) throw new SocketTimeoutException();
-                    continue;
-                }
-                if(result!=null) return parse(result,route);
-            }
-        } catch (SocketTimeoutException e) {
-            throw new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT,0);
+            call(submit,authorization,request,deadline,progress);
+            return true;
+        } catch (OvsaClient.Failure explicitRejection) {
+            // The server answered with a definite HTTP status: report it
+            // at once, never poll a receipt it refused (#124).
+            throw explicitRejection;
+        } catch (StackOverflowError e) {
+            throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REPLY,200);
+        } catch (IOException | JSONException uncertain) {
+            // No definite answer: keep the original receipt and let the
+            // caller query it immediately (#124), unless the whole-request
+            // budget is already spent.
+            if (System.nanoTime() >= deadline)
+                throw new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT,0);
+            return false;
+        }
+    }
+
+    /**
+     * One status poll on the original receipt: the draft on 200, null while
+     * still awaiting (202). A received HTTP status is the receipt's real
+     * outcome and surfaces as {@link OvsaClient.Failure}; a plain
+     * {@link IOException} means no status was received and the caller may
+     * keep polling the same receipt until the deadline (#112).
+     */
+    Draft poll(ItineraryRoute route, String authorization, long deadline,
+            Consumer<String> progress) throws IOException {
+        try {
+            JSONObject result = call(status,authorization,null,deadline,progress);
+            return result == null ? null : parse(result,route);
         } catch (JSONException | StackOverflowError e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REPLY,200);
         }
@@ -166,7 +164,7 @@ final class PlanTripClient {
         } finally {c.disconnect();}
     }
 
-    private static String newCapability() {
+    static String newCapability() {
         byte[] bytes=new byte[32];
         new SecureRandom().nextBytes(bytes);
         try {return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);}

@@ -143,8 +143,8 @@ final class PlannerEntryHostTest {
         PlannerEntry entry = PlannerEntry.decide(planTripUrl, mapDraftUrl, asyncMapDraft);
         try {
         switch (entry) {
-            case PLAN_TRIP -> TripMapPreview.publish(
-                new PlanTripClient(planTripUrl, true).plan(selected, "慢慢逛", stage -> { }));
+            case PLAN_TRIP -> TripMapPreview.publish(new AsyncPlanTrip(selected, "慢慢逛")
+                .await(new PlanTripClient(planTripUrl, true), () -> true, stage -> { }));
             case ASYNC_MAP_DRAFT -> new AsyncMapDraft(selected, "慢慢逛").await(
                 OvsaClient.forMapDraft(mapDraftUrl, true), () -> true, progress -> { });
             case MAP_DRAFT -> OvsaClient.forMapDraft(mapDraftUrl, true)

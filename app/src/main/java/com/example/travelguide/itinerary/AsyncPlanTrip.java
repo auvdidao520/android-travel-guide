@@ -1,0 +1,128 @@
+package com.example.travelguide.itinerary;
+
+import java.io.IOException;
+import java.net.SocketTimeoutException;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+/**
+ * One process-local plan-trip ticket, retained across Activity recreation
+ * (rotation) in the same process so the recreated page keeps polling the
+ * original receipt instead of dropping it and asking for a new plan (#125).
+ * The receipt capability is minted here, before submission, and lives only
+ * in this object -- never in the saved-state Bundle, the UI, or logs -- so
+ * process death still ends the ticket, exactly like {@link AsyncMapDraft}.
+ * Only the status GET is ever retried, never a new submission.
+ */
+final class AsyncPlanTrip {
+    final String goal;
+    private final ItineraryRoute selected;
+    private final String authorization;
+    private final long deadline = System.nanoTime() + PlanTripClient.TIMEOUT_MS * 1_000_000L;
+    private boolean started;
+    private IOException submitFailure;
+    private volatile String stage;
+    private volatile PlanTripClient.Draft completed;
+    private volatile OvsaClient.Failure terminalFailure;
+
+    AsyncPlanTrip(ItineraryRoute selected, String goal) {
+        this.selected = selected;
+        this.goal = goal;
+        authorization = "Bearer " + PlanTripClient.newCapability();
+    }
+
+    /** Last native-task stage the receipt reported, for the recreated page. */
+    String stage() { return stage; }
+
+    /**
+     * Submit once (serialized across recreation), then poll the original
+     * receipt until the draft arrives, a terminal failure surfaces, or the
+     * owner stops being {@code active} -- in which case null is returned
+     * undelivered and a recreated owner may resume this same request.
+     */
+    PlanTripClient.Draft await(PlanTripClient client, BooleanSupplier active,
+            Consumer<String> progress) throws IOException, InterruptedException {
+        if (completed != null) return completed;
+        if (terminalFailure != null) throw terminalFailure;
+        if (!active.getAsBoolean()) return null;
+        boolean confirmedHere = startOnce(client, active, progress);
+        if (!active.getAsBoolean()) return null;
+        // A confirmed fresh submission waits one poll interval before its
+        // first GET, as before. A resumed receipt is checked at once so the
+        // recreated page does not sit on a stale waiting label, and so is a
+        // submission whose POST outcome was uncertain (#124): the original
+        // receipt is asked directly, never resent.
+        if (confirmedHere) pause();
+        while (active.getAsBoolean()) {
+            if (Thread.interrupted()) throw new InterruptedException();
+            PlanTripClient.Draft draft;
+            try {
+                draft = client.poll(selected, authorization, deadline, stage -> {
+                    this.stage = stage;
+                    progress.accept(stage);
+                });
+            } catch (OvsaClient.Failure terminal) {
+                // A received HTTP status is the receipt's real outcome
+                // (cancelled, failed, invalid reply): never retry it, and
+                // keep it so a recreated owner sees the same outcome.
+                terminalFailure = terminal;
+                throw terminal;
+            } catch (IOException transientFault) {
+                // No status was received (one poll stalled past its read
+                // timeout, connection reset, ...). The accepted ticket may
+                // still finish, so keep polling the same receipt until the
+                // whole-request deadline (#112).
+                if (System.nanoTime() >= deadline) throw timedOut();
+                draft = null;
+            }
+            if (draft != null) {
+                completed = draft;
+                return draft;
+            }
+            if (!active.getAsBoolean()) return null;
+            pause();
+        }
+        return null;
+    }
+
+    // A recreated Activity may arrive while the response to POST is still in
+    // flight. Serialize the decision and let it use the same receipt after
+    // that call finishes; the POST itself is sent exactly once. Returns true
+    // only for a submission the server confirmed here; an uncertain POST
+    // outcome (#124) returns false so the receipt is polled at once, and
+    // only a definite failure (explicit rejection, spent budget) is cached
+    // for a recreated owner.
+    private synchronized boolean startOnce(PlanTripClient client, BooleanSupplier active,
+            Consumer<String> progress) throws IOException {
+        if (started) {
+            if (submitFailure != null) throw submitFailure;
+            return false;
+        }
+        if (!active.getAsBoolean()) return false;
+        started = true;
+        try {
+            return client.submit(selected, goal, authorization, deadline, stage -> {
+                this.stage = stage;
+                progress.accept(stage);
+            });
+        } catch (IOException failure) {
+            submitFailure = failure;
+            throw failure;
+        }
+    }
+
+    private void pause() throws InterruptedException, OvsaClient.Failure {
+        try {
+            Thread.sleep(Math.min(2_000, OvsaClient.remaining(deadline)));
+        } catch (SocketTimeoutException expired) {
+            throw timedOut();
+        }
+    }
+
+    private OvsaClient.Failure timedOut() {
+        OvsaClient.Failure failure =
+            new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT, 0);
+        terminalFailure = failure;
+        return failure;
+    }
+}
