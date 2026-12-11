@@ -189,12 +189,27 @@ export function createBridge({
           if (!pending || id !== pending.id) throw new Error('unknown_itinerary_request');
           const slot = pending;
           if (slot.revision) {
-            const delivered = await readDraftReply(input.content, {
-              request: slot.request, revision: slot.revision, tempDir: artifactTempDir,
-            });
-            if (pending !== slot) throw new Error('unknown_itinerary_request');
-            lastDeliveredId = id;
-            settle(200, delivered);
+            // A concurrent duplicate (Core retry while the snapshot is still
+            // being read) shares this delivery instead of re-reading the
+            // file and then failing on the already-settled slot/receipt.
+            const delivery = slot.delivery ??= (async () => {
+              const delivered = await readDraftReply(input.content, {
+                request: slot.request, revision: slot.revision, tempDir: artifactTempDir,
+              });
+              if (pending !== slot) {
+                if (id === lastDeliveredId || receipts.delivered(id)) return;
+                throw new Error('unknown_itinerary_request');
+              }
+              lastDeliveredId = id;
+              settle(200, delivered);
+            })();
+            try {
+              await delivery;
+            } catch (error) {
+              // A failed validation must not block a corrected retry.
+              if (slot.delivery === delivery) slot.delivery = undefined;
+              if (id !== lastDeliveredId && !receipts.delivered(id)) throw error;
+            }
             result = { message_id: 'reply:' + id };
             break;
           }

@@ -37,7 +37,7 @@ async function scenario(t, options = {}) {
     status: (authorization) => fetch(url + '/api/plan-trip/status', {
       headers: authorization ? { authorization } : {},
     }),
-    async complete(event) {
+    async prepare(event) {
       const { request: incoming, revision } = JSON.parse(event.content.text.split('\n').at(-1));
       const proposalText = JSON.stringify({ stops: [{ placeId: 'lake' }], modes: [], notes: [] });
       const draft = buildPlanTripDraft({ request: incoming, revision, proposalText });
@@ -49,6 +49,10 @@ async function scenario(t, options = {}) {
         name: 'message.reply',
         input: { message_id: event.message.id, content: { type: 'file', name: 'map-draft.json', path } },
       };
+      return { payload, draft };
+    },
+    async complete(event) {
+      const { payload, draft } = await this.prepare(event);
       const received = await bridge.handle(envelope('action', payload));
       return { received, draft };
     },
@@ -168,4 +172,21 @@ test('bounded retention never evicts a current result and never stores raw capab
   assert.equal(store.find(hash), undefined);
   assert.equal(store.delivered('message-one'), false);
   assert.equal(store.reserve(receiptKey(key()), request, 'fresh').status, 202);
+});
+
+test('concurrent duplicate native replies share one delivery and settle the receipt once', async (t) => {
+  const s = await scenario(t);
+  const authorization = key();
+  await expect(s.start(authorization), 202, waiting);
+  const { payload, draft } = await s.prepare(s.events[0]);
+  // Core retrying while the first reply still reads the snapshot must not
+  // fail with unknown_itinerary_request after the receipt settled as 200.
+  const [first, second] = await Promise.all([
+    s.bridge.handle(envelope('action', payload)),
+    s.bridge.handle(envelope('action', payload)),
+  ]);
+  assert.equal(first.ok, true, first.error);
+  assert.equal(second.ok, true, second.error);
+  assert.deepEqual(first.result, second.result);
+  await expect(s.status(authorization), 200, { draft });
 });
