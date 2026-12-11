@@ -481,11 +481,13 @@ public final class TravelUi {
         return view;
     }
 
+    /**
+     * Fit system bars and the IME as bottom padding. The whole column —
+     * composer and glass dock alike — rides above the keyboard (#137):
+     * primary navigation stays visible and clickable while typing instead
+     * of being hidden until the keyboard is dismissed by hand.
+     */
     public static void inset(Activity host, View root) {
-        inset(host, root, null);
-    }
-
-    public static void inset(Activity host, View root, View hideWithKeyboard) {
         root.setBackground(pageBackground());
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -493,15 +495,49 @@ public final class TravelUi {
                     WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
                 view.setPadding(system.left, system.top, system.right, Math.max(system.bottom, ime.bottom));
-                if (hideWithKeyboard != null) {
-                    int visibility = insets.isVisible(WindowInsets.Type.ime()) ? View.GONE : View.VISIBLE;
-                    if (hideWithKeyboard.getVisibility() != visibility) hideWithKeyboard.setVisibility(visibility);
-                }
                 return insets;
             });
         } else root.setFitsSystemWindows(true);
         host.getWindow().getDecorView().setSystemUiVisibility(
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+    }
+
+    /**
+     * Shared top-left back arrow for secondary pages (#137), which carry no
+     * main dock: a 44dp glass disc, white on a dark hero, blue on light
+     * glass. Callers pass their existing back behaviour (finish, or
+     * onBackPressed where unsaved edits must confirm first).
+     */
+    public static Button backButton(Activity host, boolean onDark, Runnable action) {
+        Button button = new Button(host);
+        button.setText("←");
+        button.setContentDescription("返回");
+        button.setTextSize(20);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setTextColor(onDark ? WHITE : BLUE);
+        button.setAllCaps(false);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(0, 0, 0, 0);
+        button.setMinWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumWidth(0);
+        button.setMinimumHeight(0);
+        button.setElevation(0);
+        button.setStateListAnimator(null);
+        button.setBackgroundTintList(null);
+        GradientDrawable disc;
+        if (onDark) {
+            disc = fill(0x33ffffff, dp(host, 22));
+            disc.setStroke(dp(host, 1), 0x66ffffff);
+        } else disc = glass(host, 22);
+        button.setBackground(new RippleDrawable(
+            ColorStateList.valueOf(0x223261a6), disc, fill(WHITE, dp(host, 22))));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(host, 44), dp(host, 44));
+        size.setMarginEnd(dp(host, 10));
+        button.setLayoutParams(size);
+        button.setOnClickListener(v -> action.run());
+        pressable(button);
+        return button;
     }
 
     public static void soften(Activity host, Button button, int bg, int fg, int radius) {
