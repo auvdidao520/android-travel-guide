@@ -108,11 +108,32 @@ final class PlanTripClient {
     }
 
     /**
+     * A gateway answered the status GET with a bare temporary status
+     * (502/503/504) and no explicit {@code {"error":...}} terminal body:
+     * it says nothing about the accepted receipt, so the caller keeps
+     * polling the same receipt until the deadline instead of dropping
+     * the draft (#151). {@code retryAfterMs} is the gateway's advertised
+     * delay, or 0 when absent/unusable (caller uses its own pause).
+     */
+    static final class GatewayTransient extends IOException {
+        final int retryAfterMs;
+
+        GatewayTransient(int status, int retryAfterMs) {
+            super("gateway " + status);
+            this.retryAfterMs = retryAfterMs;
+        }
+    }
+
+    /**
      * One status poll on the original receipt: the draft on 200, null while
      * still awaiting (202). A received HTTP status is the receipt's real
      * outcome and surfaces as {@link OvsaClient.Failure}; a plain
      * {@link IOException} means no status was received and the caller may
-     * keep polling the same receipt until the deadline (#112).
+     * keep polling the same receipt until the deadline (#112). A bare
+     * gateway 502/503/504 without a terminal error body is likewise not
+     * the receipt's outcome and surfaces as {@link GatewayTransient}
+     * (#151); an explicit error body (e.g. 502 plan_trip_failed) stays
+     * terminal.
      */
     Draft poll(ItineraryRoute route, String authorization, long deadline,
             Consumer<String> progress) throws IOException {
@@ -146,7 +167,18 @@ final class PlanTripClient {
             int code=c.getResponseCode();
             // Classify by the server's error code, not the status alone:
             // a stopped trip must not read as a damaged reply (#126).
-            if(code!=202 && (body!=null || code!=200)) throw OvsaClient.failure(c,code,deadline,READ_MS);
+            if(code!=202 && (body!=null || code!=200)) {
+                OvsaClient.Failure failure=OvsaClient.failure(c,code,deadline,READ_MS);
+                // Only the status GET gets this grace: the ticket is
+                // already accepted, and a bare gateway 502/503/504 with
+                // no terminal error body is not its outcome (#151). The
+                // submission POST keeps #124's rule -- a received status
+                // is a definite answer there.
+                if(body==null && !failure.explicitError
+                        && (code==502 || code==503 || code==504))
+                    throw new GatewayTransient(code,retryAfterMs(c));
+                throw failure;
+            }
             String type=c.getContentType();
             if(type==null || !"application/json".equals(type.split(";",2)[0].trim().toLowerCase(Locale.ROOT))
                     || c.getContentLengthLong()>16*1024) throw new JSONException("Wrong content type or size");
@@ -162,6 +194,15 @@ final class PlanTripClient {
                 return null;
             }
         } finally {c.disconnect();}
+    }
+
+    // Retry-After in whole seconds, capped like the map-draft receipt
+    // wait; an absent, zero, negative or HTTP-date value yields 0 and the
+    // caller falls back to its regular poll pause.
+    private static int retryAfterMs(HttpURLConnection c) {
+        String value=c.getHeaderField("Retry-After");
+        if(value==null || !value.matches("[1-9][0-9]{0,5}")) return 0;
+        return Math.min(15,Integer.parseInt(value))*1_000;
     }
 
     static String newCapability() {
