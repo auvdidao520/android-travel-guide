@@ -175,14 +175,16 @@ public final class PlacesActivity extends Activity {
         weight(actions, mapButton);
         Button itinerary = action("从当前列表选地点排行程", () -> {
             ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
+            ArrayList<String> addresses = new ArrayList<>();
             List<ItineraryRoute.Stop> stops = new ArrayList<>();
             for (Place place : displayed) {
                 names.add(place.name);
                 ids.add(place.id);
+                addresses.add(place.address);
                 ItineraryRoute.Stop stop = place.routeStop();
                 if (stop != null) stops.add(stop);
             }
-            ItineraryActivity.chooseFrom(this, names, ids, stops);
+            ItineraryActivity.chooseFrom(this, names, ids, addresses, stops);
         });
         itinerary.setTextSize(14);
         weight(actions, itinerary);

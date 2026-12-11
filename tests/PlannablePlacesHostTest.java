@@ -24,11 +24,14 @@ public final class PlannablePlacesHostTest {
         var mixed = PlannablePlaces.filter(
             List.of("甲地", "无坐标地", "乙地", "丙地"),
             List.of("A", "X", "B", "C"),
+            List.of("甲路1号", "无坐标路", "乙路2号", "丙路3号"),
             Set.of("A", "B", "C"));
         equal(List.of("甲地", "乙地", "丙地"), mixed.names());
         equal(List.of("A", "B", "C"), mixed.ids());
+        // Addresses drop in step with their row, staying aligned (#128).
+        equal(List.of("甲路1号", "乙路2号", "丙路3号"), mixed.addresses());
         equal(1, mixed.excludedNoCoordinate());
-        var offered = PlaceSelection.options(mixed.names(), mixed.ids(), 30);
+        var offered = PlaceSelection.options(mixed.names(), mixed.ids(), mixed.addresses());
         equal(3, offered.names().size());
         equal(List.of("A", "B", "C"), offered.ids());
 
@@ -41,23 +44,23 @@ public final class PlannablePlacesHostTest {
         equal(List.of("甲地", "乙地"), shortOfValid.names());
         equal(2, shortOfValid.excludedNoCoordinate());
 
-        // Filtering happens before the picker's row cap, so a
-        // coordinate-less row cannot eat a slot that pushes a valid place
-        // past the cap.
+        // Filtering happens before PlaceSelection.options, which has no
+        // candidate cap (#127): every valid place past the old 30-row cap
+        // is still offered, and the coordinate-less row is simply absent.
         ArrayList<String> manyNames = new ArrayList<>(List.of("无坐标地"));
         ArrayList<String> manyIds = new ArrayList<>(List.of("X"));
         java.util.HashSet<String> validIds = new java.util.HashSet<>();
-        for (int i = 1; i <= 30; i++) {
+        for (int i = 1; i <= 35; i++) {
             manyNames.add("地点" + i);
             manyIds.add("P" + i);
             validIds.add("P" + i);
         }
         var capped = PlannablePlaces.filter(manyNames, manyIds, validIds);
-        equal(30, capped.names().size());
+        equal(35, capped.names().size());
         equal(1, capped.excludedNoCoordinate());
-        var cappedOffered = PlaceSelection.options(capped.names(), capped.ids(), 30);
-        equal(30, cappedOffered.names().size());
-        equal("P30", cappedOffered.ids().get(29));
+        var cappedOffered = PlaceSelection.options(capped.names(), capped.ids());
+        equal(35, cappedOffered.names().size());
+        equal("P35", cappedOffered.ids().get(34));
 
         // The same coordinate-less place listed twice is one excluded place,
         // not two; duplicate valid rows still dedupe in the picker (#87).
@@ -66,7 +69,7 @@ public final class PlannablePlacesHostTest {
             List.of("X", "X", "A", "A", "B", "C"),
             Set.of("A", "B", "C"));
         equal(1, duplicates.excludedNoCoordinate());
-        equal(3, PlaceSelection.options(duplicates.names(), duplicates.ids(), 30)
+        equal(3, PlaceSelection.options(duplicates.names(), duplicates.ids())
             .names().size());
 
         // No aligned IDs (or no coordinate candidates at all) means nothing
