@@ -263,7 +263,7 @@ public final class AccountActivity extends Activity {
             View child = parent.getChildAt(i);
             // Busy disables the form, never the way out (#137).
             if ((child instanceof Button || child instanceof EditText || child.hasOnClickListeners())
-                    && !"返回".contentEquals(child.getContentDescription()))
+                    && !"返回".equals(child.getContentDescription()))
                 child.setEnabled(enabled);
             if (child instanceof ViewGroup) setControlsEnabled((ViewGroup) child, enabled);
         }
