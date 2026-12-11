@@ -116,11 +116,18 @@ final class ItineraryDays {
             // (empty, or emptied of unvisited stops), so the shift must be
             // explained by such days; and a day must actually be gone, unless
             // the visited day kept its name (empty removed, another appended).
+            // Without a date nothing pins the visited day's identity, so only
+            // truly empty days may explain the shift: a non-empty earlier day
+            // vanishing means the visited stop was merged into another day
+            // (e.g. restoring the single day), not merely re-indexed.
             // Anything else is the stop landing in a different day.
-            int removable = 0;
-            for (int i = 0; i < before; i++)
+            int removable = 0, empty = 0;
+            for (int i = 0; i < before; i++) {
                 if (original.days.get(i).stopIds.stream().noneMatch(visited::contains)) removable++;
+                if (original.days.get(i).stopIds.isEmpty()) empty++;
+            }
             if (after > before || before - after > removable
+                    || (was.date == null && before - after > empty)
                     || (days.size() >= original.days.size() && !now.name.equals(was.name))) return false;
         }
         return true;
