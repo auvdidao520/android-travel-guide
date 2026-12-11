@@ -4,7 +4,8 @@ import { createInterface } from 'node:readline';
 import { isAbsolute } from 'node:path';
 import { itineraryPrompt, RequestFault, validateItineraryRequest, validateReply } from './contract.mjs';
 import { validatePlanTripRequest } from './plan-trip-contract.mjs';
-import { readDraftReply, taskPrompt } from './plan-trip-reply.mjs';
+import { enrichDraftReply, readDraftReply, taskPrompt } from './plan-trip-reply.mjs';
+import { createAmapRoadLookup } from './amap-road-lookup.mjs';
 import { createPlanTripReceipts, receiptKey } from './plan-trip-receipts.mjs';
 import { TRIP_PROGRESS_ACTION, TRIP_PROGRESS_HEADER, recordTripMilestone } from './plan-trip-native.mjs';
 
@@ -20,6 +21,8 @@ const manifest = {
 };
 
 const maxBody = 8 * 1024;
+const ROAD_HEADER = 'x-travel-route-evidence';
+const ROAD_VERSION = 'amap-v5';
 function respond(res, status, body, nativeMilestone) {
   if (res.writableEnded || res.destroyed) return;
   res.writeHead(status, {
@@ -48,7 +51,7 @@ async function bodyJson(req) {
 }
 
 export function createBridge({
-  emit, port = 8789, timeoutMs = 45_000, asyncTimeoutMs = 300_000, artifactTempDir, receiptClock,
+  emit, port = 8789, timeoutMs = 45_000, asyncTimeoutMs = 300_000, artifactTempDir, receiptClock, roadLookup,
 }) {
   const draftsEnabled = typeof artifactTempDir === 'string' && isAbsolute(artifactTempDir);
   const spec = draftsEnabled
@@ -87,13 +90,20 @@ export function createBridge({
       const asyncDraft = draftRequest && req.headers.prefer === 'respond-async';
       const key = asyncDraft ? receiptKey(req.headers.authorization) : undefined;
       if (asyncDraft && !key) throw new RequestFault(400, 'invalid_trip_receipt');
+      const roadHeader = draftRequest && req.headers[ROAD_HEADER];
+      if (roadHeader && (!asyncDraft || roadHeader !== ROAD_VERSION)) {
+        throw new RequestFault(400, 'invalid_trip_route_evidence');
+      }
+      const wantsRoadEvidence = roadHeader === ROAD_VERSION;
       req.setTimeout(8_000, () => req.destroy());
       const body = await bodyJson(req);
       if (draftRequest) validatePlanTripRequest(body);
       const itinerary = draftRequest ? body : validateItineraryRequest(body);
       req.setTimeout(0);
       if (res.destroyed) return;
-      const known = key && receipts.find(key, itinerary);
+      // The same receipt cannot change representation on a retry.
+      const receiptInput = key && { itinerary, wantsRoadEvidence };
+      const known = key && receipts.find(key, receiptInput);
       if (known) return respond(res, known.status, known.body);
       if (!accepting) throw new RequestFault(503, 'connector_not_accepting');
       // Legacy and asynchronous callers share the same single dispatch slot.
@@ -102,9 +112,10 @@ export function createBridge({
       const id = randomUUID();
       const conversationId = 'trip:' + id;
       const revision = draftRequest ? randomUUID() : undefined;
-      const receipt = key ? receipts.reserve(key, itinerary, id) : undefined;
+      const receipt = key ? receipts.reserve(key, receiptInput, id) : undefined;
       const timer = setTimeout(() => settle(504, { error: 'ovsa_timeout' }), receipt ? asyncTimeoutMs : timeoutMs);
       const slot = pending = { id, res: receipt ? undefined : res, timer, receipt, revision,
+        roadAbort: wantsRoadEvidence && roadLookup ? new AbortController() : null,
         ...(draftRequest ? { request: itinerary } : { places: itinerary.places }) };
       if (!receipt) {
         res.once('close', () => {
@@ -145,9 +156,10 @@ export function createBridge({
 
   function settle(status, result) {
     if (!pending) return;
-    const { res, timer, receipt } = pending;
+    const { res, timer, receipt, roadAbort } = pending;
     pending = undefined;
     clearTimeout(timer);
+    roadAbort?.abort();
     if (receipt) receipts.settle(receipt, status, result);
     if (res) respond(res, status, result);
   }
@@ -199,12 +211,30 @@ export function createBridge({
           if (!pending || id !== pending.id) throw new Error('unknown_itinerary_request');
           const slot = pending;
           if (slot.revision) {
-            const delivered = await readDraftReply(input.content, {
+            const parsed = await readDraftReply(input.content, {
               request: slot.request, revision: slot.revision, tempDir: artifactTempDir,
             });
             if (pending !== slot) throw new Error('unknown_itinerary_request');
+            if (slot.enriching) throw new Error('trip_reply_in_progress');
+            let { draft } = parsed;
+            // The artifact's taskId is not authority. Only the native host's
+            // milestone for this receipt can bind provider calls to a task.
+            const native = slot.receipt?.nativeMilestone;
+            if (slot.roadAbort && native && native.id !== parsed.taskId) throw new Error('invalid_map_draft_reply');
+            if (slot.roadAbort && native?.state === 'started') {
+              slot.enriching = true;
+              try {
+                draft = await enrichDraftReply(parsed, {
+                  request: slot.request, revision: slot.revision, taskId: native.id, roadLookup,
+                  signal: slot.roadAbort.signal,
+                });
+              } finally {
+                slot.enriching = false;
+              }
+            }
+            if (pending !== slot) throw new Error('unknown_itinerary_request');
             lastDeliveredId = id;
-            settle(200, delivered);
+            settle(200, { draft });
             result = { message_id: 'reply:' + id };
             break;
           }
@@ -251,14 +281,17 @@ function resultEnvelope(id, result) {
   return { protocol_version: version, type: 'RESULT', request_id: id, ok: true, result };
 }
 
-export async function runConnector({ input = process.stdin, output = process.stdout, port = 8789 } = {}) {
+export async function runConnector({
+  input = process.stdin, output = process.stdout, port = 8789,
+  roadLookup = createAmapRoadLookup({ apiKey: process.env.TRAVEL_AMAP_WEB_KEY }),
+} = {}) {
   const emit = (message) => new Promise((resolve, reject) => {
     output.write(JSON.stringify(message) + '\n', (error) => error ? reject(error) : resolve());
   });
   let artifactTempDir;
   try { artifactTempDir = JSON.parse(process.env.PERSONAL_AGENT_CONNECTOR_CONFIG ?? '{}')?.tempDir; }
   catch { /* Standalone mode keeps the legacy endpoint. */ }
-  const bridge = createBridge({ emit, port, artifactTempDir });
+  const bridge = createBridge({ emit, port, artifactTempDir, roadLookup });
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {

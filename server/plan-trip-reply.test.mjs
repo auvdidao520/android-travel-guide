@@ -32,13 +32,17 @@ async function setup(t) {
   return { tempDir, queue, content, data, save, read };
 }
 
-test('only a same-revision draft from the native snapshot is relayed; task identity does not leave the boundary', async (t) => {
+test('validated native snapshot exposes only the canonical proposal and draft internally', async (t) => {
   const { data, read, save } = await setup(t);
   await save();
-  assert.deepEqual(await read(), { draft: data.draft });
+  assert.deepEqual(await read(), { draft: data.draft, taskId: 't1',
+    proposal: { stops: [{ placeId: 'one' }, { placeId: 'two' }], modes: ['walk'], notes: [] },
+  });
   data.draft.legs[0].status = 'unavailable';
   await save();
-  assert.deepEqual(await read(), { draft: data.draft });
+  assert.deepEqual(await read(), { draft: data.draft, taskId: 't1',
+    proposal: { stops: [{ placeId: 'one' }, { placeId: 'two' }], modes: ['walk'], notes: [] },
+  });
 });
 
 test('reject stale drafts, altered locations and claimed provider results', async (t) => {

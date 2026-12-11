@@ -50,7 +50,7 @@ Android 取消、HTTP 客户端断开或离开页面，并不取消已发给 OVS
 
 `POST /api/plan-trip` 接收 [地图草案请求](./plan-trip-contract.md) 中的字段，只供本机已启动的 External Connector 使用；旧的 `POST /api/itinerary` 保持文字回复和原 JSON。新请求使用同一调度槽，与旧请求互斥。服务为草案创建独立版本，仅接收发给原 `message_id` 的 `map-draft.json` 原生文件回包。客户端请求体不能传文件路径。
 
-Connector 只读 OVSA 自己在 `tempDir/outbox/upload-*/` 生成的发送快照（16 KiB 上限），检查版本、原请求的地点和访问锁定，不转发文件路径或未经验证的工单 ID。可返回站点及 `pending` / `unavailable` 的邻接路段；这一步还没有可信道路回执，所以文件里即使出现 `ready`、几何或用时也不接收。无效或过期回包不会替下一条请求交付结果。
+Connector 只读 OVSA 自己在 `tempDir/outbox/upload-*/` 生成的发送快照（16 KiB 上限），检查版本、原请求的地点和访问锁定，不转发文件路径或未经验证的工单 ID。可返回站点及 `pending` / `unavailable` 的邻接路段；文件里的 `ready`、几何或用时一律不接收；可选的可信道路数据由 Connector 单独查询。无效或过期回包不会替下一条请求交付结果。
 
 默认仍为单次 HTTP 等待，也可用本页下方的异步回执。默认回执不能证明已经派工；如宿主接上原生里程碑，可从回执读到已确认的派工阶段。接口没有对外暴露，也不新增登录。
 
@@ -81,7 +81,7 @@ CI 安装固定源码的依赖（禁用安装脚本），不会运行实际的�
 
 `node server/check-ovsa-task.mjs /path/to/openviking --async --worker-tool` 在临时 OVSA 宿主里把 `withPlanTripWorker` 接到官方 `startActionApi`，让官方 MCP 子进程发现并调用 `plan_trip`。代替模型的测试客户端只传站点顺序、交通方式和备注。适配器从原生 Worker 的本轮身份、工单及原始 Connector 事件绑定地点和版本，不读模型正文里的身份，不接受模型提供的坐标、工单号或输出路径。只给有原始草案请求的一轮 Worker 暴露；Router、无草案的 Worker 和结束后的 Worker 均不可用。生成的文件不会覆盖已有产物，后续仍由原生 `task_report` 和 `reply_message` 回到原请求。
 
-这是 Linux 测试宿主的集成入口，不是 OVSA 生产安装脚本。仅配置 `externalConnectors` 不会给现有 Worker 注册该工具；当前固定的上游版本没有用于这个目的的 Connector 注册项。不得把此回归当成生产 Worker 已启用、真实模型已执行或高德路线已验证。若沙箱禁止 Unix socket，可将 `--worker-tool` 换成 `--worker-tool-local` 测试相同的宿主调用，但它不验证 MCP 子进程。有效草案只含所选站点，路段标为不可用，不生成路线或用时。
+这是 Linux 测试宿主的集成入口，不是 OVSA 生产安装脚本。仅配置 `externalConnectors` 不会给现有 Worker 注册该工具；当前固定的上游版本没有用于这个目的的 Connector 注册项。不得把此回归当成生产 Worker 已启用、真实模型已执行或高德路线已验证。若沙箱禁止 Unix socket，可将 `--worker-tool` 换成 `--worker-tool-local` 测试相同的宿主调用，但它不验证 MCP 子进程。Worker 文件只含所选站点；道路数据只能由 Connector 按下节协议补充。
 
 若要真实联调，使用一个有授权的**独立课程 OVSA 实例**，带独立数据目录、工作目录和模型配置；不要附加到日常聊天或生产实例。OVSA 对话状态归实例管理，本 HTTP adapter 不存用户会话，但不声称 OVSA 不记录请求。仅发送公开示例 POI，勿使用真实用户信息。HTTP 仅绑 `127.0.0.1`，没有面向多用户的认证，不要公网暴露。
 
@@ -135,3 +135,21 @@ only in this header; never put it in an address, prompt, analytics event or log.
   gives access to **one result**, not a substitute for account authentication
   or a shared release gateway. The optional native milestone header does not
   require any change to existing clients.
+
+### 返回道路数据（可选的新客户端合同）
+
+仅在异步 POST 上加 `X-Travel-Route-Evidence: amap-v5`。重试同一个请求时保留这个头；
+同一回执不能切换版本（409）。GET 只带原 Bearer 回执，不需要重复加头。旧客户端不加头，
+保持原来的站点与 `pending` / `unavailable` 结构，不会读到新增路段字段。
+
+启用后，Connector 只对原请求、相同草案版本及已收到 `started` 的原生工单查询道路。
+Worker 仍只调用一次 `plan_trip`，不会接触道路服务的 Key，也不能在文件里自报道路。
+有路段时，`draft.legs[]` 的 `ready` 包含 `geometry: [[经度, 纬度], ...]`（GCJ‑02）和
+`durationSeconds`（估算秒数）。步行用高德 walking；打车用 driving 估算道路行驶，不包含等车或计价；
+公交暂不查询，保留站点而不画驾车替代线。接口不保证通行，不会保存或开始导航。
+
+部署时可仅在 Connector 进程设置 `TRAVEL_AMAP_WEB_KEY`（[高德 Web 服务路径规划 2.0](https://lbs.amap.com/api/webservice/guide/api/newroute)）。
+不配置不会访问高德，仍收到站点草案。仅发送该段起终点坐标与查询方式，不发送用户文字、工单号、回执或消息；
+不转发供应商错误或 Key。并行最多两段，各等待最多 4 秒；失败、超过 16 KiB 响应预算或几何有缺口的段不补直线。
+本地请求过期或停止会中止道路查询，迟到结果不会覆盖新的回执。生产配置、配额和真高德请求尚未验证。
+`node server/check-ovsa-task.mjs /path/to/openviking --async --worker-tool --road-fixture` 用固定供应商响应验证新合同，不访问高德。

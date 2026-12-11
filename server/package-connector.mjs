@@ -3,7 +3,7 @@ import { copyFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const PACKAGE_FILES = [
-  'main.mjs', 'bridge.mjs', 'contract.mjs', 'package.json', 'README.md',
+  'main.mjs', 'bridge.mjs', 'amap-road-lookup.mjs', 'contract.mjs', 'package.json', 'README.md',
   'plan-trip-contract.mjs', 'plan-trip-executor.mjs', 'plan-trip-reply.mjs', 'plan-trip-receipts.mjs', 'plan-trip-contract.md', 'plan-trip-worker.mjs', 'plan-trip-native.mjs',
 ];
 
