@@ -41,6 +41,7 @@ public final class ItineraryActivity extends Activity {
     private static final String SAMPLE_PLACES = "sample_places";
     private static final String SAVED = "saved_fingerprint";
     private static final String PENDING_SAVE = "pending_save_fingerprint";
+    private static final String SAVE_OPERATION = "save_operation_id";
     private static final String DRAFT = "draft_preferences";
     private static final int INK = TravelUi.INK;
     private static final int MUTED = TravelUi.SECONDARY;
@@ -83,6 +84,9 @@ public final class ItineraryActivity extends Activity {
     // this instance; survives recreation so the new instance can reconcile.
     private String pendingSaveFingerprint;
     private boolean reconcilingSave;
+    // Identity of this plan's save: minted per independent plan, restored
+    // across recreation so a retry dedupes against itself only (#115).
+    private String saveOperationId;
 
     public static void chooseFrom(Activity from, List<String> names, List<String> ids,
             List<ItineraryRoute.Stop> coordinateCandidates) {
@@ -227,6 +231,7 @@ public final class ItineraryActivity extends Activity {
                 error = state.getString(ERROR);
                 savedFingerprint = state.getString(SAVED);
                 pendingSaveFingerprint = state.getString(PENDING_SAVE);
+                saveOperationId = state.getString(SAVE_OPERATION);
             }
             composer.setText(state.getString(DRAFT, ""));
         }
@@ -272,6 +277,7 @@ public final class ItineraryActivity extends Activity {
         error = null;
         savedFingerprint = null;
         pendingSaveFingerprint = null;
+        saveOperationId = null;
         composer.setText("");
         render();
     }
@@ -282,6 +288,7 @@ public final class ItineraryActivity extends Activity {
         state.putString(REVISION, draftRevision);
         state.putString(SAVED, savedFingerprint);
         state.putString(PENDING_SAVE, pendingSaveFingerprint);
+        state.putString(SAVE_OPERATION, saveOperationId);
         state.putStringArrayList(PLAN, rows);
         if (plannedRoute != null) state.putString(PLANNED_ROUTE, plannedRoute.toJson());
         state.putString(ERROR, asyncDraft != null ? "此设备已无法继续查询上次回执，未重新发送。"
@@ -316,6 +323,7 @@ public final class ItineraryActivity extends Activity {
         taskStage = null;
         savedFingerprint = null;
         pendingSaveFingerprint = null;
+        saveOperationId = java.util.UUID.randomUUID().toString();
         rows = null;
         plannedRoute = null;
         error = null;
@@ -789,20 +797,21 @@ public final class ItineraryActivity extends Activity {
     /**
      * After recreation, an accepted save may already have landed while its completion
      * callback was dropped with the old instance. Check the store before offering
-     * 保存 again; if it has not landed yet, saveOnce still prevents a duplicate row.
+     * 保存 again; if it has not landed yet, saveOnce still prevents a duplicate
+     * row. The check is by this plan's save operation ID, never by content:
+     * an identical trip from an earlier independent plan is not this save.
      */
     private void reconcilePendingSave() {
         String pending = pendingSaveFingerprint;
-        if (pending == null || pending.equals(savedFingerprint) || rows == null
+        String operationId = saveOperationId;
+        if (pending == null || operationId == null || pending.equals(savedFingerprint) || rows == null
                 || !pending.equals(currentFingerprint())) return;
-        String title = currentTitle(), request = lastRequest, plan = String.join("\n", rows);
-        ItineraryRoute route = plannedRoute;
         reconcilingSave = true;
         render();
         historyIo.execute(() -> {
             boolean stored;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                stored = store.contains(title, request, plan, false, route);
+                stored = store.containsOperation(operationId);
             } catch (RuntimeException error) {
                 stored = false;
             }
@@ -829,17 +838,26 @@ public final class ItineraryActivity extends Activity {
         String plan = String.join("\n", rows);
         ItineraryRoute route = plannedRoute;
         String fingerprint = currentFingerprint();
+        // Plans restored without an ID (older saved state) mint one here and
+        // keep it, so retries of this save still dedupe against themselves.
+        if (saveOperationId == null) saveOperationId = java.util.UUID.randomUUID().toString();
+        String operationId = saveOperationId;
         pendingSaveFingerprint = fingerprint;
         historyIo.execute(() -> {
             boolean done = false;
+            boolean conflict = false;
             String status = "行程已保存到「我的」。";
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                store.saveOnce(title, request, plan, false, route);
-                done = true;
+                DeviceItineraryStore.SaveResult result =
+                    store.saveOnce(operationId, title, request, plan, false, route);
+                done = result.isSaved();
+                conflict = result == DeviceItineraryStore.SaveResult.CONFLICT;
+                if (!done) status = "这次内容还没有保存，请再点一次保存。";
             } catch (RuntimeException error) {
                 status = "暂时无法保存行程，请重试。";
             }
             boolean saved = done;
+            boolean rotateOperation = conflict;
             String message = status;
             runOnUiThread(() -> {
                 if (fingerprint.equals(pendingSaveFingerprint)) pendingSaveFingerprint = null;
@@ -850,6 +868,9 @@ public final class ItineraryActivity extends Activity {
                     entry.setEnabled(false);
                     if (edit != null) edit.setVisibility(View.GONE);
                 } else {
+                    // A conflict means this ID already saved other content;
+                    // the next explicit tap is a new save operation.
+                    if (rotateOperation) saveOperationId = java.util.UUID.randomUUID().toString();
                     entry.setEnabled(true);
                     if (edit != null) edit.setEnabled(true);
                 }

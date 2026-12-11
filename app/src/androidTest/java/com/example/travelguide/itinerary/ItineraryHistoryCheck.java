@@ -52,7 +52,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 report.putString("result", "PASS_SEED_LOGIN");
             } else {
                 checkIsolation();
-                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT PASS_HISTORY_PAGING PASS_READONLY_DAY_ROUTE");
+                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT PASS_HISTORY_PAGING PASS_READONLY_DAY_ROUTE PASS_SAVE_OPERATION_DEDUPE");
             }
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
@@ -123,6 +123,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 context.deleteDatabase(GUEST_TEST_DATABASE);
             }
             checkHistoryPaging(context);
+            checkSaveOperationDedupe(context);
             LocalTravelChecks.run(context);
             checkRouteMigration(context);
             ItineraryVisitStoreCheck.run(context);
@@ -166,6 +167,86 @@ public final class ItineraryHistoryCheck extends Instrumentation {
         }
     }
 
+    /**
+     * Issue #115: dedupe is per save operation, not per content. Two
+     * independent plans that happen to produce identical trips each keep
+     * their own history row and creation time; retrying the same plan's
+     * save (e.g. after rotation dropped the callback) stays one row; a
+     * save that did not land for this content must not report success.
+     */
+    private static void checkSaveOperationDedupe(Context context) {
+        String database = "save-operation-dedupe-" + System.nanoTime() + ".db";
+        try {
+            var a = new ItineraryRoute.Stop("A", "西湖", 120.15, 30.24);
+            ItineraryRoute route = ItineraryRoute.ordered(List.of(a), List.of("A"));
+            try (DeviceItineraryStore store = new DeviceItineraryStore(context, database)) {
+                require(store.saveOnce("plan-1", "西湖", "半天", "09:00 西湖", false, route)
+                        == DeviceItineraryStore.SaveResult.INSERTED,
+                    "first plan inserts");
+                long firstId = store.list().get(0).id;
+                // Simulate the first save having happened a day earlier.
+                long dayAgo = System.currentTimeMillis() - 86_400_000L;
+                store.getWritableDatabase().execSQL(
+                    "UPDATE trips SET created_at = ? WHERE id = ?",
+                    new Object[]{dayAgo, firstId});
+                require(store.saveOnce("plan-2", "西湖", "半天", "09:00 西湖", false, route)
+                        == DeviceItineraryStore.SaveResult.INSERTED,
+                    "independent identical plan must insert its own row");
+                require(store.count() == 2, "two independent plans keep two history rows");
+                var rows = store.list();
+                require(rows.get(0).id != firstId && rows.get(0).createdAt > dayAgo
+                        && rows.get(1).id == firstId && rows.get(1).createdAt == dayAgo,
+                    "each row keeps its own creation time");
+                require(store.saveOnce("plan-2", "西湖", "半天", "09:00 西湖", false, route)
+                        == DeviceItineraryStore.SaveResult.ALREADY_SAVED
+                        && store.count() == 2,
+                    "retrying the same plan's save must not duplicate it");
+                require(store.containsOperation("plan-1") && store.containsOperation("plan-2")
+                        && !store.containsOperation("plan-3"),
+                    "reconcile checks the save operation, not the content");
+                // Same operation ID but different content: the earlier save
+                // landed for other content, so this must not report saved.
+                var conflict = store.saveOnce("plan-2", "西湖", "半天", "10:00 西湖", false, route);
+                require(conflict == DeviceItineraryStore.SaveResult.CONFLICT
+                        && !conflict.isSaved() && store.count() == 2,
+                    "conflicting retry is a failure, not a saved trip");
+                require(DeviceItineraryStore.SaveResult.INSERTED.isSaved()
+                        && DeviceItineraryStore.SaveResult.ALREADY_SAVED.isSaved(),
+                    "inserted and already-saved retries both count as saved");
+                try {
+                    store.saveOnce(" ", "西湖", "半天", "09:00 西湖", false, route);
+                    throw new AssertionError("blank operation id must be rejected");
+                } catch (IllegalArgumentException expected) {
+                    require(store.count() == 2, "rejected save writes nothing");
+                }
+            }
+            // A v2 database (no operation column) migrates without losing rows.
+            String legacy = "save-operation-v2-" + System.nanoTime() + ".db";
+            try {
+                try (SQLiteDatabase v2 = context.openOrCreateDatabase(legacy, Context.MODE_PRIVATE, null)) {
+                    v2.execSQL("CREATE TABLE trips (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                        + " title TEXT NOT NULL, preferences TEXT NOT NULL, snapshot TEXT NOT NULL,"
+                        + " is_demo INTEGER NOT NULL CHECK(is_demo IN (0,1)), created_at INTEGER NOT NULL,"
+                        + " route_json TEXT, route_edited INTEGER NOT NULL DEFAULT 0 CHECK(route_edited IN (0,1)))");
+                    v2.execSQL("INSERT INTO trips (title, preferences, snapshot, is_demo, created_at) "
+                        + "VALUES ('西湖', '半天', '09:00 西湖', 0, 12345)");
+                    v2.setVersion(2);
+                }
+                try (DeviceItineraryStore store = new DeviceItineraryStore(context, legacy)) {
+                    require(store.count() == 1 && store.list().get(0).createdAt == 12345,
+                        "v2 migration preserves history");
+                    require(store.saveOnce("plan-9", "西湖", "半天", "09:00 西湖", false, route)
+                            == DeviceItineraryStore.SaveResult.INSERTED && store.count() == 2,
+                        "identical new plan still inserts after migration");
+                }
+            } finally {
+                context.deleteDatabase(legacy);
+            }
+        } finally {
+            context.deleteDatabase(database);
+        }
+    }
+
     private static void checkRouteMigration(Context target) {
         String database = "route-migration-" + System.nanoTime() + ".db";
         try {
@@ -198,15 +279,15 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 require(!store.updateRoute(1, original.toJson(), original), "old history is not treated as editable");
                 store.save("demo", "", "sample", true, original);
                 require(store.list().get(0).route == null, "demo cannot persist coordinate markers");
-                require(store.contains("ignored", "", "A then B, original ETA 09:00", false, edited),
-                    "contains finds the landed save so a recreated page can reconcile");
-                require(!store.saveOnce("ignored", "", "A then B, original ETA 09:00", false, edited),
-                    "re-saving the identical trip after recreation must not duplicate it");
+                require(!store.containsOperation("route-migration-plan"),
+                    "a plain save carries no operation id to reconcile against");
                 int before = store.list().size();
-                require(store.saveOnce("ignored", "", "another snapshot", false, edited)
-                    && !store.saveOnce("ignored", "", "another snapshot", false, edited)
+                require(store.saveOnce("route-migration-plan", "ignored", "", "another snapshot", false, edited)
+                        == DeviceItineraryStore.SaveResult.INSERTED
+                    && store.saveOnce("route-migration-plan", "ignored", "", "another snapshot", false, edited)
+                        == DeviceItineraryStore.SaveResult.ALREADY_SAVED
                     && store.list().size() == before + 1,
-                    "saveOnce inserts a new trip exactly once");
+                    "saveOnce inserts one plan's trip exactly once");
             }
             try (DeviceItineraryStore store = new DeviceItineraryStore(target, database)) {
                 var updated = store.get(id);
