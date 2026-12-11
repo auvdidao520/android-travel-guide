@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -13,7 +13,7 @@ const request = {
 const proposal = { stops: [{ placeId: 'lake' }], modes: [], notes: [] };
 const native = [{ name: 'task_report' }];
 
-function wrapper({ workspace, workdir, get, inboundBySeq }) {
+function wrapper({ workspace, workdir, get, inboundBySeq, workerFor, request: req = request, revision: rev = revision }) {
   const task = {
     id: 't1', status: 'running', round: 1, workdir,
     origin_instance: 'travel-planner', origin_source: 'travel-planner',
@@ -22,12 +22,12 @@ function wrapper({ workspace, workdir, get, inboundBySeq }) {
   return withPlanTripWorker({
     workspace,
     service: { tools: () => native, checkRouterTool: () => true, call: async () => ({}) },
-    tasks: { stopped: false, workerFor: () => 't1', get: get ?? (() => task) },
+    tasks: { stopped: false, workerFor: workerFor ?? (() => 't1'), get: get ?? (() => task) },
     store: {
       inboundBySeq: inboundBySeq ?? (() => ({
         status: 'DONE', source: 'travel-planner', kind: 'message.created',
         connectorInstance: 'travel-planner', eventId: 'e1', messageId: 'm1', chatId: 'c1',
-        data: { travel_plan_v1: { request, revision } },
+        data: { travel_plan_v1: { request: req, revision: rev } },
       })),
     },
   });
@@ -88,4 +88,109 @@ test('a failing binding lookup hides plan_trip but keeps the native tools', asyn
     await assert.rejects(worker.call('plan_trip', proposal, { authority: {} }),
       { message: 'plan_trip_not_available_for_this_worker' });
   }
+});
+
+const twoPlaces = {
+  ...request,
+  selectedPlaces: [...request.selectedPlaces,
+    { placeId: 'temple', name: '灵隐寺', longitude: 120.10, latitude: 30.24 }],
+};
+
+test('a retry of the same task and revision recovers the already generated draft', async (t) => {
+  const dirs = await linkedWorkspace(t);
+  if (!dirs) return t.skip('directory links disabled');
+  const workdir = join(dirs.real, 'tasks', 't1');
+  const first = await wrapper({ workspace: dirs.real, workdir })
+    .call('plan_trip', proposal, { authority: {} });
+  const path = join(workdir, 'map-draft.json');
+  const before = await stat(path);
+  const bytes = await readFile(path);
+  // A fresh wrapper models the new Worker execution after a transient
+  // disconnect before task_report: same task/revision, same proposal.
+  const retry = await wrapper({ workspace: dirs.real, workdir })
+    .call('plan_trip', proposal, { authority: {} });
+  assert.equal(retry.data.artifact, first.data.artifact);
+  const after = await stat(path);
+  assert.equal(after.ino, before.ino);
+  assert.equal(after.mtimeMs, before.mtimeMs);
+  assert.deepEqual(await readFile(path), bytes);
+});
+
+test('a retry with a different proposal still cannot overwrite the draft', async (t) => {
+  const dirs = await linkedWorkspace(t);
+  if (!dirs) return t.skip('directory links disabled');
+  const workdir = join(dirs.real, 'tasks', 't1');
+  const worker = () => wrapper({ workspace: dirs.real, workdir, request: twoPlaces });
+  await worker().call('plan_trip',
+    { stops: [{ placeId: 'lake' }, { placeId: 'temple' }], modes: ['walk'], notes: [] },
+    { authority: {} });
+  const path = join(workdir, 'map-draft.json');
+  const bytes = await readFile(path);
+  await assert.rejects(
+    worker().call('plan_trip',
+      { stops: [{ placeId: 'temple' }, { placeId: 'lake' }], modes: ['walk'], notes: [] },
+      { authority: {} }),
+    { message: 'plan_trip_artifact_already_exists' });
+  assert.deepEqual(await readFile(path), bytes);
+});
+
+test('a draft from an older revision is not recovered by a newer revision', async (t) => {
+  const dirs = await linkedWorkspace(t);
+  if (!dirs) return t.skip('directory links disabled');
+  const workdir = join(dirs.real, 'tasks', 't1');
+  await wrapper({ workspace: dirs.real, workdir }).call('plan_trip', proposal, { authority: {} });
+  const path = join(workdir, 'map-draft.json');
+  const bytes = await readFile(path);
+  await assert.rejects(
+    wrapper({ workspace: dirs.real, workdir, revision: '223e4567-e89b-42d3-a456-426614174000' })
+      .call('plan_trip', proposal, { authority: {} }),
+    { message: 'plan_trip_artifact_already_exists' });
+  assert.deepEqual(await readFile(path), bytes);
+});
+
+test('a tampered existing draft is refused and left untouched', async (t) => {
+  const dirs = await linkedWorkspace(t);
+  if (!dirs) return t.skip('directory links disabled');
+  const workdir = join(dirs.real, 'tasks', 't1');
+  const path = join(workdir, 'map-draft.json');
+  const tampered = JSON.stringify({ taskId: 't999', draft: { revision } });
+  await writeFile(path, tampered);
+  await assert.rejects(
+    wrapper({ workspace: dirs.real, workdir }).call('plan_trip', proposal, { authority: {} }),
+    { message: 'plan_trip_artifact_already_exists' });
+  assert.equal(await readFile(path, 'utf8'), tampered);
+});
+
+test('a symlinked existing draft is refused even with identical contents', async (t) => {
+  const dirs = await linkedWorkspace(t);
+  if (!dirs) return t.skip('directory links disabled');
+  const workdir = join(dirs.real, 'tasks', 't1');
+  await wrapper({ workspace: dirs.real, workdir }).call('plan_trip', proposal, { authority: {} });
+  const path = join(workdir, 'map-draft.json');
+  const outside = join(dirs.root, 'outside-draft.json');
+  await rename(path, outside);
+  try { await symlink(outside, path, 'file'); }
+  catch (error) {
+    if (error.code === 'EPERM' && process.platform === 'win32') return t.skip('file links disabled');
+    throw error;
+  }
+  const bytes = await readFile(outside);
+  await assert.rejects(
+    wrapper({ workspace: dirs.real, workdir }).call('plan_trip', proposal, { authority: {} }),
+    { message: 'plan_trip_artifact_already_exists' });
+  assert.deepEqual(await readFile(outside), bytes);
+});
+
+test('a stale worker identity cannot recover the draft', async (t) => {
+  const dirs = await linkedWorkspace(t);
+  if (!dirs) return t.skip('directory links disabled');
+  const workdir = join(dirs.real, 'tasks', 't1');
+  await wrapper({ workspace: dirs.real, workdir }).call('plan_trip', proposal, { authority: {} });
+  const bytes = await readFile(join(workdir, 'map-draft.json'));
+  // The old execution's identity no longer resolves to a running task.
+  await assert.rejects(
+    wrapper({ workspace: dirs.real, workdir, workerFor: () => 't2', get: () => null })
+      .call('plan_trip', proposal, { authority: {} }),
+    { message: 'plan_trip_not_available_for_this_worker' });
+  assert.deepEqual(await readFile(join(workdir, 'map-draft.json')), bytes);
 });

@@ -7,7 +7,7 @@ import { validatePlanTripRequest } from './plan-trip-contract.mjs';
 import { enrichDraftReply, PLAN_TRIP_DECLINE, readDraftReply, taskPrompt } from './plan-trip-reply.mjs';
 import { createAmapRoadLookup } from './amap-road-lookup.mjs';
 import { createPlanTripReceipts, receiptKey } from './plan-trip-receipts.mjs';
-import { TRIP_PROGRESS_ACTION, TRIP_PROGRESS_HEADER, recordTripMilestone } from './plan-trip-native.mjs';
+import { TRIP_PROGRESS_ACTION, TRIP_PROGRESS_HEADER, recordTripFailure, recordTripMilestone } from './plan-trip-native.mjs';
 
 const name = 'travel-planner';
 const version = '0.2';
@@ -99,8 +99,10 @@ export function createBridge({
             }
             if (pending.enriching) {
               // A validated artifact already arrived; only our road lookup remains.
+              // Record the delivery on the receipt, not just in lastDeliveredId,
+              // so redelivery still confirms after a newer receipt completes.
               lastDeliveredId = pending.id;
-              settle(410, CANCELLED);
+              settle(410, CANCELLED, true);
             } else {
               // Do not free the shared dispatch slot yet: OVSA may still be
               // running the original task. Its real reply or deadline frees it.
@@ -242,7 +244,23 @@ export function createBridge({
           break;
         case 'action': {
           if (draftsEnabled && req.payload?.name === TRIP_PROGRESS_ACTION) {
-            result = recordTripMilestone(pending, req.payload.input);
+            if (req.payload.input?.state === 'failed') {
+              result = recordTripFailure(pending, req.payload.input);
+              if (pending.enriching) {
+                // A validated draft already arrived; it wins over a late
+                // failure notice and settles through the road lookup.
+                result = { updated: false };
+              } else {
+                // The native task ended failed with no draft or final reply:
+                // end only this receipt and free the dispatch slot now, the
+                // same terminal result as an explicit refusal. A cancelled
+                // receipt keeps its 410; settle() preserves it.
+                lastDeliveredId = pending.id;
+                settle(502, { error: 'plan_trip_unavailable' }, true);
+              }
+            } else {
+              result = recordTripMilestone(pending, req.payload.input);
+            }
             break;
           }
           if (req.payload?.name !== 'message.reply') throw new Error('unsupported_action');
@@ -327,9 +345,9 @@ export function createBridge({
     return resultEnvelope(req.id, result);
   }
 
-  async function close() {
+  async function close(status = 503, error = 'connector_stopped') {
     accepting = false;
-    settle(503, { error: 'connector_stopped' });
+    settle(status, { error });
     if (server.listening) {
       await new Promise((resolve) => {
         server.close(resolve);
@@ -363,14 +381,26 @@ export async function runConnector({
   input = process.stdin, output = process.stdout, port = 8789,
   roadLookup = createAmapRoadLookup({ apiKey: process.env.TRAVEL_AMAP_WEB_KEY }),
 } = {}) {
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  let outputFailure;
+  const outputClosed = (error) => {
+    outputFailure ??= error;
+    lines.close();
+  };
+  // Writable emits 'error' even when its write callback is notified.
+  output.on('error', outputClosed);
   const emit = (message) => new Promise((resolve, reject) => {
-    output.write(JSON.stringify(message) + '\n', (error) => error ? reject(error) : resolve());
+    if (outputFailure) return reject(outputFailure);
+    output.write(JSON.stringify(message) + '\n', (error) => {
+      if (!error) return resolve();
+      reject(error); // Let the pending HTTP request receive connector_pipe_failed.
+      outputClosed(error);
+    });
   });
   let artifactTempDir;
   try { artifactTempDir = JSON.parse(process.env.PERSONAL_AGENT_CONNECTOR_CONFIG ?? '{}')?.tempDir; }
   catch { /* Standalone mode keeps the legacy endpoint. */ }
   const bridge = createBridge({ emit, port, artifactTempDir, roadLookup });
-  const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
       if (line.length > maxProtocolLine) {
@@ -384,9 +414,13 @@ export async function runConnector({
       if (res) await emit(res);
       if (req?.operation === 'stop' && res?.ok) break;
     }
+    if (outputFailure) throw outputFailure;
   } finally {
     lines.close();
     input.pause();
-    await bridge.close();
+    // A dispatched trip waiting on its reply gets the same pipe failure
+    // as one that could not be dispatched at all, not a generic stop.
+    try { await (outputFailure ? bridge.close(502, 'connector_pipe_failed') : bridge.close()); }
+    finally { output.off('error', outputClosed); }
   }
 }
