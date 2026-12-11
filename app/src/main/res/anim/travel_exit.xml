@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Page exit: fade out + slight sink. Duration matches
+     TravelUi.TRANSITION_MS (320ms). -->
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:interpolator="@android:anim/decelerate_interpolator"
+    android:fillAfter="true">
+    <alpha
+        android:fromAlpha="1.0"
+        android:toAlpha="0.0"
+        android:duration="320" />
+    <translate
+        android:fromYDelta="0%"
+        android:toYDelta="1.5%"
+        android:duration="320" />
+</set>

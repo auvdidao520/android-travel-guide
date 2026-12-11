@@ -1,0 +1,93 @@
+package com.example.travelguide.itinerary;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.function.Function;
+import java.util.List;
+
+import static com.example.travelguide.itinerary.RouteEstimate.Mode.DRIVE;
+import static com.example.travelguide.itinerary.RouteEstimate.Mode.WALK;
+
+final class RouteEstimateHostTest {
+    private static int assertions;
+
+    public static void main(String[] args) {
+        var a = new ItineraryRoute.Stop("A", "甲", 120.1, 30.1);
+        var b = new ItineraryRoute.Stop("B", "乙", 120.2, 30.2);
+        var c = new ItineraryRoute.Stop("C", "丙", 120.3, 30.3);
+        var route = ItineraryRoute.ordered(List.of(a, b, c), List.of("A", "B", "C"));
+        var ab = RouteEstimate.segment(route, 0);
+        var bc = RouteEstimate.segment(route, 1);
+        var ba = RouteEstimate.segment(route.move(1, 0), 0);
+        check(ab.from() == a && ab.to() == b && bc.from() == b && bc.to() == c, "only consecutive pairs");
+        check(ba.from() == b && ba.to() == a, "direction follows edited order");
+        var atSamePoint = new ItineraryRoute.Stop("D", "丁", a.longitude, a.latitude);
+        check(new RouteEstimate.Segment(a, atSamePoint).samePoint(), "duplicate point can skip provider");
+        check(!ab.samePoint(), "distinct real coordinates");
+
+        var estimates = new RouteEstimate();
+        check(!estimates.pending() && estimates.display().isEmpty(), "no data before an explicit query");
+        var first = estimates.begin(ab);
+        check(estimates.begin(RouteEstimate.segment(route, 0)) == null, "no duplicate pending query");
+        check(estimates.finish(first, WALK, seconds(800)) && estimates.pending(), "one mode independent");
+        check(estimates.display().equals("甲 → 乙\n步行：13 分钟 · 驾车：查询中…"), "seconds rounded into local minutes");
+        check(!estimates.finish(first, WALK, seconds(60)), "earlier provider result cannot be overwritten");
+
+        var switched = estimates.begin(bc);
+        check(!estimates.finish(first, DRIVE, seconds(200)), "old segment cannot overwrite switched segment");
+        check(estimates.finish(switched, DRIVE, RouteEstimate.UNAVAILABLE), "invalid mode duration becomes unavailable");
+        check(estimates.finish(switched, WALK, seconds(41)), "sub-minute result retained");
+        check(!estimates.pending() && estimates.display().equals("乙 → 丙\n步行：不到 1 分钟 · 驾车：暂不可用"),
+            "provider mode failure does not hide success");
+
+        var retry = estimates.begin(bc);
+        check(retry != null && retry != switched, "completed pair can be retried");
+        check(!estimates.finish(switched, DRIVE, seconds(600)), "late callback from earlier same-pair request discarded");
+        check(estimates.finish(retry, WALK, seconds(0)) && estimates.finish(retry, DRIVE, seconds(0))
+            && !estimates.pending(), "timeout settles modes still pending");
+        check(!estimates.finish(retry, DRIVE, seconds(1)), "late success after UI timeout ignored");
+        estimates.clear();
+        check(!estimates.finish(retry, WALK, seconds(300)) && estimates.display().isEmpty(), "edit or departure invalidates");
+        var reordered = estimates.begin(ba);
+        check(!estimates.finish(retry, DRIVE, seconds(100)) && estimates.finish(reordered, DRIVE, seconds(3911))
+            && estimates.display().contains("1 小时 5 分钟"), "new route scoped and long durations readable");
+
+        check(RouteEstimate.providerResult(false, List.of(500L), Long::longValue, ignored -> List.of()).seconds() == 0,
+            "duration only from successful SDK response");
+        check(RouteEstimate.providerResult(true, null, Long::longValue, ignored -> List.of()).seconds() == 0, "missing routes unavailable");
+        check(RouteEstimate.providerResult(true, Arrays.asList(null, -90L, 0L), Long::longValue,
+            ignored -> List.of()).seconds() == 0,
+            "null and nonpositive routes unavailable");
+        var one = new RouteEstimate.Point(30.10, 120.10);
+        var two = new RouteEstimate.Point(30.20, 120.20);
+        var three = new RouteEstimate.Point(30.25, 120.25);
+        var four = new RouteEstimate.Point(30.30, 120.30);
+        var invalid = new RouteEstimate.Point(30.30, Double.NaN);
+        var selected = RouteEstimate.providerResult(true, Arrays.asList(null, -90L, 600L, 42L), Long::longValue,
+            n -> n == 600L ? List.of(List.of(one, two)) : List.of(List.of(three, four)));
+        check(selected.seconds() == 600 && selected.lines().equals(List.of(List.of(one, two))),
+            "time and geometry use same first valid provider path");
+        var source = new ArrayList<>(Arrays.asList(one, one, two, invalid, three, four));
+        var geometry = RouteEstimate.providerGeometry(Arrays.asList(source, null, List.of(four, one)),
+            Function.identity(), Function.identity());
+        check(geometry.equals(List.of(List.of(one, two), List.of(three, four), List.of(four, one))),
+            "keep step and point order without bridging missing data or step boundaries");
+        source.clear();
+        check(geometry.get(0).equals(List.of(one, two)), "geometry does not retain mutable provider lists");
+        check(RouteEstimate.providerGeometry(List.of(List.of(one)), Function.identity(), Function.identity()).isEmpty(),
+            "one point is not a route; never add itinerary endpoints");
+        check(RouteEstimate.providerGeometry(List.of(Collections.nCopies(20_001, one)),
+            Function.identity(), Function.identity()).isEmpty(), "oversized geometry unavailable rather than truncated");
+        System.out.println("PASS_ROUTE_ESTIMATE " + assertions + " assertions");
+    }
+
+    private static RouteEstimate.Result seconds(long seconds) {
+        return new RouteEstimate.Result(seconds, List.of());
+    }
+
+    private static void check(boolean condition, String label) {
+        if (!condition) throw new AssertionError(label);
+        assertions++;
+    }
+}

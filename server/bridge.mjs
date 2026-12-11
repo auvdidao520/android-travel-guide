@@ -23,6 +23,15 @@ const manifest = {
 const maxBody = 8 * 1024;
 const ROAD_HEADER = 'x-travel-route-evidence';
 const ROAD_VERSION = 'amap-v5';
+const maxProtocolLine = 64_000;
+// Recover a trustworthy request ID from modestly oversized envelopes only.
+const maxDiagnosticLine = 128 * 1024;
+
+function isConnectorRequest(req) {
+  return req !== null && typeof req === 'object' && req.protocol_version === version
+    && req.type === 'REQUEST' && typeof req.id === 'string' && req.id.length > 0 && req.id.length <= 200;
+}
+
 function respond(res, status, body, nativeMilestone) {
   if (res.writableEnded || res.destroyed) return;
   res.writeHead(status, {
@@ -67,7 +76,7 @@ export function createBridge({
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, async (req, res) => {
     try {
       const host = req.headers.host ?? '';
-      if (!/^(127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d{1,5})?$/.test(host) || req.headers.origin) {
+      if (!/^(127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d{1,5})?$/i.test(host) || req.headers.origin) {
         throw new RequestFault(403, 'local_clients_only');
       }
       if (req.method === 'GET' && req.url === '/health') {
@@ -180,8 +189,7 @@ export function createBridge({
   }
 
   async function handle(req) {
-    if (req === null || typeof req !== 'object' || req.protocol_version !== version
-      || req.type !== 'REQUEST' || typeof req.id !== 'string' || !req.id || req.id.length > 200) return;
+    if (!isConnectorRequest(req)) return;
     let result;
     try {
       switch (req.operation) {
@@ -226,24 +234,39 @@ export function createBridge({
           if (!pending || id !== pending.id) throw new Error('unknown_itinerary_request');
           const slot = pending;
           if (slot.revision) {
-            const parsed = await readDraftReply(input.content, {
-              request: slot.request, revision: slot.revision, tempDir: artifactTempDir,
-            });
-            if (pending !== slot) throw new Error('unknown_itinerary_request');
-            // A concurrent retry may have validated its snapshot first.
-            if (slot.enriching) return resultEnvelope(req.id, { message_id: 'reply:' + id });
-            // The artifact's taskId is not authority. Only the native host's
-            // milestone for this receipt can bind provider calls to a task.
-            const native = slot.receipt?.nativeMilestone;
-            if (slot.roadAbort && native && native.id !== parsed.taskId) throw new Error('invalid_map_draft_reply');
-            if (slot.roadAbort && native?.state === 'started') {
-              // Only opt-in asynchronous receipts take this path. Accept the
-              // validated artifact now; road lookup must not hold the stdin loop.
-              slot.enriching = true;
-              void finishRoadDraft(slot, parsed, native.id);
-            } else {
-              lastDeliveredId = id;
-              settle(200, { draft: parsed.draft });
+            // A concurrent duplicate (Core retry while the snapshot is still
+            // being read) shares this delivery instead of re-reading the
+            // file and then failing on the already-settled slot/receipt.
+            const delivery = slot.delivery ??= (async () => {
+              const parsed = await readDraftReply(input.content, {
+                request: slot.request, revision: slot.revision, tempDir: artifactTempDir,
+              });
+              if (pending !== slot) {
+                if (id === lastDeliveredId || receipts.delivered(id)) return;
+                throw new Error('unknown_itinerary_request');
+              }
+              // A concurrent retry may have validated its snapshot first.
+              if (slot.enriching) return;
+              // The artifact's taskId is not authority. Only the native host's
+              // milestone for this receipt can bind provider calls to a task.
+              const native = slot.receipt?.nativeMilestone;
+              if (slot.roadAbort && native && native.id !== parsed.taskId) throw new Error('invalid_map_draft_reply');
+              if (slot.roadAbort && native?.state === 'started') {
+                // Only opt-in asynchronous receipts take this path. Accept the
+                // validated artifact now; road lookup must not hold the stdin loop.
+                slot.enriching = true;
+                void finishRoadDraft(slot, parsed, native.id);
+              } else {
+                lastDeliveredId = id;
+                settle(200, { draft: parsed.draft });
+              }
+            })();
+            try {
+              await delivery;
+            } catch (error) {
+              // A failed validation must not block a corrected retry.
+              if (slot.delivery === delivery) slot.delivery = undefined;
+              if (id !== lastDeliveredId && !receipts.delivered(id)) throw error;
             }
             result = { message_id: 'reply:' + id };
             break;
@@ -284,7 +307,21 @@ export function createBridge({
     }
   }
 
-  return { server, handle, close };
+  function handleOversizedLine(line) {
+    if (line.length > maxDiagnosticLine) return;
+    let req;
+    try { req = JSON.parse(line); } catch { return; }
+    if (!isConnectorRequest(req)) return;
+    // Reject the envelope without dispatching it. Only the live trip's own
+    // reply may fail its HTTP request; late replies and control frames may not.
+    if (pending && req.operation === 'action' && req.payload?.name === 'message.reply'
+      && req.payload.input?.message_id === pending.id) {
+      settle(502, { error: 'ovsa_reply_too_large' });
+    }
+    return { protocol_version: version, type: 'RESULT', request_id: req.id, ok: false, error: 'request_too_large' };
+  }
+
+  return { server, handle, close, handleOversizedLine };
 }
 
 function resultEnvelope(id, result) {
@@ -305,7 +342,11 @@ export async function runConnector({
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
-      if (line.length > 64_000) continue;
+      if (line.length > maxProtocolLine) {
+        const res = bridge.handleOversizedLine(line);
+        if (res) await emit(res);
+        continue;
+      }
       let req;
       try { req = JSON.parse(line); } catch { continue; }
       const res = await bridge.handle(req);

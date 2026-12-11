@@ -49,20 +49,20 @@ public final class OvsaClient {
     }
 
     OvsaClient(String fullUrl, boolean demo, int connectMs, int readMs, int totalMs) {
-        this.endpoint = endpoint(fullUrl, demo);
+        this.endpoint = endpoint(fullUrl, demo, "/api/itinerary");
         this.demo = demo;
         this.connectMs = connectMs;
         this.readMs = readMs;
         this.totalMs = totalMs;
     }
 
-    private static URL endpoint(String url, boolean demo) {
+    static URL endpoint(String url, boolean demo, String expectedPath) {
         try {
             URI uri = URI.create(url);
             String host = uri.getHost();
             if ((demo ? !"http".equalsIgnoreCase(uri.getScheme()) : !"https".equalsIgnoreCase(uri.getScheme()))
                 || host == null || uri.getRawUserInfo() != null || uri.getRawQuery() != null
-                || uri.getRawFragment() != null || !"/api/itinerary".equals(uri.getRawPath())
+                || uri.getRawFragment() != null || !expectedPath.equals(uri.getRawPath())
                 || uri.getPort() == 0 || uri.getPort() > 65535) {
                 throw new IllegalArgumentException();
             }
@@ -90,7 +90,7 @@ public final class OvsaClient {
         /** 0 if no HTTP status was received. */
         public final int status;
 
-        private Failure(Problem problem, int status) {
+        Failure(Problem problem, int status) {
             super(problem.name());
             this.problem = problem;
             this.status = status;
@@ -199,13 +199,13 @@ public final class OvsaClient {
                 throw new Failure(Problem.INVALID_REPLY, status);
             }
             try (InputStream in = connection.getInputStream()) {
-                return parse(readResponse(in, connection, deadline), originalIds);
+                return parse(readResponse(in, connection, deadline, readMs), originalIds);
             }
         } catch (Failure failure) {
             throw failure;
         } catch (SocketTimeoutException timeout) {
             throw new Failure(Problem.TIMED_OUT, status);
-        } catch (CharacterCodingException | JSONException badReply) {
+        } catch (CharacterCodingException | JSONException | StackOverflowError badReply) {
             throw new Failure(Problem.INVALID_REPLY, status);
         } catch (IOException unreachable) {
             throw new Failure(Problem.UNAVAILABLE, status);
@@ -214,13 +214,13 @@ public final class OvsaClient {
         }
     }
 
-    private int remaining(long deadline) throws SocketTimeoutException {
+    static int remaining(long deadline) throws SocketTimeoutException {
         long millis = (deadline - System.nanoTime()) / 1_000_000L;
         if (millis <= 0) throw new SocketTimeoutException();
         return (int) millis;
     }
 
-    private String readResponse(InputStream in, HttpURLConnection connection, long deadline) throws IOException {
+    static String readResponse(InputStream in, HttpURLConnection connection, long deadline, int readMs) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buffer = new byte[2048];
         while (true) {
@@ -235,7 +235,7 @@ public final class OvsaClient {
             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(out.toByteArray())).toString();
     }
 
-    private static Problem classify(int status) {
+    static Problem classify(int status) {
         if (status == 400 || status == 413 || status == 415 || status == 422) return Problem.INVALID_REQUEST;
         if (status == 429) return Problem.BUSY;
         if (status == 408 || status == 504) return Problem.TIMED_OUT;
@@ -299,12 +299,12 @@ public final class OvsaClient {
         return new Plan(stops, legs, tips);
     }
 
-    private static void fields(JSONObject value, String... keys) throws Failure {
+    static void fields(JSONObject value, String... keys) throws Failure {
         if (value.length() != keys.length) throw badPlan();
         for (String key : keys) if (!value.has(key)) throw badPlan();
     }
 
-    private static String string(Object value) throws Failure {
+    static String string(Object value) throws Failure {
         if (!(value instanceof String)) throw badPlan();
         return (String) value;
     }
