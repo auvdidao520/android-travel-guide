@@ -43,7 +43,6 @@ public final class TravelMapPanel extends FrameLayout {
     private final java.util.List<Marker> tripMarkers = new java.util.ArrayList<>();
     private final java.util.List<com.amap.api.maps.model.Polyline> tripLines = new java.util.ArrayList<>();
     private boolean tripPending;
-    private int tripRoadsDrawn;
     private static final String MAP_STATE = "home_native_map";
     private static final long LOAD_WAIT_MS = 12_000L;
     private static final String PIN_OPEN = "home_travel_pins_open";
@@ -288,7 +287,6 @@ public final class TravelMapPanel extends FrameLayout {
         tripMarkers.clear();
         tripLines.clear();
         tripPending = trip != null;
-        tripRoadsDrawn = 0;
         mapSurface.removeView(view);
         try { view.onDestroy(); }
         catch (RuntimeException | LinkageError ignored) { /* A failed map initialization may not have a renderer. */ }
@@ -391,12 +389,11 @@ public final class TravelMapPanel extends FrameLayout {
                     points.add(coordinate);
                 }
                 var overlay = map.addPolyline(new com.amap.api.maps.model.PolylineOptions().addAll(points)
-                    .width(dp(5)).color(line.walking() ? android.graphics.Color.rgb(0,124,111) : TravelUi.BLUE));
+                    .width(dp(5)).color(line.walking() ? TravelUi.WALK_LINE : TravelUi.BLUE));
                 if (overlay == null) throw new IllegalStateException("No route overlay");
                 tripLines.add(overlay);
             }
             map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(),dp(90)));
-            tripRoadsDrawn = route.roadCount();
         } catch (RuntimeException | LinkageError error) {
             removeTripOverlays();
             Toast.makeText(host,"路线暂时未能画在地图上，行程仍可在会话查看。",Toast.LENGTH_SHORT).show();
@@ -413,7 +410,6 @@ public final class TravelMapPanel extends FrameLayout {
         for (var line : tripLines) line.remove();
         tripMarkers.clear();
         tripLines.clear();
-        tripRoadsDrawn = 0;
     }
 
     private void renderMarkers() {

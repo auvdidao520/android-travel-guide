@@ -19,6 +19,11 @@ import com.example.travelguide.ui.TravelUi;
 /** Full-screen map home: floating glass search pill, category chips and dock over the map. */
 public final class MainActivity extends Activity {
     private TravelMapPanel mapPanel;
+    // While this page is resumed, a finishing draft is delivered straight to
+    // the map instead of waiting for a later onResume that may never come.
+    private final TripMapPreview.Listener tripListener = trip -> {
+        if (mapPanel != null) mapPanel.showTrip(trip);
+    };
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -90,6 +95,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (mapPanel != null) {
+            TripMapPreview.listen(tripListener);
             var trip = TripMapPreview.take();
             if (trip != null) mapPanel.showTrip(trip);
             mapPanel.resumeMap();
@@ -97,6 +103,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        TripMapPreview.unlisten(tripListener);
         if (mapPanel != null) mapPanel.pauseMap();
         super.onPause();
     }

@@ -51,7 +51,6 @@ public final class ItineraryActivity extends Activity {
     private String error;
     private final String endpoint = BuildConfig.OVSA_ITINERARY_URL.trim();
     private final String draftEndpoint = BuildConfig.OVSA_PLAN_TRIP_URL.trim();
-    private PlanTripClient.Draft nativeDraft;
     private boolean screenResumed;
     private long sequence;
     private java.util.concurrent.Future<?> planJob;
@@ -124,24 +123,18 @@ public final class ItineraryActivity extends Activity {
         return intent;
     }
 
-    private static ArrayList<String> normalize(List<String> input, int maxPlaces) {
-        LinkedHashSet<String> names = new LinkedHashSet<>();
-        if (input != null) for (String item : input) {
-            if (item == null || item.trim().isEmpty()) continue;
-            String name = item.trim();
-            names.add(name.substring(0, name.offsetByCodePoints(0, Math.min(80, name.codePointCount(0, name.length())))));
-            if (names.size() >= maxPlaces) break;
-        }
-        return new ArrayList<>(names);
-    }
-
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        ArrayList<String> intentIds = getIntent().getStringArrayListExtra(IDS);
         ArrayList<String> restored = state == null || state.getBoolean(SAMPLE_PLACES) ? null
-            : normalize(state.getStringArrayList(PLACES), 3);
-        places = restored != null && !restored.isEmpty() ? restored
-            : normalize(getIntent().getStringArrayListExtra(PLACES), 3);
-        originalIds = getIntent().getStringArrayListExtra(IDS);
+            : state.getStringArrayList(PLACES);
+        // Names and IDs normalize together (dedupe by ID, not name) so a
+        // same-name selection stays at 3 and aligned across recreation.
+        var selection = PlaceSelection.normalize(
+            restored != null && !restored.isEmpty() ? restored
+                : getIntent().getStringArrayListExtra(PLACES), intentIds, 3);
+        places = selection.names();
+        originalIds = selection.ids();
         selectedRoute = ItineraryRoute.parse(getIntent().getStringExtra(SELECTED_ROUTE));
         LinearLayout page = column();
         // Lightweight glass bar floating over the page gradient.
@@ -230,9 +223,13 @@ public final class ItineraryActivity extends Activity {
         // from the map/list replaces the places.
         if (!intent.hasExtra(PLACES)) return;
         cancelPlanWork();
+        // The new selection supersedes any unconsumed preview from the old one.
+        TripMapPreview.clear();
         setIntent(intent);
-        places = normalize(intent.getStringArrayListExtra(PLACES), 3);
-        originalIds = intent.getStringArrayListExtra(IDS);
+        var selection = PlaceSelection.normalize(intent.getStringArrayListExtra(PLACES),
+            intent.getStringArrayListExtra(IDS), 3);
+        places = selection.names();
+        originalIds = selection.ids();
         selectedRoute = ItineraryRoute.parse(intent.getStringExtra(SELECTED_ROUTE));
         plannedRoute = null;
         lastRequest = null;
@@ -271,7 +268,8 @@ public final class ItineraryActivity extends Activity {
 
     private void begin(String text) {
         lastRequest = text;
-        nativeDraft = null;
+        // A new request supersedes any unconsumed preview from the previous draft.
+        TripMapPreview.clear();
         taskStage = null;
         savedFingerprint = null;
         rows = null;
@@ -361,7 +359,6 @@ public final class ItineraryActivity extends Activity {
                 taskStage = null;
                 rows = result;
                 plannedRoute = routeResult;
-                nativeDraft = completedDraft;
                 error = message;
                 if (message != null) composer.setText(text);
                 showBottom();
@@ -638,7 +635,6 @@ public final class ItineraryActivity extends Activity {
         planJob = null;
         loading = false;
         taskStage = null;
-        nativeDraft = null;
     }
     @Override protected void onResume() {
         super.onResume();
