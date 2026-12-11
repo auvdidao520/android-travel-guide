@@ -493,7 +493,8 @@ final class PlanTripClientHostTest {
         try {
             OvsaClient.Failure failure = null;
             try {
-                new PlanTripClient(endpoint(server), true).plan(twoStops(), "慢慢逛", stage -> { });
+                new AsyncPlanTrip(twoStops(), "慢慢逛").await(
+                    new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
             } catch (OvsaClient.Failure caught) {
                 failure = caught;
             }
