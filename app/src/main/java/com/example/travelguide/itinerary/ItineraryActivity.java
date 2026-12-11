@@ -303,7 +303,8 @@ public final class ItineraryActivity extends Activity {
         }
         final var selection = selectedRoute;
         final boolean async = !draftEndpoint.isEmpty();
-        if (async && (selection == null || !selection.stops().stream().map(s -> s.id).toList().equals(originalIds))) {
+        if (async && (selection == null || !selection.stops().stream().map(s -> s.id)
+                .collect(java.util.stream.Collectors.toList()).equals(originalIds))) {
             composer.setError("请先在出行页选择 3 个可定位的真实地点。");
             return;
         }
