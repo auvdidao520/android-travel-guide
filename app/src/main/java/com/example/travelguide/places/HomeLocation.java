@@ -52,7 +52,13 @@ final class HomeLocation {
         long requestedAt = SystemClock.elapsedRealtimeNanos();
         LocationListener next = new LocationListener() {
             @Override public void onLocationChanged(Location location) {
-                if (listener != this || !allowed() || !usable(location, requestedAt)) return;
+                if (listener != this) return;
+                if (!allowed()) { // Permission revoked mid-request: fail fast, not at timeout.
+                    cancel();
+                    callback.unavailable("定位权限已撤销。");
+                    return;
+                }
+                if (!usable(location, requestedAt)) return;
                 boolean exact = precise() && location.hasAccuracy() && location.getAccuracy() <= 100;
                 cancel();
                 callback.found(location, exact);
