@@ -164,6 +164,21 @@ export function createBridge({
     if (res) respond(res, status, result);
   }
 
+  async function finishRoadDraft(slot, parsed, taskId) {
+    let { draft } = parsed;
+    try {
+      draft = await enrichDraftReply(parsed, {
+        request: slot.request, revision: slot.revision, taskId, roadLookup,
+        signal: slot.roadAbort.signal,
+      });
+    } catch {
+      // The artifact was already validated; preserve its stops if enriching fails.
+    }
+    if (pending !== slot) return; // The receipt ended while the provider ran.
+    lastDeliveredId = slot.id;
+    settle(200, { draft });
+  }
+
   async function handle(req) {
     if (req === null || typeof req !== 'object' || req.protocol_version !== version
       || req.type !== 'REQUEST' || typeof req.id !== 'string' || !req.id || req.id.length > 200) return;
@@ -205,7 +220,7 @@ export function createBridge({
           if (req.payload?.name !== 'message.reply') throw new Error('unsupported_action');
           const input = req.payload.input;
           const id = input?.message_id;
-          if (id && (id === lastDeliveredId || receipts.delivered(id))) {
+          if (id && (id === lastDeliveredId || receipts.delivered(id) || (id === pending?.id && pending.enriching))) {
             return resultEnvelope(req.id, { message_id: 'reply:' + id });
           }
           if (!pending || id !== pending.id) throw new Error('unknown_itinerary_request');
@@ -215,26 +230,21 @@ export function createBridge({
               request: slot.request, revision: slot.revision, tempDir: artifactTempDir,
             });
             if (pending !== slot) throw new Error('unknown_itinerary_request');
-            if (slot.enriching) throw new Error('trip_reply_in_progress');
-            let { draft } = parsed;
+            // A concurrent retry may have validated its snapshot first.
+            if (slot.enriching) return resultEnvelope(req.id, { message_id: 'reply:' + id });
             // The artifact's taskId is not authority. Only the native host's
             // milestone for this receipt can bind provider calls to a task.
             const native = slot.receipt?.nativeMilestone;
             if (slot.roadAbort && native && native.id !== parsed.taskId) throw new Error('invalid_map_draft_reply');
             if (slot.roadAbort && native?.state === 'started') {
+              // Only opt-in asynchronous receipts take this path. Accept the
+              // validated artifact now; road lookup must not hold the stdin loop.
               slot.enriching = true;
-              try {
-                draft = await enrichDraftReply(parsed, {
-                  request: slot.request, revision: slot.revision, taskId: native.id, roadLookup,
-                  signal: slot.roadAbort.signal,
-                });
-              } finally {
-                slot.enriching = false;
-              }
+              void finishRoadDraft(slot, parsed, native.id);
+            } else {
+              lastDeliveredId = id;
+              settle(200, { draft: parsed.draft });
             }
-            if (pending !== slot) throw new Error('unknown_itinerary_request');
-            lastDeliveredId = id;
-            settle(200, { draft });
             result = { message_id: 'reply:' + id };
             break;
           }

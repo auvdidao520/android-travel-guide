@@ -238,6 +238,16 @@ const success = (binding) => ({
   durationSeconds: 420,
 });
 
+async function finished(s, authorization) {
+  for (let i = 0; i < 100; i++) {
+    const response = await s.status(authorization);
+    if (response.status !== 202) return response;
+    await response.json();
+    await sleep(5);
+  }
+  assert.fail('the accepted artifact did not settle the receipt');
+}
+
 test('opt-in binds road evidence to the native task and revision; old clients and other receipts see no road', async (t) => {
   const calls = [];
   const s = await scenario(t, { roadLookup(binding) {
@@ -265,7 +275,7 @@ test('opt-in binds road evidence to the native task and revision; old clients an
     { ...draft.legs[0], status: 'ready', geometry: success({}).geometry, durationSeconds: 420 },
     { ...draft.legs[1], status: 'unavailable' },
   ] } };
-  await expect(s.status(original), 200, expected);
+  await expect(finished(s, original), 200, expected);
   await expect(s.start(original, roadRequest, undefined, optIn), 200, expected);
   await expect(s.status(unknown), 404, { error: 'trip_receipt_unknown' });
   assert.equal((await s.complete(event, options)).received.ok, true);
@@ -315,7 +325,7 @@ test('oversized geometry is omitted per leg, without stripping the other road or
     proposal: { ...proposedRoute, modes: ['walk', 'taxi'] },
   });
   assert.equal(received.ok, true);
-  await expect(s.status(authorization), 200, { draft: { ...draft, legs: [
+  await expect(finished(s, authorization), 200, { draft: { ...draft, legs: [
     { ...draft.legs[0], status: 'unavailable' },
     { ...draft.legs[1], status: 'ready', geometry: success({}).geometry, durationSeconds: 420 },
   ] } });
@@ -336,12 +346,13 @@ test('a timed-out receipt aborts provider requests and an old result cannot sett
   const completing = s.complete(event, opts);
   const { resume, binding, signal } = await started;
   const duplicate = await s.complete(event, opts);
-  assert.equal(duplicate.received.error, 'trip_reply_in_progress');
+  assert.equal(duplicate.received.ok, true);
   await sleep(530);
   assert.equal(signal.aborted, true);
   await expect(s.status(original), 504, { error: 'ovsa_timeout' });
   await expect(s.start(latest, roadRequest, undefined, optIn), 202, waiting);
   resume(success(binding));
-  assert.equal((await completing).received.error, 'unknown_itinerary_request');
+  assert.equal((await completing).received.ok, true);
+  await sleep(15);
   await expect(s.status(latest), 202, waiting);
 });

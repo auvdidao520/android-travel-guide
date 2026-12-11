@@ -151,5 +151,6 @@ Worker 仍只调用一次 `plan_trip`，不会接触道路服务的 Key，也不
 部署时可仅在 Connector 进程设置 `TRAVEL_AMAP_WEB_KEY`（[高德 Web 服务路径规划 2.0](https://lbs.amap.com/api/webservice/guide/api/newroute)）。
 不配置不会访问高德，仍收到站点草案。仅发送该段起终点坐标与查询方式，不发送用户文字、工单号、回执或消息；
 不转发供应商错误或 Key。并行最多两段，各等待最多 4 秒；失败、超过 16 KiB 响应预算或几何有缺口的段不补直线。
-本地请求过期或停止会中止道路查询，迟到结果不会覆盖新的回执。生产配置、配额和真高德请求尚未验证。
+Connector 先确认已接收合法草案，异步 HTTP 回执仍为 202，直到道路查询完成。
+本地请求过期或通过同一 stdin 收到停止会中止道路查询，迟到结果不会覆盖新的回执。生产配置、配额和真高德请求尚未验证。
 `node server/check-ovsa-task.mjs /path/to/openviking --async --worker-tool --road-fixture` 用固定供应商响应验证新合同，不访问高德。

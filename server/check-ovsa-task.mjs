@@ -309,7 +309,16 @@ try {
   // The Router invokes the real Core's file snapshot and original-message route.
   await call('reply_message', { source: connector, message_id: message, decision_id: row.eventId,
     file_path: file, task_ids: [id] });
-  const reply = asynchronous ? await poll({ authorization }) : await response;
+  let reply = asynchronous ? await poll({ authorization }) : await response;
+  if (roadFixture) {
+    // The native reply ACK means the artifact was accepted, not that the
+    // asynchronous road lookup has already populated the HTTP receipt.
+    for (let i = 0; i < 60 && reply.status === 202; i++) {
+      await reply.json();
+      await delay(100);
+      reply = await poll({ authorization });
+    }
+  }
   assert.equal(reply.status, 200);
   assert.equal(reply.headers.get(TRIP_PROGRESS_HEADER), null);
   const expectedDraft = draft.draft;
