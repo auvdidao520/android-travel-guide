@@ -143,7 +143,7 @@ export function createBridge({
       const conversationId = 'trip:' + id;
       const revision = draftRequest ? randomUUID() : undefined;
       const receipt = key ? receipts.reserve(key, receiptInput, id) : undefined;
-      const timer = setTimeout(() => settle(504, { error: 'ovsa_timeout' }), receipt ? asyncTimeoutMs : timeoutMs);
+      const timer = setTimeout(expire, receipt ? asyncTimeoutMs : timeoutMs);
       const slot = pending = { id, res: receipt ? undefined : res, timer, receipt, revision,
         roadAbort: roadEvidence && roadLookup ? new AbortController() : null,
           allowMultipart: roadEvidence === ROAD_PARTS_VERSION,
@@ -193,6 +193,23 @@ export function createBridge({
     roadAbort?.abort();
     if (receipt) receipts.settle(receipt, status, result, delivered);
     if (res) respond(res, status, result);
+  }
+
+  function expire() {
+    if (!pending) return;
+    if (pending.enriching && pending.acceptedDraft) {
+      // A compliant draft was already confirmed before the deadline; only
+      // the optional road lookup is unfinished. Deliver the confirmed
+      // stops, degrade every leg to unavailable (never fabricate road
+      // evidence), and let settle() abort the provider calls. Without a
+      // confirmed draft the original timeout still applies.
+      const { acceptedDraft } = pending;
+      lastDeliveredId = pending.id;
+      settle(200, { draft: { ...acceptedDraft,
+        legs: acceptedDraft.legs.map((leg) => ({ ...leg, status: 'unavailable' })) } });
+      return;
+    }
+    settle(504, { error: 'ovsa_timeout' });
   }
 
   async function finishRoadDraft(slot, parsed, taskId) {
@@ -304,6 +321,10 @@ export function createBridge({
                 // Only opt-in asynchronous receipts take this path. Accept the
                 // validated artifact now; road lookup must not hold the stdin loop.
                 slot.enriching = true;
+                // Keep the validated draft on the slot: if the overall
+                // deadline passes during the optional road lookup, expire()
+                // delivers these stops with degraded legs instead of 504.
+                slot.acceptedDraft = parsed.draft;
                 void finishRoadDraft(slot, parsed, native.id);
               } else {
                 lastDeliveredId = id;
