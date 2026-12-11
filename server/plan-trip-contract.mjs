@@ -18,7 +18,10 @@ function snapshot(value, allowNote = false) {
       || !coordinates(value.longitude, value.latitude)
       || (!exact && !shortText(value.note, 180))) return null;
   return {
-    placeId: value.placeId, name: value.name, longitude: value.longitude, latitude: value.latitude,
+    placeId: value.placeId, name: value.name,
+    // JSON serializes -0 as 0. Keep both sides of the native reply check canonical.
+    longitude: value.longitude === 0 ? 0 : value.longitude,
+    latitude: value.latitude === 0 ? 0 : value.latitude,
     ...(exact ? {} : { note: value.note }),
   };
 }
