@@ -4,6 +4,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteConstraintException;
 import android.database.sqlite.SQLiteOpenHelper;
 
 import java.util.ArrayList;
@@ -21,23 +22,34 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
     }
 
     public DeviceItineraryStore(Context context, String databaseName) {
-        super(context.getApplicationContext(), databaseName, null, 2);
+        super(context.getApplicationContext(), databaseName, null, 3);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE trips (id INTEGER PRIMARY KEY AUTOINCREMENT,"
             + " title TEXT NOT NULL, preferences TEXT NOT NULL, snapshot TEXT NOT NULL,"
             + " is_demo INTEGER NOT NULL CHECK(is_demo IN (0,1)), created_at INTEGER NOT NULL,"
-            + " route_json TEXT, route_edited INTEGER NOT NULL DEFAULT 0 CHECK(route_edited IN (0,1)))");
+            + " route_json TEXT, route_edited INTEGER NOT NULL DEFAULT 0 CHECK(route_edited IN (0,1)),"
+            + " save_operation_id TEXT)");
+        createSaveOperationIndex(db);
+    }
+
+    private static void createSaveOperationIndex(SQLiteDatabase db) {
+        // One row per save operation; plain saves/imports keep NULL and stay unlimited.
+        db.execSQL("CREATE UNIQUE INDEX trips_save_operation_id"
+            + " ON trips(save_operation_id) WHERE save_operation_id IS NOT NULL");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (oldVersion == 1 && newVersion == 2) {
+        if (newVersion != 3 || oldVersion < 1 || oldVersion > 2) {
+            throw new IllegalStateException("No migration from " + oldVersion + " to " + newVersion);
+        }
+        if (oldVersion == 1) {
             db.execSQL("ALTER TABLE trips ADD COLUMN route_json TEXT");
             db.execSQL("ALTER TABLE trips ADD COLUMN route_edited INTEGER NOT NULL DEFAULT 0 CHECK(route_edited IN (0,1))");
-            return;
         }
-        throw new IllegalStateException("No migration from " + oldVersion + " to " + newVersion);
+        db.execSQL("ALTER TABLE trips ADD COLUMN save_operation_id TEXT");
+        createSaveOperationIndex(db);
     }
 
     public void save(String title, String preferences, String snapshot, boolean demo) {
@@ -45,34 +57,70 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
     }
 
     void save(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
-        insert(title, preferences, snapshot, demo, route);
+        insert(title, preferences, snapshot, demo, route, null);
     }
 
-    /**
-     * Saves unless an identical trip is already stored; returns whether this call
-     * inserted. The chat page disables re-saving an unchanged plan, so an identical
-     * row can only be the same accepted save landing twice — e.g. the user rotates
-     * mid-save, the completion callback is dropped with the old Activity, and the
-     * recreated page offers 保存 again. The class lock serializes the check-then-insert
-     * across the old and new Activity instances' executors.
-     */
-    boolean saveOnce(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
-        synchronized (DeviceItineraryStore.class) {
-            if (contains(title, preferences, snapshot, demo, route)) return false;
-            insert(title, preferences, snapshot, demo, route);
-            return true;
+    /** Outcome of {@link #saveOnce}; only {@link #isSaved()} may be shown as 已保存. */
+    enum SaveResult {
+        INSERTED, ALREADY_SAVED, CONFLICT;
+
+        boolean isSaved() {
+            return this != CONFLICT;
         }
     }
 
-    /** Whether an identical trip (same title/preferences/snapshot/demo/route) is stored. */
-    boolean contains(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
-        String routeJson = !demo && route != null ? route.toJson() : null;
-        String where = "title = ? AND preferences = ? AND snapshot = ? AND is_demo = ? AND "
-            + (routeJson == null ? "route_json IS NULL" : "route_json = ?");
-        String[] args = routeJson == null
-            ? new String[]{storedTitle(title, demo, route), preferences, snapshot, demo ? "1" : "0"}
-            : new String[]{storedTitle(title, demo, route), preferences, snapshot, demo ? "1" : "0", routeJson};
-        try (Cursor c = getReadableDatabase().query("trips", new String[]{"id"}, where, args, null, null, null, "1")) {
+    /**
+     * Saves one plan exactly once per {@code operationId}: retrying the same
+     * plan's save (e.g. rotation dropped the completion callback and the
+     * recreated page offers 保存 again) returns {@link SaveResult#ALREADY_SAVED}
+     * without a second row, while an independent plan carries a fresh ID and
+     * inserts its own row even if its content is identical to an earlier trip.
+     * Reusing an ID for different content is a {@link SaveResult#CONFLICT} —
+     * the stored row is some other save, so this content was not saved.
+     * Title/route are not compared: they stay editable in history after the
+     * save lands, unlike preferences/snapshot/demo. The class lock serializes
+     * check-then-insert across Activity instances; the unique index covers
+     * writers outside this process.
+     */
+    SaveResult saveOnce(String operationId, String title, String preferences, String snapshot,
+            boolean demo, ItineraryRoute route) {
+        if (operationId == null || operationId.isBlank()) {
+            throw new IllegalArgumentException("Missing save operation id");
+        }
+        if (!ItineraryEntry.isValid(title, preferences, snapshot)) {
+            throw new IllegalArgumentException("Invalid itinerary");
+        }
+        synchronized (DeviceItineraryStore.class) {
+            SaveResult existing = operationOutcome(operationId, preferences, snapshot, demo);
+            if (existing != null) return existing;
+            try {
+                insert(title, preferences, snapshot, demo, route, operationId);
+                return SaveResult.INSERTED;
+            } catch (SQLiteConstraintException raced) {
+                SaveResult outcome = operationOutcome(operationId, preferences, snapshot, demo);
+                if (outcome != null) return outcome;
+                throw raced;
+            }
+        }
+    }
+
+    /** ALREADY_SAVED/CONFLICT if this operation already landed, else null. */
+    private SaveResult operationOutcome(String operationId, String preferences, String snapshot, boolean demo) {
+        try (Cursor c = getReadableDatabase().query("trips",
+                new String[]{"preferences", "snapshot", "is_demo"},
+                "save_operation_id = ?", new String[]{operationId}, null, null, null, "1")) {
+            if (!c.moveToFirst()) return null;
+            boolean same = preferences.equals(c.getString(0)) && snapshot.equals(c.getString(1))
+                && demo == (c.getInt(2) == 1);
+            return same ? SaveResult.ALREADY_SAVED : SaveResult.CONFLICT;
+        }
+    }
+
+    /** Whether this plan's save already landed, for reconciling after recreation. */
+    boolean containsOperation(String operationId) {
+        if (operationId == null || operationId.isBlank()) return false;
+        try (Cursor c = getReadableDatabase().query("trips", new String[]{"id"},
+                "save_operation_id = ?", new String[]{operationId}, null, null, null, "1")) {
             return c.moveToFirst();
         }
     }
@@ -81,7 +129,8 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         return !demo && route != null ? route.title() : title;
     }
 
-    private void insert(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
+    private void insert(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route,
+            String operationId) {
         if (!ItineraryEntry.isValid(title, preferences, snapshot)) {
             throw new IllegalArgumentException("Invalid itinerary");
         }
@@ -90,6 +139,7 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         row.put("preferences", preferences); row.put("snapshot", snapshot);
         row.put("is_demo", demo ? 1 : 0); row.put("created_at", System.currentTimeMillis());
         if (!demo && route != null) row.put("route_json", route.toJson());
+        if (operationId != null) row.put("save_operation_id", operationId);
         getWritableDatabase().insertOrThrow("trips", null, row);
     }
 
