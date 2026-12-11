@@ -39,6 +39,40 @@ final class PlanTripClientHostTest {
         }
         check(rejected, "malformed revision is rejected, not edited against");
 
+        // Issue #113: a place may legally be named like a suggestion or a
+        // tip. Row kind must come from the draft structure (stop / leg /
+        // note), never from the place name's prefix, so such stops stay
+        // numbered while real transport suggestions and tips do not.
+        var south = new ItineraryRoute.Stop("S", "建议从南门进", 120.12, 30.25);
+        var meet = new ItineraryRoute.Stop("M", "提示：南门集合", 120.17, 30.26);
+        var lake = new ItineraryRoute.Stop("L", "西湖南门", 120.22, 30.27);
+        ItineraryRoute picked = ItineraryRoute.ordered(
+            List.of(lake, meet, south), List.of("L", "M", "S"));
+        var prefixed = PlanTripClient.parse(new JSONObject(prefixedResponse(revision)), picked);
+        List<PlanRow> rows = prefixed.rows();
+        check(rows.stream().map(PlanRow::kind).toList().equals(List.of(
+                PlanRow.Kind.STOP, PlanRow.Kind.TIP, PlanRow.Kind.TRANSPORT,
+                PlanRow.Kind.STOP, PlanRow.Kind.TRANSPORT,
+                PlanRow.Kind.STOP, PlanRow.Kind.TIP)),
+            "prefixed place names are stops; legs and notes keep their own kinds");
+        check(rows.stream().filter(PlanRow::numbered).map(PlanRow::text).toList()
+                .equals(List.of("建议从南门进", "提示：南门集合", "西湖南门")),
+            "both prefixed stops are numbered in map order");
+        check(rows.get(2).text().startsWith("建议") && !rows.get(2).numbered()
+                && rows.get(1).text().startsWith("提示：") && !rows.get(1).numbered()
+                && rows.get(6).text().startsWith("提示：") && !rows.get(6).numbered(),
+            "real transport suggestions and tips stay unnumbered");
+        // Kinds survive the saved-state round trip, names untouched.
+        check(rows.stream().map(row -> PlanRow.decode(row.encode())).toList().equals(rows),
+            "row kinds survive encode/decode for recreation");
+
+        // A lone prefixed stop still yields one numbered row.
+        ItineraryRoute single = ItineraryRoute.ordered(List.of(meet), List.of("M"));
+        var lone = PlanTripClient.parse(new JSONObject(singleResponse(revision)), single);
+        check(lone.rows().size() == 1 && lone.rows().get(0).numbered()
+                && lone.rows().get(0).text().equals("提示：南门集合"),
+            "single prefixed stop is the one numbered row");
+
         System.out.println("PASS_PLAN_TRIP_CLIENT " + assertions + " assertions");
     }
 
@@ -53,6 +87,30 @@ final class PlanTripClientHostTest {
                {"fromPlaceId":"B","toPlaceId":"A","mode":"walk","status":"pending"},
                {"fromPlaceId":"A","toPlaceId":"C","mode":"taxi","status":"unavailable"}],
              "notes":["慢慢逛"]}}
+            """.formatted(revision);
+    }
+
+    private static String prefixedResponse(String revision) {
+        return """
+            {"draft":{"status":"draft","revision":"%s","coordinateSystem":"GCJ-02",
+             "stops":[
+               {"placeId":"S","name":"建议从南门进","longitude":120.12,"latitude":30.25,"lockedVisited":false,"note":"带水"},
+               {"placeId":"M","name":"提示：南门集合","longitude":120.17,"latitude":30.26,"lockedVisited":false},
+               {"placeId":"L","name":"西湖南门","longitude":120.22,"latitude":30.27,"lockedVisited":false}],
+             "legs":[
+               {"fromPlaceId":"S","toPlaceId":"M","mode":"walk","status":"pending"},
+               {"fromPlaceId":"M","toPlaceId":"L","mode":"taxi","status":"unavailable"}],
+             "notes":["慢慢逛"]}}
+            """.formatted(revision);
+    }
+
+    private static String singleResponse(String revision) {
+        return """
+            {"draft":{"status":"draft","revision":"%s","coordinateSystem":"GCJ-02",
+             "stops":[
+               {"placeId":"M","name":"提示：南门集合","longitude":120.17,"latitude":30.26,"lockedVisited":false}],
+             "legs":[],
+             "notes":[]}}
             """.formatted(revision);
     }
 
