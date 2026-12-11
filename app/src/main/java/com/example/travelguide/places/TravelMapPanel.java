@@ -23,7 +23,9 @@ import com.amap.api.maps.CameraUpdateFactory;
 import com.amap.api.maps.TextureMapView;
 import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.Marker;
+import com.amap.api.maps.model.BitmapDescriptorFactory;
 import com.amap.api.maps.model.MarkerOptions;
+import com.example.travelguide.ui.GlassDetails;
 import com.example.travelguide.ui.TravelUi;
 
 import java.io.IOException;
@@ -47,6 +49,8 @@ public final class TravelMapPanel extends FrameLayout {
     private final Button state;
     private final FrameLayout mapSurface;
     private final LinearLayout pinPanel;
+    private final View pinSheet;
+    private final View stateWrap;
     private final LinearLayout pinRows;
     private final Button pinToggle;
     private final Button importButton;
@@ -55,6 +59,7 @@ public final class TravelMapPanel extends FrameLayout {
     private final ExecutorService pinIo = Executors.newSingleThreadExecutor();
     private final Map<String, Marker> markers = new HashMap<>();
     private List<Place> pins = new ArrayList<>();
+    private String selectedPinId;
     private final Runnable loadTimeout = this::slowLoad;
     private TextureMapView mapView;
     private final LinearLayout dock;
@@ -65,9 +70,9 @@ public final class TravelMapPanel extends FrameLayout {
     public TravelMapPanel(Activity host, Bundle savedState) {
         super(host);
         this.host = host;
-        setBackground(TravelUi.mapBackdrop());
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
         mapSurface = new FrameLayout(host);
+        mapSurface.setBackground(TravelUi.mapBackdrop());
         addView(mapSurface, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         dock = TravelUi.column(host);
@@ -77,32 +82,51 @@ public final class TravelMapPanel extends FrameLayout {
         dock.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> positionChrome());
 
         pinToggle = button("", v -> togglePins(pinPanelIsClosed()));
-        pinToggle.setBackground(TravelUi.glass(host, 18));
-        pinToggle.setElevation(dp(4));
+        TravelUi.soften(host, pinToggle, 0x00ffffff, TravelUi.BLUE, 26);
+        pinToggle.setTextSize(14);
+        pinToggle.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+        pinToggle.setMinHeight(dp(44));
+        pinToggle.setPadding(dp(18), dp(4), dp(18), dp(4));
         LinearLayout.LayoutParams pinAction = new LinearLayout.LayoutParams(-2, -2);
         pinAction.gravity = Gravity.END;
-        pinAction.bottomMargin = dp(7);
-        dock.addView(pinToggle, pinAction);
+        pinAction.bottomMargin = dp(10);
+        dock.addView(glassOverMap(pinToggle, 26), pinAction);
         pinPanel = TravelUi.column(host);
-        pinPanel.setBackground(TravelUi.glass(host, 17));
-        pinPanel.setPadding(dp(8), dp(3), dp(8), dp(4));
-        LinearLayout.LayoutParams pinContainer = new LinearLayout.LayoutParams(-1, -2);
-        pinContainer.bottomMargin = dp(7);
-        dock.addView(pinPanel, pinContainer);
-        pinStatus = TravelUi.text(host, "正在读取本机标记点…", 13, TravelUi.INK, false);
+        pinPanel.setPadding(dp(18), dp(10), dp(18), dp(14));
+        View handle = new View(host);
+        handle.setBackground(TravelUi.fill(0x660a6e7e, dp(3)));
+        handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(dp(42), dp(5));
+        handleParams.gravity = Gravity.CENTER_HORIZONTAL;
+        handleParams.bottomMargin = dp(12);
+        pinPanel.addView(handle, handleParams);
+        pinStatus = TravelUi.text(host, "正在读取本机标记点…", 13, TravelUi.SECONDARY, false);
         pinPanel.addView(pinStatus);
         importButton = button("导入标记 JSON", v -> choosePinFile());
-        pinPanel.addView(importButton);
+        TravelUi.soften(host, importButton, 0xe60a6e7e, TravelUi.WHITE, 18);
+        importButton.setTextSize(15);
+        LinearLayout.LayoutParams importParams = new LinearLayout.LayoutParams(-1, -2);
+        importParams.topMargin = dp(10);
+        importParams.bottomMargin = dp(6);
+        pinPanel.addView(importButton, importParams);
         ScrollView pinScroll = new ScrollView(host);
         pinRows = TravelUi.column(host);
         pinScroll.addView(pinRows);
         pinPanel.addView(pinScroll, new LinearLayout.LayoutParams(-1, dp(128)));
+        pinSheet = glassOverMap(pinPanel, 28);
+        LinearLayout.LayoutParams pinContainer = new LinearLayout.LayoutParams(-1, -2);
+        pinContainer.bottomMargin = dp(10);
+        dock.addView(pinSheet, pinContainer);
         togglePins(savedState != null && savedState.getBoolean(PIN_OPEN));
         state = new Button(host);
-        TravelUi.soften(host, state, TravelUi.WHITE, TravelUi.INK, 20);
+        TravelUi.soften(host, state, 0x00ffffff, TravelUi.INK, 26);
+        state.setTextSize(15);
+        state.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+        state.setPadding(dp(22), dp(6), dp(22), dp(6));
+        stateWrap = glassOverMap(state, 26);
         LayoutParams center = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
             Gravity.CENTER);
-        mapSurface.addView(state, center);
+        mapSurface.addView(stateWrap, center);
         if (!AmapGate.hasConfiguredKey(host)) {
             state("高德地图未配置", v -> details("高德地图未配置",
                 "此测试包没有高德 Android SDK Key。需用绑定应用包名和签名的 Key 重新构建。"));
@@ -116,19 +140,25 @@ public final class TravelMapPanel extends FrameLayout {
         }
     }
 
+    /** Liquid Glass lens sampling the live map surface (gradient fallback below API 33). */
+    public View glassOverMap(View content, int radius) {
+        return TravelUi.glassWrap(host, mapSurface, content, radius);
+    }
+
     public void setChrome(View controls, View navigation) {
         header = controls;
         LayoutParams top = new LayoutParams(-1, -2, Gravity.TOP);
-        top.setMargins(dp(15), dp(9), dp(15), 0);
+        top.setMargins(dp(16), dp(12), dp(16), 0);
         addView(controls, top);
-        dock.addView(navigation, new LinearLayout.LayoutParams(-1, -2));
+        navigation.setBackground(null);
+        dock.addView(glassOverMap(navigation, 29), new LinearLayout.LayoutParams(-1, -2));
         controls.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> positionChrome());
     }
 
     private void positionChrome() {
         int topSpace = header == null ? 0 : header.getBottom();
         int bottomSpace = dock.getHeight() + dp(9);
-        state.setTranslationY((topSpace - bottomSpace) / 2f);
+        stateWrap.setTranslationY((topSpace - bottomSpace) / 2f);
         if (mapView != null) mapView.getMap().getUiSettings().setLogoBottomMargin(bottomSpace + dp(7));
     }
 
@@ -175,7 +205,7 @@ public final class TravelMapPanel extends FrameLayout {
                 if (!destroyed && mapView == current) {
                     ready = true;
                     removeCallbacks(loadTimeout);
-                    state.setVisibility(View.GONE);
+                    stateWrap.setVisibility(View.GONE);
                     updatePinStatus();
                     renderMarkers();
                 }
@@ -257,7 +287,8 @@ public final class TravelMapPanel extends FrameLayout {
         Button b = new Button(host);
         b.setText(label);
         b.setOnClickListener(action);
-        TravelUi.soften(host, b, TravelUi.WHITE, TravelUi.BLUE, 12);
+        glassButton(b, 18, TravelUi.BLUE);
+        b.setTextSize(15);
         return b;
     }
 
@@ -265,10 +296,10 @@ public final class TravelMapPanel extends FrameLayout {
 
     private boolean active() { return !destroyed && !host.isFinishing() && !host.isDestroyed(); }
 
-    private boolean pinPanelIsClosed() { return pinPanel.getVisibility() != View.VISIBLE; }
+    private boolean pinPanelIsClosed() { return pinSheet.getVisibility() != View.VISIBLE; }
 
     private void togglePins(boolean open) {
-        pinPanel.setVisibility(open ? View.VISIBLE : View.GONE);
+        pinSheet.setVisibility(open ? View.VISIBLE : View.GONE);
         updateToggle();
     }
 
@@ -299,11 +330,20 @@ public final class TravelMapPanel extends FrameLayout {
         updatePinStatus();
         pinRows.removeAllViews();
         if (pins.isEmpty()) {
-            pinRows.addView(TravelUi.text(host, "本机还没有标记点。", 15, TravelUi.INK, false));
+            TextView empty = TravelUi.text(host, "本机还没有标记点。", 13, TravelUi.SECONDARY, false);
+            empty.setPadding(dp(4), dp(10), dp(4), dp(10));
+            pinRows.addView(empty);
         }
         for (Place place : pins) {
             String label = place.demo ? place.name + "（示例）" : place.name;
-            pinRows.addView(button(label, v -> focusPin(place)), new LinearLayout.LayoutParams(-1, -2));
+            Button row = button(label, v -> focusPin(place));
+            glassButton(row, 16, TravelUi.INK);
+            row.setTextSize(15);
+            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(16), dp(4), dp(16), dp(4));
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+            rowParams.topMargin = dp(6);
+            pinRows.addView(row, rowParams);
         }
         renderMarkers();
     }
@@ -318,8 +358,11 @@ public final class TravelMapPanel extends FrameLayout {
                 if (!place.hasCoordinates()) continue;
                 String subtitle = place.description.isEmpty() ? place.address : place.description;
                 if (place.demo) subtitle = "本地示例 · " + subtitle;
+                // Glass pin drawn in code; title/snippet and tap semantics unchanged.
                 Marker marker = map.addMarker(new MarkerOptions().position(coordinates(place))
-                        .title(place.name).snippet(subtitle));
+                        .title(place.name).snippet(subtitle).anchor(0.5f, 1f)
+                        .icon(BitmapDescriptorFactory.fromBitmap(
+                            GlassDetails.glassPin(host, null, place.id.equals(selectedPinId)))));
                 if (marker != null) markers.put(place.id, marker);
             }
         } catch (RuntimeException | LinkageError error) {
@@ -331,12 +374,27 @@ public final class TravelMapPanel extends FrameLayout {
         return new LatLng(place.latitude, place.longitude);
     }
 
+    /** Selected pin gets the deeper glass + gold ring; the previous one resets. */
+    private void selectPin(String id) {
+        String previous = selectedPinId;
+        selectedPinId = id;
+        if (previous != null && !previous.equals(id)) {
+            Marker old = markers.get(previous);
+            if (old != null) old.setIcon(BitmapDescriptorFactory.fromBitmap(
+                GlassDetails.glassPin(host, null, false)));
+        }
+        Marker current = markers.get(id);
+        if (current != null) current.setIcon(BitmapDescriptorFactory.fromBitmap(
+            GlassDetails.glassPin(host, null, true)));
+    }
+
     private void focusPin(Place place) {
         if (ready && mapView != null && place.hasCoordinates()) {
             try {
                 mapView.getMap().animateCamera(CameraUpdateFactory.newLatLngZoom(coordinates(place), 16f));
                 Marker marker = markers.get(place.id);
                 if (marker != null) {
+                    selectPin(place.id);
                     marker.showInfoWindow();
                     return;
                 }
@@ -365,12 +423,17 @@ public final class TravelMapPanel extends FrameLayout {
         LinearLayout form = TravelUi.column(host);
         form.setPadding(dp(18), dp(6), dp(18), 0);
         EditText name = new EditText(host);
+        styleInput(name);
         name.setHint("名称（必填）");
         name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         name.setSingleLine(true);
         name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(MapPinCodec.MAX_NAME)});
         form.addView(name);
         EditText note = new EditText(host);
+        styleInput(note);
+        LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(-1, -2);
+        noteParams.topMargin = dp(10);
+        note.setLayoutParams(noteParams);
         note.setHint("备注（选填）");
         note.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         note.setMaxLines(4);
@@ -476,6 +539,22 @@ public final class TravelMapPanel extends FrameLayout {
         }
     }
 
+    /** Translucent glass pill with specular edge; ripple kept over the material. */
+    private void glassButton(Button button, int radius, int fg) {
+        TravelUi.soften(host, button, 0x00ffffff, fg, radius);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x220a6e7e),
+            TravelUi.glass(host, radius), TravelUi.glass(host, radius)));
+    }
+
+    private void styleInput(EditText input) {
+        input.setBackground(TravelUi.glass(host, 16));
+        input.setTextSize(15);
+        input.setTextColor(TravelUi.INK);
+        input.setHintTextColor(TravelUi.SECONDARY);
+        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+    }
+
     private void toast(String text) {
         Toast.makeText(host, text, Toast.LENGTH_LONG).show();
     }
@@ -483,7 +562,7 @@ public final class TravelMapPanel extends FrameLayout {
     private void state(String title, OnClickListener click) {
         state.setText(title);
         state.setOnClickListener(click);
-        state.setVisibility(View.VISIBLE);
+        stateWrap.setVisibility(View.VISIBLE);
     }
 
     private void details(String title, String content) {
