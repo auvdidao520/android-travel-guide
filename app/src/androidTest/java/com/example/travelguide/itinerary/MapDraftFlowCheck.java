@@ -67,8 +67,12 @@ final class MapDraftFlowCheck {
             require(entries(app).isEmpty(), "applying a map edit only returns to chat");
             // Returning from an Activity is asynchronous. Wait for the edited row,
             // not just its title, which was also present in the previous order.
+            // Stop chain layout: the number node sits in a rail beside the
+            // name column, so search the whole stop row (the grandparent).
             waitFor(chat, v -> v instanceof TextView && "乙测试点".contentEquals(((TextView) v).getText())
-                && v.getParent() instanceof ViewGroup && find((ViewGroup) v.getParent(),
+                && v.getParent() instanceof ViewGroup
+                && ((ViewGroup) v.getParent()).getParent() instanceof ViewGroup
+                && find((ViewGroup) ((ViewGroup) v.getParent()).getParent(),
                     sibling -> sibling instanceof TextView && "1".contentEquals(((TextView) sibling).getText())) != null,
                 "map editor and chat share the same edited order");
             var wrong = ItineraryRouteActivity.editDraft(chat, ItineraryRoute.ordered(List.of(a), List.of("A")), "old");
