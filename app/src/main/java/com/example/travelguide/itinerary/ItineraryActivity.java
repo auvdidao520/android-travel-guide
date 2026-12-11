@@ -22,6 +22,7 @@ import com.example.travelguide.BuildConfig;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
@@ -61,6 +62,9 @@ public final class ItineraryActivity extends Activity {
     private final String draftEndpoint = BuildConfig.OVSA_MAP_DRAFT_URL.trim();
     private volatile long requestGeneration;
     private String draftRevision;
+    private AsyncMapDraft asyncDraft;
+    private Future<?> receiptCheck;
+    private AsyncMapDraft.Progress receiptProgress;
     private LinearLayout replies;
     private ScrollView conversation;
     private EditText composer;
@@ -212,7 +216,16 @@ public final class ItineraryActivity extends Activity {
             savedFingerprint = state.getString(SAVED);
             composer.setText(state.getString(DRAFT, ""));
         }
-        render();
+        Object retained = getLastNonConfigurationInstance();
+        if (retained instanceof AsyncMapDraft && lastRequest != null
+                && lastRequest.equals(((AsyncMapDraft) retained).goal)) {
+            resumeDraftReceipt((AsyncMapDraft) retained);
+        } else render();
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        // Receipts live in this process only; do not put them into the saved Bundle.
+        return asyncDraft;
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -228,6 +241,10 @@ public final class ItineraryActivity extends Activity {
         originalIds = intent.getStringArrayListExtra(IDS);
         selectedRoute = ItineraryRoute.parse(intent.getStringExtra(SELECTED_ROUTE));
         requestGeneration++;
+        if (receiptCheck != null) receiptCheck.cancel(true);
+        asyncDraft = null;
+        receiptCheck = null;
+        receiptProgress = null;
         loading = false;
         lastRequest = null;
         draftRevision = null;
@@ -248,8 +265,10 @@ public final class ItineraryActivity extends Activity {
         state.putStringArrayList(PLAN, rows);
         state.putBoolean(DEMO, demoPlan);
         if (plannedRoute != null) state.putString(PLANNED_ROUTE, plannedRoute.toJson());
-        state.putString(ERROR, loading ? "请求已中断，请重试。" : error);
-        state.putString(DRAFT, loading ? lastRequest : composer.getText().toString());
+        state.putString(ERROR, asyncDraft != null ? "此设备已无法继续查询上次回执，未重新发送。"
+            : loading ? "请求已中断，请重试。" : error);
+        String input = composer.getText().toString();
+        state.putString(DRAFT, loading && asyncDraft == null && input.isEmpty() ? lastRequest : input);
         super.onSaveInstanceState(state);
     }
 
@@ -299,6 +318,11 @@ public final class ItineraryActivity extends Activity {
             composer.setError("先从出行页选择带坐标的地图地点");
             return;
         }
+        if (nativeDraft && BuildConfig.OVSA_ASYNC_MAP_DRAFT) {
+            begin(text);
+            resumeDraftReceipt(new AsyncMapDraft(selected, text));
+            return;
+        }
         List<OvsaClient.Poi> pois = new ArrayList<>();
         if (!nativeDraft) {
             if (places.size() != 3 || originalIds == null || originalIds.size() != 3) {
@@ -342,31 +366,84 @@ public final class ItineraryActivity extends Activity {
                     }
                 }
             } catch (OvsaClient.Failure f) {
-                switch (f.problem) {
-                    case BUSY: failure = "行程服务正忙，稍后再试。"; break;
-                    case TIMED_OUT: failure = "这次规划超时了。"; break;
-                    case INVALID_REPLY: failure = "行程返回不完整，请重试。"; break;
-                    case INVALID_REQUEST: failure = "地点或偏好不符合要求。"; break;
-                    default: failure = "暂时连不上行程服务。"; break;
-                }
+                failure = planFailure(f, false);
             } catch (IllegalArgumentException f) {
                 failure = "行程服务地址不正确。";
             }
-            ArrayList<String> result = formatted;
-            String message = failure;
-            ItineraryRoute routeResult = route;
-            String revisionResult = revision;
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed() || generation != requestGeneration) return;
-                loading = false;
-                rows = result;
-                plannedRoute = routeResult;
-                draftRevision = revisionResult;
-                error = message;
-                if (message != null) composer.setText(text);
-                showBottom();
-            });
+            finishPlan(generation, text, formatted, route, revision, failure);
         });
+    }
+
+    private void resumeDraftReceipt(AsyncMapDraft request) {
+        asyncDraft = request;
+        receiptProgress = null;
+        long generation = ++requestGeneration;
+        loading = true;
+        demoPlan = false;
+        error = null;
+        showBottom();
+        receiptCheck = planIo.submit(() -> {
+            if (generation != requestGeneration) return;
+            try {
+                var client = OvsaClient.forMapDraft(draftEndpoint, BuildConfig.DEBUG);
+                var draft = request.await(client,
+                    () -> generation == requestGeneration && !Thread.currentThread().isInterrupted(),
+                    progress -> runOnUiThread(() -> {
+                        if (!current(generation) || asyncDraft != request || receiptProgress == progress) return;
+                        receiptProgress = progress;
+                        showBottom();
+                    }));
+                if (draft == null) return;
+                ArrayList<String> formatted = draftRows(draft.route);
+                for (String note : draft.notes) formatted.add("提示：" + note);
+                finishPlan(generation, request.goal, formatted, draft.route, draft.revision, null);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            } catch (OvsaClient.Failure failure) {
+                finishPlan(generation, request.goal, null, null, null, planFailure(failure, true));
+            } catch (IllegalArgumentException invalid) {
+                finishPlan(generation, request.goal, null, null, null, "行程服务地址不正确。");
+            }
+        });
+    }
+
+    private boolean current(long generation) {
+        return !isFinishing() && !isDestroyed() && generation == requestGeneration;
+    }
+
+    private void finishPlan(long generation, String text, ArrayList<String> formatted, ItineraryRoute route,
+            String revision, String failure) {
+        runOnUiThread(() -> {
+            if (!current(generation)) return;
+            loading = false;
+            asyncDraft = null;
+            receiptProgress = null;
+            receiptCheck = null;
+            rows = formatted;
+            plannedRoute = route;
+            draftRevision = revision;
+            error = failure;
+            if (failure != null && composer.length() == 0) composer.setText(text);
+            showBottom();
+        });
+    }
+
+    private static String planFailure(OvsaClient.Failure failure, boolean receipt) {
+        if (receipt && failure.status == 404) return "找不到上次回执，无法确认任务结果。未重新发送。";
+        switch (failure.problem) {
+            case BUSY: return "行程服务正忙，稍后再试。";
+            case TIMED_OUT: return receipt ? "等待已超时，任务可能仍在执行。未重新发送。" : "这次规划超时了。";
+            case INVALID_REPLY: return "行程返回不完整，请重试。";
+            case INVALID_REQUEST: return "地点或偏好不符合要求。";
+            default: return "暂时连不上行程服务。";
+        }
+    }
+
+    private String loadingLabel() {
+        if (asyncDraft == null) return "正在规划…";
+        if (receiptProgress == AsyncMapDraft.Progress.ACCEPTED) return "已受理，等待行程草案…";
+        if (receiptProgress == AsyncMapDraft.Progress.RECONNECTING) return "连接中断，正在查询同一回执…";
+        return "正在提交行程请求…";
     }
 
     private static ArrayList<String> draftRows(ItineraryRoute route) {
@@ -437,7 +514,7 @@ public final class ItineraryActivity extends Activity {
 
         LinearLayout plan = panel(TravelUi.WHITE);
         if (loading || error != null || rows == null) {
-            TextView status = label(loading ? "正在规划…" : (error == null ? "没有可显示的行程" : error),
+            TextView status = label(loading ? loadingLabel() : (error == null ? "没有可显示的行程" : error),
                 16, error == null ? INK : TravelUi.WARNING, true);
             status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             plan.addView(status);

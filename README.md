@@ -51,5 +51,12 @@ editor; applying an edit returns to chat without saving, and **保存行程** sa
 a new local trip. With no new property, the existing text endpoint or offline
 sample is unchanged. Map drafts do not imply task-progress tracking or verified
 road data; the map only shows roads returned by the existing AMap integration.
-The loopback fixture in preview CI checks Android behavior only and is not a
-connected Vika or a live AMap test.
+Preview CI uses a pinned Connector on loopback and injects the Worker result.
+It is not a live Vika model or AMap test.
+
+To exercise asynchronous drafts locally, build with `-PovsaAsyncMapDraft=true`
+in addition to `ovsaMapDraftUrl`, against the receipt-capable Connector (PR #54).
+The chat waits on the same receipt across a connection interruption or Activity
+recreation. It does not post again when a receipt disappears. Process death
+does not restore the receipt, which is never persisted. Waiting means the
+Connector accepted the request, not that a worker has started.

@@ -33,6 +33,24 @@ final class MapDraftWire {
         }
     }
 
+    static final class Step {
+        final Reply reply;
+        final int waitMs;
+        private Step(Reply reply, int waitMs) { this.reply = reply; this.waitMs = waitMs; }
+    }
+
+    static Step step(String raw, int status, String retryAfter, ItineraryRoute selected)
+            throws JSONException, OvsaClient.Failure {
+        if (status == 200) return new Step(parse(raw, selected), 0);
+        if (status != 202) throw badPlan();
+        JSONObject root = parseObject(raw);
+        fields(root, "state");
+        if (!"awaiting_reply".equals(root.get("state"))) throw badPlan();
+        int seconds = retryAfter != null && retryAfter.matches("[1-9][0-9]?")
+            ? Math.min(15, Integer.parseInt(retryAfter)) : 2;
+        return new Step(null, seconds * 1_000);
+    }
+
     static String request(ItineraryRoute selected, String goal) throws JSONException {
         JSONArray places = new JSONArray();
         for (ItineraryRoute.Stop stop : selected.stops()) {
@@ -44,10 +62,7 @@ final class MapDraftWire {
     }
 
     static Reply parse(String raw, ItineraryRoute selected) throws JSONException, OvsaClient.Failure {
-        JSONTokener tokens = new JSONTokener(raw);
-        Object value = tokens.nextValue();
-        if (!(value instanceof JSONObject) || tokens.nextClean() != 0) throw badPlan();
-        JSONObject root = (JSONObject) value;
+        JSONObject root = parseObject(raw);
         fields(root, "draft");
         JSONObject draft = root.getJSONObject("draft");
         fields(draft, "status", "revision", "coordinateSystem", "stops", "legs", "notes");
@@ -91,6 +106,13 @@ final class MapDraftWire {
             messages.add(note);
         }
         return new Reply(revision, ItineraryRoute.ordered(selected.stops(), order), messages);
+    }
+
+    private static JSONObject parseObject(String raw) throws JSONException, OvsaClient.Failure {
+        JSONTokener tokens = new JSONTokener(raw);
+        Object value = tokens.nextValue();
+        if (!(value instanceof JSONObject) || tokens.nextClean() != 0) throw badPlan();
+        return (JSONObject) value;
     }
 
     private static boolean sameNumber(Object value, double local) {

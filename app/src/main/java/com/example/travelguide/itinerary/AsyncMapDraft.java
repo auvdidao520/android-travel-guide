@@ -1,0 +1,88 @@
+package com.example.travelguide.itinerary;
+
+import java.security.SecureRandom;
+import java.util.Base64;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+/** One process-local request. Only GET is retried, never a new submission. */
+final class AsyncMapDraft {
+    enum Progress { ACCEPTED, RECONNECTING }
+    private static final long WAIT_NS = TimeUnit.MINUTES.toNanos(5) + TimeUnit.SECONDS.toNanos(15);
+    final String goal;
+    private final ItineraryRoute selected;
+    private final String receipt;
+    private final long deadline = System.nanoTime() + WAIT_NS;
+    private boolean started;
+    private MapDraftWire.Step initial;
+    private OvsaClient.Failure submitFailure;
+
+    AsyncMapDraft(ItineraryRoute selected, String goal) {
+        this.selected = selected;
+        this.goal = goal;
+        byte[] token = new byte[32];
+        new SecureRandom().nextBytes(token);
+        receipt = Base64.getUrlEncoder().withoutPadding().encodeToString(token);
+    }
+
+    MapDraftWire.Reply await(OvsaClient client, BooleanSupplier active, Consumer<Progress> report)
+            throws OvsaClient.Failure, InterruptedException {
+        if (!active.getAsBoolean()) return null;
+        checkTime();
+        MapDraftWire.Step step = startOnce(client, active);
+        int retryMs = 2_000;
+        while (active.getAsBoolean()) {
+            if (step != null && step.reply != null) return step.reply;
+            if (step != null) {
+                retryMs = 2_000;
+                report.accept(Progress.ACCEPTED);
+                pause(step.waitMs);
+            }
+            if (!active.getAsBoolean()) return null;
+            checkTime();
+            try {
+                step = client.checkDraftReceipt(selected, receipt);
+            } catch (OvsaClient.Failure error) {
+                if (!transientNetwork(error)) throw error;
+                report.accept(Progress.RECONNECTING);
+                pause(retryMs);
+                retryMs = Math.min(8_000, retryMs * 2);
+                step = null;
+            }
+        }
+        return null;
+    }
+
+    // A recreated Activity may arrive while the response to POST is still in flight.
+    // Serialize the decision and let it use the same receipt after that call finishes.
+    private synchronized MapDraftWire.Step startOnce(OvsaClient client, BooleanSupplier active)
+            throws OvsaClient.Failure {
+        if (!active.getAsBoolean()) return null;
+        if (!started) {
+            started = true;
+            try { initial = client.beginDraftReceipt(selected, goal, receipt); }
+            catch (OvsaClient.Failure failure) {
+                if (!transientNetwork(failure)) submitFailure = failure;
+            }
+        }
+        if (submitFailure != null) throw submitFailure;
+        return initial;
+    }
+
+    private void pause(int millis) throws InterruptedException, OvsaClient.Failure {
+        long left = checkTime();
+        Thread.sleep(Math.min(millis, left));
+    }
+
+    private long checkTime() throws OvsaClient.Failure {
+        long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+        if (left <= 0) throw OvsaClient.receiptWaitExpired();
+        return left;
+    }
+
+    private static boolean transientNetwork(OvsaClient.Failure failure) {
+        return (failure.status == 0 || failure.status == 200 || failure.status == 202)
+            && (failure.problem == OvsaClient.Problem.UNAVAILABLE || failure.problem == OvsaClient.Problem.TIMED_OUT);
+    }
+}

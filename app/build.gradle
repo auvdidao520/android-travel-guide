@@ -15,6 +15,8 @@ android {
             groovy.json.JsonOutput.toJson(providers.gradleProperty('ovsaItineraryUrl').orElse('').get())
         buildConfigField 'String', 'OVSA_MAP_DRAFT_URL',
             groovy.json.JsonOutput.toJson(providers.gradleProperty('ovsaMapDraftUrl').orElse('').get())
+        buildConfigField 'boolean', 'OVSA_ASYNC_MAP_DRAFT',
+            providers.gradleProperty('ovsaAsyncMapDraft').orElse('false').get().toBoolean().toString()
         applicationId 'com.example.travelguide'
         minSdk 26
         targetSdk 35

@@ -185,49 +185,81 @@ public final class OvsaClient {
     }
 
     MapDraftWire.Reply planMapDraft(ItineraryRoute selected, String goal) throws Failure {
-        if (!mapDraft || selected == null || !text(goal, 240)) throw new Failure(Problem.INVALID_REQUEST, 0);
-        final byte[] request;
+        return exchange(mapDraftRequest(selected, goal), json -> MapDraftWire.parse(json, selected));
+    }
+
+    MapDraftWire.Step beginDraftReceipt(ItineraryRoute selected, String goal, String receipt) throws Failure {
+        return draftReceiptStep(endpoint, mapDraftRequest(selected, goal), selected, receipt);
+    }
+
+    MapDraftWire.Step checkDraftReceipt(ItineraryRoute selected, String receipt) throws Failure {
+        if (!mapDraft) throw new Failure(Problem.INVALID_REQUEST, 0);
         try {
-            request = MapDraftWire.request(selected, goal).getBytes(StandardCharsets.UTF_8);
+            return draftReceiptStep(new URL(endpoint, "/api/plan-trip/status"), null, selected, receipt);
+        } catch (java.net.MalformedURLException impossible) {
+            throw new IllegalArgumentException("INVALID_OVSA_ENDPOINT");
+        }
+    }
+
+    private MapDraftWire.Step draftReceiptStep(URL target, byte[] request, ItineraryRoute selected, String receipt)
+            throws Failure {
+        return exchange(target, request, receipt, 8_000,
+            (json, code, retry) -> MapDraftWire.step(json, code, retry, selected));
+    }
+
+    private byte[] mapDraftRequest(ItineraryRoute selected, String goal) throws Failure {
+        if (!mapDraft || selected == null || !text(goal, 240)) throw new Failure(Problem.INVALID_REQUEST, 0);
+        try {
+            return MapDraftWire.request(selected, goal).getBytes(StandardCharsets.UTF_8);
         } catch (JSONException invalid) {
             throw new Failure(Problem.INVALID_REQUEST, 0);
         }
-        return exchange(request, json -> MapDraftWire.parse(json, selected));
     }
 
     private interface Decoder<T> { T read(String json) throws JSONException, Failure; }
+    private interface HttpDecoder<T> { T read(String json, int status, String retryAfter) throws JSONException, Failure; }
 
     private <T> T exchange(byte[] request, Decoder<T> decoder) throws Failure {
-        if (request.length > MAX_REQUEST) throw new Failure(Problem.INVALID_REQUEST, 0);
+        return exchange(endpoint, request, null, totalMs, (json, status, retryAfter) -> decoder.read(json));
+    }
 
+    private <T> T exchange(URL target, byte[] request, String receipt, int budgetMs, HttpDecoder<T> decoder)
+            throws Failure {
+        if (request != null && request.length > MAX_REQUEST) throw new Failure(Problem.INVALID_REQUEST, 0);
         HttpURLConnection connection = null;
         int status = 0;
-        long deadline = System.nanoTime() + totalMs * 1_000_000L;
+        long deadline = System.nanoTime() + budgetMs * 1_000_000L;
         try {
             // The emulator/ADB endpoint must always go directly to the dev host.
-            connection = (HttpURLConnection) (demo ? endpoint.openConnection(java.net.Proxy.NO_PROXY) : endpoint.openConnection());
+            connection = (HttpURLConnection) (demo ? target.openConnection(java.net.Proxy.NO_PROXY) : target.openConnection());
             connection.setUseCaches(false);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(Math.min(connectMs, remaining(deadline)));
             connection.setReadTimeout(Math.min(readMs, remaining(deadline)));
-            connection.setRequestMethod("POST");
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            connection.setRequestMethod(request == null ? "GET" : "POST");
             connection.setRequestProperty("Accept", "application/json");
-            connection.setDoOutput(true);
-            connection.setFixedLengthStreamingMode(request.length);
-            try (OutputStream out = connection.getOutputStream()) {
-                out.write(request);
+            if (receipt != null) {
+                connection.setRequestProperty("Authorization", "Bearer " + receipt);
+                if (request != null) connection.setRequestProperty("Prefer", "respond-async");
+            }
+            if (request != null) {
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(request.length);
+                try (OutputStream out = connection.getOutputStream()) {
+                    out.write(request);
+                }
             }
             connection.setReadTimeout(Math.min(readMs, remaining(deadline)));
             status = connection.getResponseCode();
-            if (status != 200) throw new Failure(classify(status), status);
+            if (status != 200 && (receipt == null || status != 202)) throw new Failure(classify(status), status);
             String type = connection.getContentType();
             if (type == null || !"application/json".equals(type.split(";", 2)[0].trim().toLowerCase(Locale.ROOT))
                     || connection.getContentLengthLong() > MAX_RESPONSE) {
                 throw new Failure(Problem.INVALID_REPLY, status);
             }
             try (InputStream in = connection.getInputStream()) {
-                return decoder.read(readResponse(in, connection, deadline));
+                return decoder.read(readResponse(in, connection, deadline), status, connection.getHeaderField("Retry-After"));
             }
         } catch (Failure failure) {
             throw failure;
@@ -350,6 +382,8 @@ public final class OvsaClient {
         }
         return true;
     }
+
+    static Failure receiptWaitExpired() { return new Failure(Problem.TIMED_OUT, 0); }
 
     static Failure badPlan() { return new Failure(Problem.INVALID_REPLY, 200); }
 }
