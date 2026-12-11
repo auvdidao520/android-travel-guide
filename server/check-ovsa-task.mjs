@@ -288,7 +288,7 @@ try {
     }
     assert.equal(tasks.get(id).status, 'failed');
     assert.deepEqual(
-      store.db.prepare('SELECT state, structured FROM task_reports WHERE task_id = ? ORDER BY id DESC LIMIT 1').get(id),
+      { ...store.db.prepare('SELECT state, structured FROM task_reports WHERE task_id = ? ORDER BY id DESC LIMIT 1').get(id) },
       { state: 'failed', structured: 0 });
     assert.equal(await sentMilestone(id, 'task.reported'), true);
     assert.equal(failed.status, 502);
