@@ -163,6 +163,8 @@ jobs:
           if ! find_text '高德地图未配置'; then
             echo '--- ui hierarchy at failure ---'
             cat /tmp/ui.xml || true
+            echo '--- crash logcat ---'
+            adb logcat -d -t 400 AndroidRuntime:E '*:S' || true
             exit 1
           fi
           # The dock is icon-only; each control still exposes a useful accessible name.
