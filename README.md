@@ -1,6 +1,8 @@
 # Android 旅行指南
 
-Android 课程作业，使用 Java 原生界面。当前仅包含可启动的应用和首页，地图、账号、行程与 OVSA 尚未接入。
+Android 课程作业，使用 Java 原生界面。高德底图与 POI 搜索使用 Android SDK，行程规划可选择接入 Vika。
+
+要自动绘制真实工单线路，构建时通过 Gradle 属性 ovsaPlanTripUrl 指向受信任的 /api/plan-trip 完整地址。正式构建只接受 HTTPS；调试版可用既有回环地址。服务端须支持异步回执和 amap-v5-parts，并在后端配置 Web 服务 Key。没有配置新地址时，既有 ovsaItineraryUrl 仍走原文字计划接口；两者均未配置时不提供示例行程或虚构路线。
 
 ## 本地构建
 
@@ -40,3 +42,23 @@ Web 服务 Key 填到 APK。使用 ARM 安卓设备安装后，在「出行」�
 隐私提示，检查地图出图及缩放拖动。无 Key 的 CI 检查明确的缺配置状态，不算真地图验收。
 
 [高德 Android 地图 SDK 文档](https://lbs.amap.com/api/maps-sdk-for-android/guide/create-map/show-map)
+
+### Editable Vika map drafts
+
+The Android client can opt in to the native map-draft Connector preview with
+`-PovsaMapDraftUrl=https://<your-connector-host>/api/plan-trip` (requires the
+server endpoint contributed in PR #52). It sends only POIs explicitly selected
+from the map or saved places. The original conversation opens the shared map
+editor; applying an edit returns to chat without saving, and **保存行程** saves
+a new local trip. With no new property, the existing text endpoint or offline
+sample is unchanged. Map drafts do not imply task-progress tracking or verified
+road data; the map only shows roads returned by the existing AMap integration.
+Preview CI uses a pinned Connector on loopback and injects the Worker result.
+It is not a live Vika model or AMap test.
+
+To exercise asynchronous drafts locally, build with `-PovsaAsyncMapDraft=true`
+in addition to `ovsaMapDraftUrl`, against the receipt-capable Connector (PR #54).
+The chat waits on the same receipt across a connection interruption or Activity
+recreation. It does not post again when a receipt disappears. Process death
+does not restore the receipt, which is never persisted. Waiting means the
+Connector accepted the request, not that a worker has started.

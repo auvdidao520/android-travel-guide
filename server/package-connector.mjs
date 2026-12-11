@@ -1,0 +1,33 @@
+import { constants } from 'node:fs';
+import { copyFile, lstat, mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const PACKAGE_FILES = [
+  'main.mjs', 'bridge.mjs', 'amap-road-lookup.mjs', 'contract.mjs', 'package.json', 'README.md',
+  'plan-trip-contract.mjs', 'plan-trip-executor.mjs', 'plan-trip-reply.mjs', 'plan-trip-receipts.mjs', 'plan-trip-contract.md', 'plan-trip-worker.mjs', 'plan-trip-native.mjs',
+];
+
+const [destination, extra] = process.argv.slice(2);
+if (!destination || extra !== undefined) {
+  console.error('Usage: node server/package-connector.mjs <new output directory>');
+  process.exitCode = 1;
+} else {
+  try {
+    // copyFile follows source symlinks, so the name list alone would let a
+    // listed name linked to deployment settings package the target instead.
+    for (const file of PACKAGE_FILES) {
+      const source = await lstat(new URL(file, import.meta.url));
+      if (source.isSymbolicLink() || !source.isFile()) {
+        throw Object.assign(new Error('unsafe package source'), { code: 'unsafe_package_source' });
+      }
+    }
+    // A new directory prevents old files or local deployment settings entering the archive.
+    await mkdir(destination, { mode: 0o700 });
+    for (const file of PACKAGE_FILES) {
+      await copyFile(new URL(file, import.meta.url), join(destination, file), constants.COPYFILE_EXCL);
+    }
+  } catch (error) {
+    console.error(`Cannot stage travel connector: ${error.code ?? 'unknown_error'}`);
+    process.exitCode = 1;
+  }
+}

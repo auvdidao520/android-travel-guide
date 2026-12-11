@@ -12,6 +12,8 @@ on:
       - 'app/src/main/java/com/example/travelguide/MainActivity.java'
       - 'app/src/main/java/com/example/travelguide/DeviceProfileActivity.java'
       - 'app/src/androidTest/**'
+      - 'tests/map-draft-ci-fixture.mjs'
+      - 'app/build.gradle'
       - '.github/workflows/android-itinerary-preview.yml'
   workflow_dispatch:
 
@@ -182,6 +184,12 @@ jobs:
           find_text '旅行地点'
           adb shell input keyevent 4
           find_text '高德地图未配置'
+          tap_text '搜索地点'
+          find_text '旅行地点'
+          find_text '搜索当前分类'
+          find_text '高德地点搜索未配置。'
+          adb shell input keyevent 4
+          find_text '搜索地点'
           adb exec-out screencap -p > preview/01-travel.png
           adb shell screenrecord --time-limit 45 /sdcard/travel-navigation.mp4 >/dev/null 2>&1 &
           recorder=$!
@@ -213,19 +221,15 @@ jobs:
           find_text '今天想怎么逛？'
           find_text '对话'
           adb exec-out screencap -p > preview/02-chat.png
-          tap_text '试试半日游示例'
-          find_text '3. 龙井村'
-          adb exec-out screencap -p > preview/03-itinerary.png
-          tap_text '保存行程'
-          # Give the asynchronous SQLite save a moment to complete before restarting.
-          sleep 2
+          wait_absent '试试半日游示例'
+          find_text '未连接行程服务'
           adb shell am force-stop com.example.travelguide
           adb shell am start -W -n com.example.travelguide/.MainActivity
           tap_text '我的'
           find_text '旧版账号资料'
           adb exec-out screencap -p > preview/04-me.png
           tap_text '历史行程'
-          find_text '西湖 → 灵隐寺 → 龙井村'
+          find_text '还没有保存过行程。'
           adb exec-out screencap -p > preview/05-history.png
           tap_text '返回我的'
           tap_text '游记'
@@ -261,6 +265,31 @@ jobs:
           adb shell pkill -INT -x screenrecord || true
           wait "$recorder" || true
           adb pull /sdcard/travel-navigation.mp4 preview/06-navigation.mp4 || true
+      - name: Checkout the tested native receipt backend
+        uses: actions/checkout@v4
+        with:
+          repository: auvdidao520/android-travel-guide
+          ref: 48c8b0c13c1a12095fc8f93524f44e1ba24f4904
+          path: .receipt-fixture
+          persist-credentials: false
+      - name: Verify native milestones, map draft edit and explicit save
+        run: |
+          set -euo pipefail
+          sh ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PovsaMapDraftUrl=http://127.0.0.1:9096/api/plan-trip -PovsaAsyncMapDraft=true
+          node tests/map-draft-ci-fixture.mjs .receipt-fixture/server/bridge.mjs &
+          fixture=$!
+          trap 'kill "$fixture" 2>/dev/null || true' EXIT
+          for tick in {1..30}; do
+            if curl -fsS http://127.0.0.1:9096/test/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:9096/test/health >/dev/null
+          adb reverse tcp:9096 tcp:9096
+          adb install -r app/build/outputs/apk/debug/app-debug.apk
+          adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell pm clear com.example.travelguide
+          adb shell am instrument -w -e map_draft true com.example.travelguide.test/com.example.travelguide.itinerary.ItineraryHistoryCheck | tee /tmp/map-draft-result.txt
+          grep -F PASS_MAP_DRAFT_CONVERSATION /tmp/map-draft-result.txt
       - uses: actions/upload-artifact@v4
         with:
           name: android-itinerary-preview

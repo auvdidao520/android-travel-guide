@@ -45,11 +45,48 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
     }
 
     void save(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
+        insert(title, preferences, snapshot, demo, route);
+    }
+
+    /**
+     * Saves unless an identical trip is already stored; returns whether this call
+     * inserted. The chat page disables re-saving an unchanged plan, so an identical
+     * row can only be the same accepted save landing twice — e.g. the user rotates
+     * mid-save, the completion callback is dropped with the old Activity, and the
+     * recreated page offers 保存 again. The class lock serializes the check-then-insert
+     * across the old and new Activity instances' executors.
+     */
+    boolean saveOnce(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
+        synchronized (DeviceItineraryStore.class) {
+            if (contains(title, preferences, snapshot, demo, route)) return false;
+            insert(title, preferences, snapshot, demo, route);
+            return true;
+        }
+    }
+
+    /** Whether an identical trip (same title/preferences/snapshot/demo/route) is stored. */
+    boolean contains(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
+        String routeJson = !demo && route != null ? route.toJson() : null;
+        String where = "title = ? AND preferences = ? AND snapshot = ? AND is_demo = ? AND "
+            + (routeJson == null ? "route_json IS NULL" : "route_json = ?");
+        String[] args = routeJson == null
+            ? new String[]{storedTitle(title, demo, route), preferences, snapshot, demo ? "1" : "0"}
+            : new String[]{storedTitle(title, demo, route), preferences, snapshot, demo ? "1" : "0", routeJson};
+        try (Cursor c = getReadableDatabase().query("trips", new String[]{"id"}, where, args, null, null, null, "1")) {
+            return c.moveToFirst();
+        }
+    }
+
+    private static String storedTitle(String title, boolean demo, ItineraryRoute route) {
+        return !demo && route != null ? route.title() : title;
+    }
+
+    private void insert(String title, String preferences, String snapshot, boolean demo, ItineraryRoute route) {
         if (!ItineraryEntry.isValid(title, preferences, snapshot)) {
             throw new IllegalArgumentException("Invalid itinerary");
         }
         ContentValues row = new ContentValues();
-        row.put("title", !demo && route != null ? route.title() : title);
+        row.put("title", storedTitle(title, demo, route));
         row.put("preferences", preferences); row.put("snapshot", snapshot);
         row.put("is_demo", demo ? 1 : 0); row.put("created_at", System.currentTimeMillis());
         if (!demo && route != null) row.put("route_json", route.toJson());
