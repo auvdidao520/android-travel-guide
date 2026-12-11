@@ -8,7 +8,6 @@ import org.json.JSONTokener;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
-import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -66,8 +65,18 @@ final class PlanTripClient {
      * Submit the ticket exactly once for {@code authorization}, the receipt
      * capability minted by {@link AsyncPlanTrip} before submission so the
      * same receipt can be polled across Activity recreation (#125).
+     *
+     * <p>Returns true when the server confirmed acceptance (202). An
+     * explicit HTTP rejection surfaces at once as {@link OvsaClient.Failure}
+     * and its receipt must never be polled. Any other outcome -- the
+     * accepted 202 body stalled past the read timeout, the connection
+     * dropped, the reply was truncated -- is uncertain: the submission may
+     * already be accepted, so false is returned and the caller must ask the
+     * original receipt directly instead of reporting a timeout or resending
+     * the POST (#124). Acceptance is never assumed: if the receipt does not
+     * exist, the status GET's own answer says so.
      */
-    void submit(ItineraryRoute route, String goal, String authorization, long deadline,
+    boolean submit(ItineraryRoute route, String goal, String authorization, long deadline,
             Consumer<String> progress) throws IOException {
         final byte[] request;
         try {
@@ -81,10 +90,20 @@ final class PlanTripClient {
         }
         try {
             call(submit,authorization,request,deadline,progress);
-        } catch (SocketTimeoutException e) {
-            throw new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT,0);
-        } catch (JSONException | java.nio.charset.CharacterCodingException | StackOverflowError e) {
+            return true;
+        } catch (OvsaClient.Failure explicitRejection) {
+            // The server answered with a definite HTTP status: report it
+            // at once, never poll a receipt it refused (#124).
+            throw explicitRejection;
+        } catch (StackOverflowError e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REPLY,200);
+        } catch (IOException | JSONException uncertain) {
+            // No definite answer: keep the original receipt and let the
+            // caller query it immediately (#124), unless the whole-request
+            // budget is already spent.
+            if (System.nanoTime() >= deadline)
+                throw new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT,0);
+            return false;
         }
     }
 
@@ -100,7 +119,7 @@ final class PlanTripClient {
         try {
             JSONObject result = call(status,authorization,null,deadline,progress);
             return result == null ? null : parse(result,route);
-        } catch (JSONException | java.nio.charset.CharacterCodingException | StackOverflowError e) {
+        } catch (JSONException | StackOverflowError e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REPLY,200);
         }
     }

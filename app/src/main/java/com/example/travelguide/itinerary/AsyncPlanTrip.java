@@ -45,12 +45,14 @@ final class AsyncPlanTrip {
         if (completed != null) return completed;
         if (terminalFailure != null) throw terminalFailure;
         if (!active.getAsBoolean()) return null;
-        boolean submittedHere = startOnce(client, active, progress);
+        boolean confirmedHere = startOnce(client, active, progress);
         if (!active.getAsBoolean()) return null;
-        // A fresh submission waits one poll interval before its first GET,
-        // as before; a resumed receipt is checked at once so the recreated
-        // page does not sit on a stale waiting label.
-        if (submittedHere) pause();
+        // A confirmed fresh submission waits one poll interval before its
+        // first GET, as before. A resumed receipt is checked at once so the
+        // recreated page does not sit on a stale waiting label, and so is a
+        // submission whose POST outcome was uncertain (#124): the original
+        // receipt is asked directly, never resent.
+        if (confirmedHere) pause();
         while (active.getAsBoolean()) {
             if (Thread.interrupted()) throw new InterruptedException();
             PlanTripClient.Draft draft;
@@ -85,7 +87,11 @@ final class AsyncPlanTrip {
 
     // A recreated Activity may arrive while the response to POST is still in
     // flight. Serialize the decision and let it use the same receipt after
-    // that call finishes; the POST itself is sent exactly once.
+    // that call finishes; the POST itself is sent exactly once. Returns true
+    // only for a submission the server confirmed here; an uncertain POST
+    // outcome (#124) returns false so the receipt is polled at once, and
+    // only a definite failure (explicit rejection, spent budget) is cached
+    // for a recreated owner.
     private synchronized boolean startOnce(PlanTripClient client, BooleanSupplier active,
             Consumer<String> progress) throws IOException {
         if (started) {
@@ -95,7 +101,7 @@ final class AsyncPlanTrip {
         if (!active.getAsBoolean()) return false;
         started = true;
         try {
-            client.submit(selected, goal, authorization, deadline, stage -> {
+            return client.submit(selected, goal, authorization, deadline, stage -> {
                 this.stage = stage;
                 progress.accept(stage);
             });
@@ -103,7 +109,6 @@ final class AsyncPlanTrip {
             submitFailure = failure;
             throw failure;
         }
-        return true;
     }
 
     private void pause() throws InterruptedException, OvsaClient.Failure {
