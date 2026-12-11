@@ -136,6 +136,20 @@ only in this header; never put it in an address, prompt, analytics event or log.
   or a shared release gateway. The optional native milestone header does not
   require any change to existing clients.
 
+### 放弃异步行程回执（后端合同）
+
+持同一 Bearer 回执发 `DELETE /api/plan-trip/status` 可放弃等待中的草案。
+首次和重复取消均返回 `200 {"state":"cancelled"}`；之后原回执的 GET 和原请求重试返回
+`410 {"error":"trip_receipt_cancelled"}`。未知或无权限回执返回 404；已经有其他终态的回执返回
+409，原结果保留。正常 GET、没有主动取消的旧客户端及阻塞接口保持不变。
+
+这不是停止原生 Vika 工单。原生文件回包尚未通过校验时，即使已取消，原派工槽也只在有效回包
+或原始等待截止时释放，期间新请求返回 429。已经收到合法草案、仅在补道路的请求，则取消
+Connector 内的查询并释放槽位。取消后的路线或草案不会回到旧回执，也不会覆盖之后的请求。
+如其他终态，取消状态最多保留 10 分钟，只在原 Connector 进程内有效。
+用 `node server/check-ovsa-task.mjs /path/to/openviking --async --worker-tool --cancel-fixture`
+验证原生工单继续执行、重叠派工被拒及迟到产物不会回填。
+
 ### 返回道路数据（可选的新客户端合同）
 
 仅在异步 POST 上加 `X-Travel-Route-Evidence: amap-v5`。重试同一个请求时保留这个头；

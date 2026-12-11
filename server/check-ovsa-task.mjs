@@ -18,6 +18,8 @@ const useNativeSocket = process.argv.includes('--worker-tool');
 const useWorkerTool = useNativeSocket || process.argv.includes('--worker-tool-local');
 const useMilestones = asynchronous && useWorkerTool;
 const roadFixture = process.argv.includes('--road-fixture');
+const cancelFixture = process.argv.includes('--cancel-fixture');
+if (cancelFixture && (!useMilestones || roadFixture)) throw new Error('--cancel-fixture requires only the async Worker tool mode');
 if (roadFixture && !useMilestones) throw new Error('--road-fixture requires --async and a Worker tool mode');
 const authorization = asynchronous ? 'Bearer ' + randomBytes(32).toString('base64url') : undefined;
 if (!checkout) throw new Error('Usage: node server/check-ovsa-task.mjs /path/to/openviking');
@@ -107,9 +109,9 @@ try {
   const nextEvent = new Promise((accept) => { saveEvent = accept; });
   await processBridge.startSubscription((event) => { eventCount++; saveEvent(event); }, () => {});
   const endpoint = 'http://127.0.0.1:' + port + '/api/plan-trip';
-  const submit = () => fetch(endpoint, {
+  const submit = (receipt = authorization) => fetch(endpoint, {
     method: 'POST', body: JSON.stringify(request), signal: AbortSignal.timeout(5_000),
-    headers: { 'content-type': 'application/json', ...(asynchronous && { authorization, prefer: 'respond-async' }),
+    headers: { 'content-type': 'application/json', ...(asynchronous && { authorization: receipt, prefer: 'respond-async' }),
       ...(roadFixture && { 'x-travel-route-evidence': 'amap-v5' }) },
   });
   const poll = (auth = {}) => fetch(endpoint + '/status', { headers: auth, signal: AbortSignal.timeout(5_000) });
@@ -247,6 +249,17 @@ try {
     await assert.rejects(milestone(occupied, 'started'), /unknown_trip_milestone/);
     await assertMilestone(id + ' started');
   }
+  if (cancelFixture) {
+    const cancelled = await fetch(endpoint + '/status', {
+      method: 'DELETE', headers: { authorization }, signal: AbortSignal.timeout(5_000),
+    });
+    assert.equal(cancelled.status, 200);
+    assert.deepEqual(await cancelled.json(), { state: 'cancelled' });
+    assert.equal(tasks.get(id).status, 'running', 'local cancel must not stop the original native Worker');
+    const second = await submit('Bearer ' + randomBytes(32).toString('base64url'));
+    assert.equal(second.status, 429, 'cancel must not release a slot before the native reply');
+    assert.deepEqual(await second.json(), { error: 'itinerary_busy' });
+  }
   const turn = turns.get(id);
   assert.equal(turn.task.id, id);
   assert.equal(turn.task.origin_chat, chat);
@@ -319,14 +332,16 @@ try {
       reply = await poll({ authorization });
     }
   }
-  assert.equal(reply.status, 200);
+  assert.equal(reply.status, cancelFixture ? 410 : 200);
   assert.equal(reply.headers.get(TRIP_PROGRESS_HEADER), null);
   const expectedDraft = draft.draft;
   if (roadFixture) {
     expectedDraft.legs[0] = { ...expectedDraft.legs[0], status: 'ready',
       geometry: [[120.14, 30.25], [120.145, 30.26], [120.15, 30.27]], durationSeconds: 420 };
   }
-  assert.deepEqual(await reply.json(), { draft: expectedDraft });
+  assert.deepEqual(await reply.json(), cancelFixture
+    ? { error: 'trip_receipt_cancelled' } : { draft: expectedDraft });
+  if (cancelFixture) console.log('PASS_CANCELLED_NATIVE_RECEIPT');
   if (roadFixture) {
     // The router's reply and HTTP retries must not add a second native event.
     const replay = await submit();
