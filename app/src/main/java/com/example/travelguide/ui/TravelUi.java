@@ -53,6 +53,7 @@ public final class TravelUi {
     public static final int PALE_BLUE = 0xffd9ecec;
     public static final int LINE = 0xffd3e2e0;
     public static final int WARNING = 0xff8c4023;
+    public static final int WALK_LINE = 0xff007c6f; // walking polyline on the map
     public enum Tab { TRAVEL, CHAT, ME }
     private TravelUi() {}
 

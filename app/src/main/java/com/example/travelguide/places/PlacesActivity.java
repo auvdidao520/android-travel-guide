@@ -47,14 +47,13 @@ public final class PlacesActivity extends Activity {
     private final List<Place> displayed = new ArrayList<>();
     private int revision;
     private Future<?> query;
-    private boolean live, saved;
+    private boolean saved;
     private PlaceStore store;
-    private String mapKey;
     private LinearLayout controls, results;
     private View controlsWrap;
     private EditText city, keyword;
     private TextView status;
-    private Button modeButton, mapButton, searchButton, savedButton;
+    private Button mapButton, searchButton, savedButton;
     private LinearLayout suggestions;
     private static final String SEARCH_PREFS = "place_search";
     private static final String SEARCH_HISTORY = "history";
@@ -75,18 +74,17 @@ public final class PlacesActivity extends Activity {
             catch (IllegalArgumentException ignored) { category = PoiSearch.Category.SIGHT; }
         }
         store = new PlaceStore(getApplicationContext(), account);
-        mapKey = AmapGate.apiKey(this);
-        live = !mapKey.isEmpty() && sdkConsent();
         LinearLayout page = column();
         TravelUi.inset(this, page);
 
         // Hero banner: deep-lake gradient, title, glass segmented nav sampling the cover.
         FrameLayout heroWrap = new FrameLayout(this);
-        View heroBg = new View(this);
         GradientDrawable hero = TravelUi.hero();
         hero.setCornerRadius(dp(28));
-        heroBg.setBackground(hero);
-        heroWrap.addView(heroBg, new FrameLayout.LayoutParams(-1, -1));
+        // A MATCH_PARENT decoration inside a wrap-content hero can set
+        // its measured height to the whole viewport. A background does not
+        // participate in measure, so the search controls remain visible.
+        heroWrap.setBackground(hero);
         LinearLayout heroContent = column();
         heroContent.setPadding(dp(20), dp(18), dp(20), dp(42));
         TextView title = TravelUi.heading(this, "旅行地点", 28);
@@ -99,7 +97,7 @@ public final class PlacesActivity extends Activity {
         weight(nav, searchButton); weight(nav, savedButton);
         LinearLayout.LayoutParams navParams = new LinearLayout.LayoutParams(-1, -2);
         navParams.topMargin = dp(14);
-        heroContent.addView(TravelUi.glassWrap(this, heroBg, nav, 22), navParams);
+        heroContent.addView(TravelUi.glassWrap(this, null, nav, 22), navParams);
         heroWrap.addView(heroContent, new FrameLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams heroParams = new LinearLayout.LayoutParams(-1, -2);
         heroParams.setMargins(dp(16), dp(12), dp(16), 0);
@@ -108,21 +106,6 @@ public final class PlacesActivity extends Activity {
         // Glass search panel pressed over the hero's lower edge.
         controls = column();
         controls.setPadding(dp(16), dp(14), dp(16), dp(16));
-        modeButton = action("", () -> {
-            if (!live && mapKey.isEmpty()) {
-                notice("未配置真实搜索", "高德 Android SDK Key 未配置。可继续用明确标记的示例，真实地点搜索不会使用示例代替。");
-                return;
-            }
-            if (!live && !sdkConsent()) { askSearchConsent(); return; }
-            live = !live;
-            setMode();
-            search();
-        });
-        TravelUi.soften(this, modeButton, 0x00ffffff, TravelUi.BLUE, 16);
-        modeButton.setTextSize(13);
-        modeButton.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        modeButton.setMinHeight(dp(36));
-        controls.addView(modeButton);
         city = new EditText(this);
         city.setSingleLine(true);
         city.setHint("城市，如杭州");
@@ -161,7 +144,7 @@ public final class PlacesActivity extends Activity {
         searchNow.setTextSize(15);
         searchNow.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         controls.addView(searchNow, spaced(12));
-        controlsWrap = TravelUi.glassWrap(this, heroBg, controls, 26);
+        controlsWrap = TravelUi.glassWrap(this, null, controls, 26);
         LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(-1, -2);
         controlsParams.setMargins(dp(28), -dp(28), dp(28), 0);
         page.addView(controlsWrap, controlsParams);
@@ -208,7 +191,6 @@ public final class PlacesActivity extends Activity {
         TravelUi.reveal(controlsWrap, TravelUi.STAGGER_STEP_MS);
         TravelUi.reveal(status, 2 * TravelUi.STAGGER_STEP_MS);
         TravelUi.reveal(actions, 3 * TravelUi.STAGGER_STEP_MS);
-        setMode();
         search();
     }
 
@@ -226,16 +208,8 @@ public final class PlacesActivity extends Activity {
                 }).setNegativeButton("不同意", null)
                 .setPositiveButton("同意并搜索", (d, w) -> {
                     AmapGate.grantConsent(this);
-                    live = true;
-                    setMode();
                     search();
                 }).show();
-    }
-
-    private void setMode() {
-        city.setEnabled(live);
-        modeButton.setText(live ? "真实高德搜索 · 切换到示例" :
-                (mapKey.isEmpty() ? "示例模式 · 真实搜索未配置" : "示例模式 · 切换到高德"));
     }
 
     private void selectScreen(boolean showSaved) {
@@ -277,8 +251,14 @@ public final class PlacesActivity extends Activity {
         if (!words.isEmpty()) recordSearch(words);
         if (suggestions != null) suggestions.setVisibility(View.GONE);
         PoiSearch.Category wantedCategory = category;
-        if (!live) {
-            render(PoiSearch.demo(wantedCategory, words), "示例：" + wantedCategory.label + "（杭州固定数据，不是实时结果）");
+        if (!AmapGate.hasConfiguredKey(this)) {
+            status.setText("高德地点搜索未配置。");
+            return;
+        }
+        if (!sdkConsent()) {
+            status.setText("启用高德后才能搜索真实地点。");
+            results.addView(GlassDetails.emptyCard(this, "", "搜索会发送您输入的城市和关键词。",
+                    "启用高德搜索", v -> askSearchConsent()), cardParams());
             return;
         }
         if (wantedCity.isEmpty()) {
@@ -293,11 +273,18 @@ public final class PlacesActivity extends Activity {
                 List<Place> places = PoiSearch.live(getApplicationContext(), wantedCategory, wantedCity, words);
                 deliver(token, () -> render(places, "高德搜索：" + wantedCity + " · " + wantedCategory.label));
             } catch (com.amap.api.services.core.AMapException error) {
-                deliver(token, () -> status.setText("高德搜索失败（错误码 " + error.getErrorCode() + "）。可重试，也可手动切换到示例。"));
+                deliver(token, () -> searchFailed("高德搜索失败（错误码 " + error.getErrorCode() + "）。"));
             } catch (Exception | LinkageError error) {
-                deliver(token, () -> status.setText("无法读取高德搜索结果。请检查网络或配置后重试。"));
+                deliver(token, () -> searchFailed("无法读取高德搜索结果。请检查网络或配置。"));
             }
         });
+    }
+
+    private void searchFailed(String reason) {
+        results.removeAllViews();
+        status.setText(reason);
+        results.addView(GlassDetails.emptyCard(this, "", "本次没有拿到地点结果。",
+                "重试搜索", v -> search()), cardParams());
     }
 
     private int newRevision() {
@@ -367,10 +354,7 @@ public final class PlacesActivity extends Activity {
                 LinearLayout.LayoutParams savedParams = new LinearLayout.LayoutParams(-2, -2);
                 savedParams.leftMargin = dp(6);
                 head.addView(chip("已保存"), savedParams);
-            } else if (place.demo) {
-                LinearLayout.LayoutParams demoParams = new LinearLayout.LayoutParams(-2, -2);
-                demoParams.leftMargin = dp(6);
-                head.addView(chip("示例"), demoParams);
+
             }
             content.addView(head);
             TextView address = text(field(place.address, "地址未提供"), 13, false);
@@ -386,7 +370,7 @@ public final class PlacesActivity extends Activity {
     private void details(Place place) {
         LinearLayout detail = column();
         detail.setPadding(dp(20), dp(10), dp(20), dp(12));
-        TextView source = text((place.demo ? "本地示例 · 非实时数据" : "来源：高德地点搜索") + " · " + place.category, 13, true);
+        TextView source = text("来源：高德地点搜索 · " + place.category, 13, true);
         source.setTextColor(TravelUi.SECONDARY);
         detail.addView(source);
         if (!place.photo.isEmpty()) {
@@ -496,7 +480,7 @@ public final class PlacesActivity extends Activity {
             if (!p.hasCoordinates()) continue;
             names.add(p.name);
             ids.add(p.id);
-            labels.add(p.demo ? "示例坐标，仅用于演示" : p.address);
+            labels.add(p.address);
             coordinates.add(new double[]{p.longitude, p.latitude});
             real.add(p.routeStop() != null);
         }
@@ -511,7 +495,7 @@ public final class PlacesActivity extends Activity {
         Intent map = new Intent(this, PlacesMapActivity.class)
                 .putStringArrayListExtra("names", names).putStringArrayListExtra("ids", ids).putStringArrayListExtra("labels", labels)
                 .putExtra("coordinates", points)
-                .putExtra(PlacesMapActivity.REAL_COORDINATES, routeCoordinates).putExtra("configured", !mapKey.isEmpty());
+                .putExtra(PlacesMapActivity.REAL_COORDINATES, routeCoordinates).putExtra("configured", AmapGate.hasConfiguredKey(this));
         startActivity(map);
     }
 
