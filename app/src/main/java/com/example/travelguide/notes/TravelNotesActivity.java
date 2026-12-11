@@ -76,6 +76,7 @@ public final class TravelNotesActivity extends Activity {
     private TextView primaryAction;
     private View newNoteFab;
     private Draft draft;
+    private PendingPhotoImport pendingPhotos;
     private String pendingExport;
     private boolean busy;
     private int generation;
@@ -158,11 +159,37 @@ public final class TravelNotesActivity extends Activity {
         } else {
             showList();
         }
+        // Photos picked just before recreation (e.g. rotation during the
+        // background copy) are re-imported into the restored draft; the
+        // destroyed instance only cleans up its own copies. If the saved
+        // selection no longer belongs to the open draft, say so instead
+        // of dropping it silently.
+        Bundle savedImport = savedState == null ? null : savedState.getBundle("pendingPhotos");
+        if (savedImport != null) {
+            PendingPhotoImport restored = PendingPhotoImport.restore(
+                    savedImport.getString("draftId"),
+                    savedImport.getStringArrayList("uris"),
+                    savedImport.getBoolean("overflow"), NotesStore.MAX_PHOTOS);
+            if (restored != null && draft != null && !draft.imported
+                    && restored.belongsTo(draft.id)) {
+                pendingPhotos = restored;
+                startPhotoImport(restored);
+            } else if (restored != null) {
+                toast("未能恢复刚选的照片，请重新选择。");
+            }
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
         syncFields();
         if (draft != null) out.putBundle("editor", draft.snapshot());
+        if (pendingPhotos != null) {
+            Bundle pending = new Bundle();
+            pending.putString("draftId", pendingPhotos.draftId);
+            pending.putStringArrayList("uris", new ArrayList<>(pendingPhotos.uris));
+            pending.putBoolean("overflow", pendingPhotos.overflow);
+            out.putBundle("pendingPhotos", pending);
+        }
         out.putString("pendingExport", pendingExport);
         super.onSaveInstanceState(out);
     }
@@ -603,18 +630,32 @@ public final class TravelNotesActivity extends Activity {
         }
         if (uris.isEmpty()) return;
         syncFields();
-        final int available = NotesStore.MAX_PHOTOS - draft.photos.size();
-        if (available <= 0) return;
+        ArrayList<String> selected = new ArrayList<>();
+        for (Uri uri : uris) selected.add(uri.toString());
+        PendingPhotoImport pending = PendingPhotoImport.begin(
+                draft.id, selected, draft.photos.size(), NotesStore.MAX_PHOTOS);
+        if (pending == null) return;
+        pendingPhotos = pending;
+        startPhotoImport(pending);
+    }
+
+    /**
+     * Copy the selected photos into private storage and attach them to
+     * their draft. The selection stays in {@link #pendingPhotos} (and thus
+     * in the saved editor state) until a surviving instance attaches it,
+     * so recreation mid-copy re-imports instead of losing the photos;
+     * a destroyed instance only discards its own copies.
+     */
+    private void startPhotoImport(PendingPhotoImport pending) {
         final int request = generation;
         setBusy(true);
         IO.execute(() -> {
             ArrayList<String> added = new ArrayList<>();
             int rejected = 0;
             try (NotesStore store = new NotesStore(getApplicationContext())) {
-                for (Uri uri : uris) {
-                    if (added.size() >= available) break;
+                for (String uri : pending.uris) {
                     try {
-                        added.add(store.importPhoto(uri));
+                        added.add(store.importPhoto(Uri.parse(uri)));
                     } catch (IOException | RuntimeException e) {
                         rejected++;
                     }
@@ -622,16 +663,29 @@ public final class TravelNotesActivity extends Activity {
             } catch (RuntimeException e) {
                 rejected++;
             }
-            final boolean incomplete = rejected > 0 || uris.size() > available;
+            final int failed = rejected;
             runOnUiThread(() -> {
-                if (!alive() || generation != request || draft == null) {
+                if (!alive() || generation != request || draft == null
+                        || !pending.belongsTo(draft.id)) {
                     discardUnattached(added);
                     return;
                 }
-                draft.photos.addAll(added);
+                PendingPhotoImport.Attach attach = pending.attach(
+                        draft.photos, added, NotesStore.MAX_PHOTOS);
+                int attached = attach.photos.size() - draft.photos.size();
+                draft.photos.clear();
+                draft.photos.addAll(attach.photos);
+                discardUnattached(attach.discarded);
+                if (pendingPhotos == pending) pendingPhotos = null;
                 setBusy(false);
                 drawEditor();
-                if (incomplete) toast(added.isEmpty() ? "未能添加照片。" : "有照片未加入（每篇最多六张）。");
+                if (attached <= 0 && (failed > 0 || pending.overflow)) {
+                    toast("未能添加照片，请重新选择。");
+                } else if (failed > 0) {
+                    toast("有照片未能添加，可重新选择。");
+                } else if (pending.overflow || !attach.discarded.isEmpty()) {
+                    toast("有照片未加入（每篇最多六张）。");
+                }
             });
         });
     }

@@ -1,0 +1,114 @@
+package com.example.travelguide.notes;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+
+/**
+ * A photo selection whose copies are still being imported into a note
+ * draft. Pure Java so the cap, de-duplication and draft-ownership rules
+ * can be host-tested without Android.
+ *
+ * <p>The selection (source URIs as strings) is saved with the editor
+ * state, so when rotation recreates {@link TravelNotesActivity} before
+ * the background copy finishes, the new instance imports the same URIs
+ * into the same draft instead of the old instance discarding the result
+ * (issue #157). Copies made by a destroyed instance are still cleaned
+ * up by that instance; only the surviving instance attaches its copies,
+ * exactly once.
+ */
+final class PendingPhotoImport {
+    final String draftId;
+    final ArrayList<String> uris;
+    /** The selection held more photos than the draft had room for. */
+    final boolean overflow;
+
+    private PendingPhotoImport(String draftId, ArrayList<String> uris, boolean overflow) {
+        this.draftId = draftId;
+        this.uris = uris;
+        this.overflow = overflow;
+    }
+
+    /**
+     * Start importing {@code selected} into a draft that already holds
+     * {@code existingPhotos} of at most {@code maxPhotos}. Duplicates and
+     * blanks drop out; at most the free slots are kept. Returns null when
+     * there is nothing to import.
+     */
+    static PendingPhotoImport begin(String draftId, List<String> selected,
+                                    int existingPhotos, int maxPhotos) {
+        int slots = maxPhotos - Math.max(0, existingPhotos);
+        if (slots <= 0) return null;
+        return create(draftId, selected, slots, false);
+    }
+
+    /**
+     * Recreate from saved editor state. The saved list was already capped
+     * to the draft's free slots; it is sanitised again and never grows
+     * past {@code maxPhotos}, so a damaged bundle cannot overfill a draft.
+     */
+    static PendingPhotoImport restore(String draftId, List<String> uris,
+                                      boolean overflow, int maxPhotos) {
+        return create(draftId, uris, maxPhotos, overflow);
+    }
+
+    private static PendingPhotoImport create(String draftId, List<String> selected,
+                                             int limit, boolean overflow) {
+        if (draftId == null || draftId.isEmpty() || selected == null || limit <= 0) {
+            return null;
+        }
+        LinkedHashSet<String> unique = new LinkedHashSet<>();
+        for (String uri : selected) {
+            if (uri != null && !uri.trim().isEmpty()) unique.add(uri);
+        }
+        if (unique.isEmpty()) return null;
+        ArrayList<String> kept = new ArrayList<>();
+        for (String uri : unique) {
+            if (kept.size() >= limit) break;
+            kept.add(uri);
+        }
+        return new PendingPhotoImport(draftId, kept, overflow || unique.size() > kept.size());
+    }
+
+    /** Whether this selection belongs to the draft now being edited. */
+    boolean belongsTo(String otherDraftId) {
+        return draftId.equals(otherDraftId);
+    }
+
+    /** Outcome of attaching finished copies to a draft's photo list. */
+    static final class Attach {
+        /** The draft's photos after attaching, in display order. */
+        final ArrayList<String> photos;
+        /** New copies that did not fit and must be cleaned up. */
+        final ArrayList<String> discarded;
+
+        Attach(ArrayList<String> photos, ArrayList<String> discarded) {
+            this.photos = photos;
+            this.discarded = discarded;
+        }
+    }
+
+    /**
+     * Attach imported copy ids to {@code currentPhotos} without exceeding
+     * {@code maxPhotos} and without attaching the same copy twice. A copy
+     * already in the draft is kept, never discarded: cleanup would delete
+     * the file the draft still references.
+     */
+    Attach attach(List<String> currentPhotos, List<String> addedIds, int maxPhotos) {
+        ArrayList<String> photos = new ArrayList<>();
+        if (currentPhotos != null) {
+            for (String id : currentPhotos) {
+                if (id != null && !photos.contains(id)) photos.add(id);
+            }
+        }
+        ArrayList<String> discarded = new ArrayList<>();
+        if (addedIds != null) {
+            for (String id : addedIds) {
+                if (id == null || photos.contains(id)) continue;
+                if (photos.size() >= maxPhotos) discarded.add(id);
+                else photos.add(id);
+            }
+        }
+        return new Attach(photos, discarded);
+    }
+}
