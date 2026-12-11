@@ -17,6 +17,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Check picker only offers places with coordinates
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/PlaceSelection.java \
+            app/src/main/java/com/example/travelguide/itinerary/PlannablePlaces.java \
+            tests/PlannablePlacesHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.PlannablePlacesHostTest
       - name: Check Amap route URI contract
         run: |
           classes="$(mktemp -d)"

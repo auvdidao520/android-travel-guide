@@ -91,27 +91,47 @@ public final class ItineraryActivity extends Activity {
 
     public static void chooseFrom(Activity from, List<String> names, List<String> ids,
             List<String> addresses, List<ItineraryRoute.Stop> coordinateCandidates) {
+        // Only places with a usable coordinate stop may be picked: a
+        // coordinate-less result stays in the ordinary list but is not
+        // offered here, instead of filling a slot and failing at submit
+        // (#129). ordered() also drops IDs whose candidates disagree.
+        // Addresses filter in step with names/IDs so same-name labels
+        // (#128) stay aligned with the rows that survive.
+        LinkedHashSet<String> plannableIds = new LinkedHashSet<>();
+        if (coordinateCandidates != null) for (ItineraryRoute.Stop stop : coordinateCandidates) {
+            if (stop != null && ItineraryRoute.ordered(coordinateCandidates,
+                    List.of(stop.id)) != null) plannableIds.add(stop.id);
+        }
+        var plannable = PlannablePlaces.filter(names, ids, addresses, plannableIds);
         // Deduped by original ID: the same place listed twice must not be
         // pickable twice, while same-name branches each keep a row (#87).
         // Every candidate is offered and the dialog list scrolls to reach
         // them all; only the number chosen is capped, at 3 (#127). Rows
         // render labels (name + address on a name collision, #128); picked
         // values below stay the real names/IDs.
-        var offered = PlaceSelection.options(names, ids, addresses);
+        var offered = PlaceSelection.options(plannable.names(), plannable.ids(),
+            plannable.addresses());
         ArrayList<String> options = offered.names();
         ArrayList<String> labels = offered.labels();
         ArrayList<String> originals = offered.ids() != null ? offered.ids()
             : new ArrayList<>(java.util.Collections.nCopies(options.size(), null));
         if (options.size() < 3) {
+            String reason = plannable.excludedNoCoordinate() > 0
+                ? "当前列表只有 " + options.size() + " 个带坐标、可规划的地点，另有 "
+                    + plannable.excludedNoCoordinate()
+                    + " 个地点没有可用坐标，不能排进行程。先搜索或收藏满 3 个带坐标的真实地点。"
+                : "先搜索或收藏 3 个带坐标的真实地点。";
             new AlertDialog.Builder(from).setTitle("还没有可选地点")
-                .setMessage("先搜索或收藏 3 个真实地点。")
+                .setMessage(reason)
                 .setPositiveButton("返回", null)
                 .show();
             return;
         }
         LinkedHashSet<Integer> chosen = new LinkedHashSet<>();
         AlertDialog dialog = new AlertDialog.Builder(from)
-            .setTitle("选择 3 个地点")
+            .setTitle(plannable.excludedNoCoordinate() > 0
+                ? "选择 3 个地点（已隐藏 " + plannable.excludedNoCoordinate() + " 个无坐标地点）"
+                : "选择 3 个地点")
             .setMultiChoiceItems(labels.toArray(new String[0]), null, (d, index, checked) -> {
                 AlertDialog shown = (AlertDialog) d;
                 if (!checked) chosen.remove(index);
