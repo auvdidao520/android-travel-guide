@@ -10,6 +10,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -24,6 +25,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * not end the session. The client retries the GET on the original receipt,
  * never resends the POST, and still returns the final draft with its road.
  * A real terminal status (cancelled 410, failed 502) is not retried.
+ *
+ * Regression check for issue #125: rotating while the plan-trip ticket is
+ * still awaiting its reply destroys and recreates the Activity in the same
+ * process. The retained request must keep polling the original receipt --
+ * exactly one POST, same Authorization -- and deliver the final draft to
+ * the recreated instance, including when recreation lands while the POST
+ * response is still in flight.
  */
 final class PlanTripClientHostTest {
     private static int assertions;
@@ -91,6 +99,8 @@ final class PlanTripClientHostTest {
         stalledPollRecoversOnOriginalReceipt();
         terminalStatusIsNotRetried(410);
         terminalStatusIsNotRetried(502);
+        rotationResumesOriginalReceipt();
+        recreationDuringSubmitDoesNotResendPost();
 
         System.out.println("PASS_PLAN_TRIP_CLIENT " + assertions + " assertions");
     }
@@ -126,8 +136,8 @@ final class PlanTripClientHostTest {
             }
         });
         try {
-            var draft = new PlanTripClient(endpoint(server), true)
-                .plan(twoStops(), "慢慢逛", stage -> { });
+            var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
             check(posts.get() == 1, "the POST is submitted exactly once");
             check(gets.get() == 2, "the stalled GET is retried once, got " + gets.get());
             check(submittedReceipt.get() != null
@@ -165,7 +175,8 @@ final class PlanTripClientHostTest {
         try {
             OvsaClient.Failure failure = null;
             try {
-                new PlanTripClient(endpoint(server), true).plan(twoStops(), "慢慢逛", stage -> { });
+                new AsyncPlanTrip(twoStops(), "慢慢逛").await(
+                    new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
             } catch (OvsaClient.Failure expected) {
                 failure = expected;
             }
@@ -173,6 +184,122 @@ final class PlanTripClientHostTest {
                 "terminal " + terminal + " surfaces as a failure");
             check(posts.get() == 1 && gets.get() == 1,
                 "terminal " + terminal + " is not retried and the POST is not resent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+
+    /** Issue #125: POST accepted, first GET still 202, then the owning
+     *  Activity is destroyed for rotation. The recreated instance resumes
+     *  the retained request: no second POST, same receipt, draft delivered. */
+    private static void rotationResumesOriginalReceipt() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        AtomicReference<String> submittedReceipt = new AtomicReference<>();
+        AtomicReference<String> polledReceipt = new AtomicReference<>();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                submittedReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else if (gets.incrementAndGet() == 1) {
+                polledReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                exchange.getResponseHeaders().set("X-Travel-Native-Task", "t7 started");
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                polledReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var client = new PlanTripClient(endpoint(server), true);
+            AsyncPlanTrip request = new AsyncPlanTrip(twoStops(), "慢慢逛");
+            AtomicBoolean alive = new AtomicBoolean(true);
+            AtomicReference<PlanTripClient.Draft> delivered = new AtomicReference<>();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread polling = new Thread(() -> {
+                try {
+                    delivered.set(request.await(client, alive::get, stage -> { }));
+                } catch (Throwable error) {
+                    failure.set(error);
+                }
+            });
+            polling.start();
+            long waitDeadline = System.currentTimeMillis() + 10_000;
+            while (gets.get() < 1 && System.currentTimeMillis() < waitDeadline) Thread.sleep(25);
+            check(posts.get() == 1 && gets.get() >= 1,
+                "ticket submitted once and polling before rotation");
+
+            // Rotation destroys the owner; its polling winds down undelivered.
+            alive.set(false);
+            polling.join(5_000);
+            check(!polling.isAlive(), "polling stops after the owner is destroyed");
+            check(failure.get() == null, "stopping for rotation is not an error: " + failure.get());
+            check(delivered.get() == null, "no draft is delivered to the destroyed owner");
+            check("t7 started".equals(request.stage()),
+                "the retained request keeps the last task stage for the recreated page");
+
+            // The recreated Activity resumes the same retained request.
+            var draft = request.await(client, () -> true, stage -> { });
+            check(posts.get() == 1, "rotation does not resend the POST, got " + posts.get());
+            check(submittedReceipt.get() != null
+                    && submittedReceipt.get().equals(polledReceipt.get()),
+                "the recreated instance polls the original receipt");
+            check(draft != null && draft.route().stops().stream().map(stop -> stop.id).toList()
+                    .equals(List.of("A", "B")),
+                "the recreated instance receives the final draft");
+            check(draft.legs().get(0).road() != null
+                    && draft.legs().get(0).road().seconds() == 600,
+                "the recreated instance receives the draft road");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #125: recreation lands while the POST response is still in
+     *  flight. The recreated instance must wait for that submission and
+     *  poll its receipt instead of submitting a second ticket. */
+    private static void recreationDuringSubmitDoesNotResendPost() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                Thread.sleep(1_500);
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var client = new PlanTripClient(endpoint(server), true);
+            AsyncPlanTrip request = new AsyncPlanTrip(twoStops(), "慢慢逛");
+            AtomicBoolean alive = new AtomicBoolean(true);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread first = new Thread(() -> {
+                try {
+                    request.await(client, alive::get, stage -> { });
+                } catch (Throwable error) {
+                    failure.set(error);
+                }
+            });
+            first.start();
+            long waitDeadline = System.currentTimeMillis() + 10_000;
+            while (posts.get() < 1 && System.currentTimeMillis() < waitDeadline) Thread.sleep(25);
+            check(posts.get() == 1, "the POST is in flight before recreation");
+            alive.set(false);
+            var draft = request.await(client, () -> true, stage -> { });
+            first.join(5_000);
+            check(failure.get() == null, "the destroyed owner ends cleanly: " + failure.get());
+            check(posts.get() == 1,
+                "recreation during submit does not resend the POST, got " + posts.get());
+            check(gets.get() >= 1 && draft != null
+                    && draft.route().stops().size() == 2,
+                "the recreated instance polls the in-flight ticket to its draft");
         } finally {
             server.stop(0);
         }

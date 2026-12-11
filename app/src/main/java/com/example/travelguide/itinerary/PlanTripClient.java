@@ -22,7 +22,7 @@ import java.util.function.Consumer;
 
 /** Async travel draft transport. The capability lives only for one request, never in the UI or logs. */
 final class PlanTripClient {
-    private static final int TIMEOUT_MS = 315_000;
+    static final int TIMEOUT_MS = 315_000;
     private static final int READ_MS = 6_000;
     private final URL submit, status;
     private final boolean local;
@@ -62,8 +62,13 @@ final class PlanTripClient {
         }
     }
 
-    Draft plan(ItineraryRoute route, String goal, Consumer<String> progress) throws IOException, InterruptedException {
-        String authorization = "Bearer " + newCapability();
+    /**
+     * Submit the ticket exactly once for {@code authorization}, the receipt
+     * capability minted by {@link AsyncPlanTrip} before submission so the
+     * same receipt can be polled across Activity recreation (#125).
+     */
+    void submit(ItineraryRoute route, String goal, String authorization, long deadline,
+            Consumer<String> progress) throws IOException {
         final byte[] request;
         try {
             JSONArray places = new JSONArray();
@@ -74,33 +79,27 @@ final class PlanTripClient {
         } catch (JSONException e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REQUEST,0);
         }
-        long deadline=System.nanoTime()+TIMEOUT_MS*1_000_000L;
         try {
-            // Do not resend the POST. Poll only the exact capability formed for this submission.
             call(submit,authorization,request,deadline,progress);
-            while (true) {
-                if (Thread.interrupted()) throw new InterruptedException();
-                Thread.sleep(Math.min(2_000, OvsaClient.remaining(deadline)));
-                JSONObject result;
-                try {
-                    result=call(status,authorization,null,deadline,progress);
-                } catch (OvsaClient.Failure terminal) {
-                    // A received HTTP status is the receipt's real outcome
-                    // (cancelled, failed, invalid reply): never retry it.
-                    throw terminal;
-                } catch (IOException transientFault) {
-                    // No status was received (one poll stalled past its read
-                    // timeout, connection reset, ...). The accepted task may
-                    // still finish, so keep polling the same receipt until
-                    // the whole-request deadline; the loop's sleep paces the
-                    // retry and remaining() ends it once the budget is spent.
-                    if (System.nanoTime()>=deadline) throw new SocketTimeoutException();
-                    continue;
-                }
-                if(result!=null) return parse(result,route);
-            }
         } catch (SocketTimeoutException e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT,0);
+        } catch (JSONException | java.nio.charset.CharacterCodingException | StackOverflowError e) {
+            throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REPLY,200);
+        }
+    }
+
+    /**
+     * One status poll on the original receipt: the draft on 200, null while
+     * still awaiting (202). A received HTTP status is the receipt's real
+     * outcome and surfaces as {@link OvsaClient.Failure}; a plain
+     * {@link IOException} means no status was received and the caller may
+     * keep polling the same receipt until the deadline (#112).
+     */
+    Draft poll(ItineraryRoute route, String authorization, long deadline,
+            Consumer<String> progress) throws IOException {
+        try {
+            JSONObject result = call(status,authorization,null,deadline,progress);
+            return result == null ? null : parse(result,route);
         } catch (JSONException | java.nio.charset.CharacterCodingException | StackOverflowError e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REPLY,200);
         }
@@ -144,7 +143,7 @@ final class PlanTripClient {
         } finally {c.disconnect();}
     }
 
-    private static String newCapability() {
+    static String newCapability() {
         byte[] bytes=new byte[32];
         new SecureRandom().nextBytes(bytes);
         try {return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);}
