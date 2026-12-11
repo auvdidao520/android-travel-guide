@@ -16,7 +16,7 @@ test('the staged download runs the connector and the plan_trip executor without 
   assert.equal(packaging.status, 0, packaging.stderr);
   assert.deepEqual((await readdir(stage)).sort(), [
     'README.md', 'bridge.mjs', 'contract.mjs', 'main.mjs', 'package.json',
-    'plan-trip-contract.md', 'plan-trip-contract.mjs', 'plan-trip-executor.mjs', 'plan-trip-receipts.mjs', 'plan-trip-reply.mjs',
+    'plan-trip-contract.md', 'plan-trip-contract.mjs', 'plan-trip-executor.mjs', 'plan-trip-receipts.mjs', 'plan-trip-reply.mjs', 'plan-trip-worker.mjs',
   ]);
 
   const spec = { protocol_version: '0.2', type: 'REQUEST', operation: 'spec', id: 'smoke' };
@@ -29,6 +29,7 @@ test('the staged download runs the connector and the plan_trip executor without 
   assert.equal(handshake.ok, true);
   assert.equal(handshake.result.manifest.name, 'travel-planner');
 
+  assert.equal(typeof (await import(pathToFileURL(join(stage, 'plan-trip-worker.mjs')))).withPlanTripWorker, 'function');
   const { executePlanTrip } = await import(pathToFileURL(join(stage, 'plan-trip-executor.mjs')));
   const chosen = { placeId: 'one', name: 'Fixture', longitude: 120.1, latitude: 30.2 };
   const output = await executePlanTrip({

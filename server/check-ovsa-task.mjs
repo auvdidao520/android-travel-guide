@@ -1,25 +1,29 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { executePlanTrip } from './plan-trip-executor.mjs';
+import { withPlanTripWorker } from './plan-trip-worker.mjs';
 
 const checkout = process.argv[2];
 const asynchronous = process.argv.includes('--async');
+const useNativeSocket = process.argv.includes('--worker-tool');
+const useWorkerTool = useNativeSocket || process.argv.includes('--worker-tool-local');
 const authorization = asynchronous ? 'Bearer ' + randomBytes(32).toString('base64url') : undefined;
 if (!checkout) throw new Error('Usage: node server/check-ovsa-task.mjs /path/to/openviking');
 const daemon = resolve(checkout, 'superagent/packages/daemon/src');
 const load = (name) => import(pathToFileURL(join(daemon, name)));
 const [
-  { Store }, { normalizeEvent }, { ConnectorProcess }, { ProcessRegistry }, { MessageInbox }, { TaskManager }, { ActionService },
+  { Store }, { normalizeEvent }, { ConnectorProcess }, { ProcessRegistry }, { MessageInbox }, { TaskManager }, { ActionService }, { startActionApi, stopActionApi },
 ] = await Promise.all([
   load('store.mjs'), load('event.mjs'), load('connectors/process.mjs'), load('process-utils.mjs'),
-  load('inbox.mjs'), load('tasks.mjs'), load('actions/service.mjs'),
+  load('inbox.mjs'), load('tasks.mjs'), load('actions/service.mjs'), load('actions/api.mjs'),
 ]);
 
 const folder = await mkdtemp(join(tmpdir(), 'travel-native-task-'));
@@ -33,7 +37,38 @@ const request = { goal: '规划一段周末行程', coordinateSystem: 'GCJ-02', 
   { placeId: 'hill', name: '宝石山', longitude: 120.15, latitude: 30.27 },
 ] };
 const visible = new Set();
-let store, tasks, inbox, processBridge;
+let store, tasks, inbox, processBridge, actionApi, wrapper;
+const socketPath = join(folder, 'tools.sock');
+async function mcp(authority, method, params) {
+  // Restricted development sandboxes may prohibit Unix sockets. The CI run
+  // uses the native subprocess; local direct mode covers the same tool logic.
+  if (!useNativeSocket) {
+    if (method === 'tools/list') return { tools: wrapper.tools({ authority }) };
+    try {
+      const result = await wrapper.call(params.name, params.arguments, { authority });
+      return { content: [{ type: 'text', text: result.text }] };
+    } catch (error) {
+      return { isError: true, content: [{ type: 'text', text: error.message }] };
+    }
+  }
+  const child = spawn(process.execPath, [join(daemon, 'actions/mcp.mjs')], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, PERSONAL_AGENT_SOCKET: socketPath, PERSONAL_AGENT_AUTHORITY: authority },
+    signal: AbortSignal.timeout(5_000),
+  });
+  const closed = once(child, 'close');
+  let output = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (data) => { output += data; });
+  child.stderr.resume();
+  child.stdin.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) + '\n');
+  const [code] = await closed;
+  assert.equal(code, 0, 'native MCP subprocess must exit cleanly');
+  const exchange = JSON.parse(output);
+  assert.equal(exchange.id, 1);
+  assert.equal(exchange.error, undefined);
+  return exchange.result;
+}
 try {
   await mkdir(workspace);
   store = new Store(join(folder, 'core.sqlite'), logger);
@@ -87,6 +122,7 @@ try {
     message_id: message, content: { type: 'markdown', text: 'this is not a draft file' },
   } }), /invalid_map_draft_reply/);
   assert.deepEqual(received, request);
+  assert.deepEqual(event.data.travel_plan_v1, { request: received, revision });
   const connectors = {
     manifests: () => [[connector, manifest]],
     owner: () => null,
@@ -101,12 +137,12 @@ try {
     config: { workspace, tempDir, channel: connector, scheduler: 'workers' },
     store, connectors, logger, hasTurnInput: (seq) => visible.has(seq),
   });
-  let turn;
+  const turns = new Map();
   const executor = {
     start(input) {
       let finish;
       const done = new Promise((resolveTurn) => { finish = resolveTurn; });
-      turn = { ...input, finish };
+      turns.set(input.task.id, { ...input, finish });
       return { done, stop: () => finish({ text: '', error: 'stopped' }) };
     },
   };
@@ -124,6 +160,7 @@ try {
   const result = await call('task_create', dispatch);
   const id = result.data.task_id;
   assert.match(id, /^t[0-9]+$/);
+  const turn = turns.get(id);
   assert.equal(turn.task.id, id);
   assert.equal(turn.task.origin_chat, chat);
   assert.match(turn.prompt, /规划一段周末行程/);
@@ -132,19 +169,50 @@ try {
   await assert.rejects(call('reply_message', { message_id: message, decision_id: row.eventId,
     markdown: 'not a worker operation' }, turn.authority), { code: 'unknown_tool' });
 
-  const draft = await executePlanTrip({
-    request: received,
-    proposal: { stops: request.selectedPlaces.map(({ placeId }) => ({ placeId })), modes: ['walk'], notes: [] },
-  }, {
-    taskId: id, revision,
-    // Fixture: there is no real routing provider or model on this HTTP round trip.
-    roadLookup: () => null,
-  });
-  assert.equal(draft.draft.legs[0].status, 'unavailable');
+  const proposal = { stops: request.selectedPlaces.map(({ placeId }) => ({ placeId })), modes: ['walk'], notes: [] };
+  let draft, file;
+  if (useWorkerTool) {
+    wrapper = withPlanTripWorker({ service, tasks, store, workspace });
+    if (useNativeSocket) actionApi = await startActionApi({ socketPath, service: wrapper, logger });
+    const listed = async (auth) => (await mcp(auth, 'tools/list')).tools.map(({ name }) => name);
+    const plan = (auth, args = proposal) => mcp(auth, 'tools/call', { name: 'plan_trip', arguments: args });
+    assert.ok((await listed(turn.authority)).includes('plan_trip'));
+    const routerTools = await listed(router);
+    assert.ok(routerTools.includes('task_create') && !routerTools.includes('plan_trip'));
+    assert.equal((await plan(router)).isError, true);
 
-  const artifact = join(turn.task.workdir, 'map-draft.json');
-  await writeFile(artifact, JSON.stringify(draft), { flag: 'wx' });
-  const file = relative(workspace, artifact).split('\\').join('/');
+    // This other real Worker has its own accepted event. Text containing a
+    // copy of the trip payload does not confer the travel tool.
+    const unrelated = store.ingest(normalizeEvent({
+      ...event, id: 'message:unrelated', data: {}, message: { ...event.message, id: 'unrelated' },
+      conversation: { ...event.conversation, id: 'chat:unrelated' },
+      subject: { ...event.subject, id: 'chat:unrelated' },
+    })).inbound;
+    visible.add(unrelated.seq);
+    const other = await call('task_create', { trigger_ids: [unrelated.eventId], title: 'Unrelated test task' });
+    const otherTurn = turns.get(other.data.task_id);
+    assert.ok(otherTurn);
+    assert.ok(!(await listed(otherTurn.authority)).includes('plan_trip'));
+    assert.equal((await plan(otherTurn.authority)).isError, true);
+    tasks.stop(other.data.task_id);
+
+    assert.equal((await plan(turn.authority, { ...proposal, revision, taskId: id })).isError, true);
+    assert.equal((await plan(turn.authority, { ...proposal, stops: [{ placeId: 'elsewhere' }, { placeId: 'lake' }] })).isError, true);
+    const planned = await plan(turn.authority);
+    assert.equal(planned.isError, undefined, JSON.stringify(planned));
+    file = 'tasks/' + id + '/map-draft.json';
+    assert.ok(planned.content[0].text.endsWith(file));
+    draft = JSON.parse(await readFile(join(workspace, file), 'utf8'));
+    assert.equal((await plan(turn.authority)).isError, true, 'a second call must not overwrite a completed artifact');
+  } else {
+    draft = await executePlanTrip({ request: received, proposal }, { taskId: id, revision, roadLookup: () => null });
+    const artifact = join(turn.task.workdir, 'map-draft.json');
+    await writeFile(artifact, JSON.stringify(draft), { flag: 'wx' });
+    file = relative(workspace, artifact).split('\\').join('/');
+  }
+  assert.equal(draft.taskId, id);
+  assert.equal(draft.draft.revision, revision);
+  assert.equal(draft.draft.legs[0].status, 'unavailable');
   await call('task_report', { state: 'done', summary: '地图草案已生成', artifacts: [file] }, turn.authority);
   turn.finish({ text: '' });
   for (let i = 0; i < 10 && tasks.get(id).status !== 'done'; i++) {
@@ -153,6 +221,11 @@ try {
   assert.equal(tasks.get(id).status, 'done');
   assert.equal(tasks.workerFor(turn.authority), null);
   await assert.rejects(call('task_report', { state: 'done' }, turn.authority), { code: 'unknown_tool' });
+  if (useWorkerTool) {
+    const gone = await mcp(turn.authority, 'tools/list');
+    assert.ok(!gone.tools.some(({ name }) => name === 'plan_trip'));
+    assert.equal((await mcp(turn.authority, 'tools/call', { name: 'plan_trip', arguments: proposal })).isError, true);
+  }
 
   // The Router invokes the real Core's file snapshot and original-message route.
   await call('reply_message', { source: connector, message_id: message, decision_id: row.eventId,
@@ -165,10 +238,12 @@ try {
   assert.equal(settled[0].settled_by, 'reply_message');
   assert.equal(eventCount, 1);
   console.log('PASS: ' + (asynchronous ? 'asynchronous receipt' : 'blocking HTTP')
-    + ' + Connector process, native task and file reply (no real model, map or app).');
+    + ' + Connector process, native task' + (useNativeSocket ? ', Worker MCP subprocess' : useWorkerTool ? ', Worker tool (direct)' : '')
+    + ' and file reply (no real model, map or app).');
 } finally {
   tasks?.shutdown();
   inbox?.stop();
+  await stopActionApi(actionApi);
   try { await processBridge?.stop(); } finally { await registry.stopAll(1_000); }
   store?.close();
   await rm(folder, { recursive: true, force: true });
