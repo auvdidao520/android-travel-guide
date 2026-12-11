@@ -195,18 +195,26 @@ export function createBridge({
     if (res) respond(res, status, result);
   }
 
+  // Keep legs that already settled ready (validated and size-capped by the
+  // enriching snapshot); degrade only unfinished legs, stripping any road
+  // evidence from them rather than fabricating or half-keeping a route.
+  function degradedDraft(draft) {
+    return { ...draft, legs: draft.legs.map((leg) => leg.status === 'ready' ? leg
+      : { fromPlaceId: leg.fromPlaceId, toPlaceId: leg.toPlaceId, mode: leg.mode, status: 'unavailable' }) };
+  }
+
   function expire() {
     if (!pending) return;
     if (pending.enriching && pending.acceptedDraft) {
       // A compliant draft was already confirmed before the deadline; only
       // the optional road lookup is unfinished. Deliver the confirmed
-      // stops, degrade every leg to unavailable (never fabricate road
-      // evidence), and let settle() abort the provider calls. Without a
-      // confirmed draft the original timeout still applies.
+      // stops and any leg that already finished, degrade the rest to
+      // unavailable (never fabricate road evidence), and let settle()
+      // abort the provider calls. Without a confirmed draft the original
+      // timeout still applies.
       const { acceptedDraft } = pending;
       lastDeliveredId = pending.id;
-      settle(200, { draft: { ...acceptedDraft,
-        legs: acceptedDraft.legs.map((leg) => ({ ...leg, status: 'unavailable' })) } });
+      settle(200, { draft: degradedDraft(acceptedDraft) });
       return;
     }
     settle(504, { error: 'ovsa_timeout' });
@@ -214,13 +222,24 @@ export function createBridge({
 
   async function finishRoadDraft(slot, parsed, taskId) {
     let { draft } = parsed;
+    let progressed = false;
     try {
       draft = await enrichDraftReply(parsed, {
         request: slot.request, revision: slot.revision, taskId, roadLookup,
         signal: slot.roadAbort.signal, allowMultipart: slot.allowMultipart,
+        // Track the latest settled-leg snapshot on the slot so expire()
+        // can deliver finished legs at the overall deadline instead of
+        // discarding them with a stalled sibling lookup.
+        onProgress(snapshot) {
+          if (pending !== slot) return;
+          progressed = true;
+          slot.acceptedDraft = snapshot;
+        },
       });
     } catch {
-      // The artifact was already validated; preserve its stops if enriching fails.
+      // The artifact was already validated; preserve its stops if enriching
+      // fails, plus any leg that had already settled ready.
+      if (progressed) draft = degradedDraft(slot.acceptedDraft);
     }
     if (pending !== slot) return; // The receipt ended while the provider ran.
     lastDeliveredId = slot.id;

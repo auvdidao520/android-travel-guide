@@ -397,6 +397,80 @@ test('a draft confirmed before the deadline survives road lookup crossing it, le
   assert.equal((await s.complete(event, { proposal: proposedRoute })).received.ok, true);
 });
 
+test('deadline during road lookup keeps the finished leg and degrades only the unfinished one', async (t) => {
+  let notify;
+  const taxiStarted = new Promise((resolve) => { notify = resolve; });
+  const s = await scenario(t, { asyncTimeoutMs: 800, roadLookup(binding, { signal }) {
+    if (binding.mode === 'walk') return success(binding);
+    return new Promise((resume) => notify({ resume, binding, signal }));
+  } });
+  const authorization = key();
+  await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  const { received, draft } = await s.complete(event, {
+    proposal: { ...proposedRoute, modes: ['walk', 'taxi'] },
+  });
+  assert.equal(received.ok, true, received.error);
+  const taxi = await taxiStarted;
+  // The walk leg has already returned; only the taxi lookup is outstanding,
+  // so the receipt is still pending until the overall deadline.
+  await sleep(30);
+  await expect(s.status(authorization), 202, waiting);
+  let terminal;
+  for (let i = 0; i < 200 && !terminal; i++) {
+    const response = await s.status(authorization);
+    if (response.status !== 202) terminal = response;
+    else { await response.json(); await sleep(5); }
+  }
+  assert.ok(terminal, 'the receipt did not settle at the overall deadline');
+  assert.equal(taxi.signal.aborted, true);
+  const expected = { draft: { ...draft, legs: [
+    { ...draft.legs[0], status: 'ready', geometry: success({}).geometry, durationSeconds: 420 },
+    { ...draft.legs[1], status: 'unavailable' },
+  ] } };
+  assert.equal(expected.draft.stops.length, 3);
+  await expect(terminal, 200, expected);
+  // A late taxi result cannot rewrite the settled receipt.
+  taxi.resume(success(taxi.binding));
+  await sleep(15);
+  await expect(s.status(authorization), 200, expected);
+});
+
+test('deadline during road lookup does not keep a finished leg that exceeds the wire budget', async (t) => {
+  let notify;
+  const taxiStarted = new Promise((resolve) => { notify = resolve; });
+  const s = await scenario(t, { asyncTimeoutMs: 800, roadLookup(binding, { signal }) {
+    if (binding.mode === 'walk') {
+      return { ...success(binding),
+        geometry: Array.from({ length: 2_000 }, (_, i) => [120.14 + i / 1e6, 30.25]) };
+    }
+    return new Promise((resume) => notify({ resume, binding, signal }));
+  } });
+  const authorization = key();
+  await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  const { received, draft } = await s.complete(event, {
+    proposal: { ...proposedRoute, modes: ['walk', 'taxi'] },
+  });
+  assert.equal(received.ok, true, received.error);
+  const taxi = await taxiStarted;
+  await sleep(30);
+  await expect(s.status(authorization), 202, waiting);
+  let terminal;
+  for (let i = 0; i < 200 && !terminal; i++) {
+    const response = await s.status(authorization);
+    if (response.status !== 202) terminal = response;
+    else { await response.json(); await sleep(5); }
+  }
+  assert.ok(terminal, 'the receipt did not settle at the overall deadline');
+  assert.equal(taxi.signal.aborted, true);
+  await expect(terminal, 200, { draft: { ...draft,
+    legs: draft.legs.map((leg) => ({ ...leg, status: 'unavailable' })) } });
+  taxi.resume(success(taxi.binding));
+});
+
 test('multipart road negotiation stays bound to the original receipt, without changing legacy output', async (t) => {
   const parts=[[[120.14,30.25],[120.142,30.252]],[[120.143,30.253],[120.15,30.27]]];
   const seen=[];
