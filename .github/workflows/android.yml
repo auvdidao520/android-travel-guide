@@ -179,5 +179,12 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacesSearchState.java \
             tests/PlacesSearchStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacesSearchStateHostTest
+      - name: Check pending photo import survives editor recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/PendingPhotoImport.java \
+            tests/PendingPhotoImportHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.PendingPhotoImportHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
