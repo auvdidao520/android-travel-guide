@@ -93,7 +93,8 @@ public final class PlacesMapActivity extends Activity {
         external.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         actions.addView(external, new LinearLayout.LayoutParams(0, -2, 1));
         Button itinerary = glassPill("AI 行程", TravelUi.BLUE,
-            v -> ItineraryActivity.chooseFrom(this, names, ids, routeCandidates()));
+            // labels already carries each place's address (marker snippet).
+            v -> ItineraryActivity.chooseFrom(this, names, ids, labels, routeCandidates()));
         itinerary.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         LinearLayout.LayoutParams itineraryParams = new LinearLayout.LayoutParams(-2, -2);
         itineraryParams.leftMargin = dp(10);
