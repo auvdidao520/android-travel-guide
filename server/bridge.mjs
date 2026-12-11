@@ -15,6 +15,15 @@ const manifest = {
 };
 
 const maxBody = 8 * 1024;
+const maxProtocolLine = 64_000;
+// Recover a trustworthy request ID from modestly oversized envelopes only.
+const maxDiagnosticLine = 128 * 1024;
+
+function isConnectorRequest(req) {
+  return req !== null && typeof req === 'object' && req.protocol_version === version
+    && req.type === 'REQUEST' && typeof req.id === 'string' && req.id.length > 0 && req.id.length <= 200;
+}
+
 function respond(res, status, body) {
   if (res.writableEnded || res.destroyed) return;
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -104,8 +113,7 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
   }
 
   async function handle(req) {
-    if (req === null || typeof req !== 'object' || req.protocol_version !== version
-      || req.type !== 'REQUEST' || typeof req.id !== 'string' || !req.id || req.id.length > 200) return;
+    if (!isConnectorRequest(req)) return;
     let result;
     try {
       switch (req.operation) {
@@ -178,13 +186,18 @@ export function createBridge({ emit, port = 8789, timeoutMs = 45_000 }) {
     }
   }
 
-  // An over-limit protocol line is almost certainly the awaited reply; never drop it
-  // silently or the HTTP request hangs until timeout with no RESULT ever sent.
   function handleOversizedLine(line) {
-    settle(502, { error: 'ovsa_reply_too_large' });
-    const id = /"id"\s*:\s*"([^"\\]{1,200})"/.exec(line.slice(0, 4096))?.[1];
-    if (!id) return undefined;
-    return { protocol_version: version, type: 'RESULT', request_id: id, ok: false, error: 'request_too_large' };
+    if (line.length > maxDiagnosticLine) return;
+    let req;
+    try { req = JSON.parse(line); } catch { return; }
+    if (!isConnectorRequest(req)) return;
+    // Reject the envelope without dispatching it. Only the live trip's own
+    // reply may fail its HTTP request; late replies and control frames may not.
+    if (pending && req.operation === 'action' && req.payload?.name === 'message.reply'
+      && req.payload.input?.message_id === pending.id) {
+      settle(502, { error: 'ovsa_reply_too_large' });
+    }
+    return { protocol_version: version, type: 'RESULT', request_id: req.id, ok: false, error: 'request_too_large' };
   }
 
   return { server, handle, close, handleOversizedLine };
@@ -202,7 +215,7 @@ export async function runConnector({ input = process.stdin, output = process.std
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
-      if (line.length > 64_000) {
+      if (line.length > maxProtocolLine) {
         const res = bridge.handleOversizedLine(line);
         if (res) await emit(res);
         continue;

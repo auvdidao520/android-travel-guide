@@ -181,3 +181,14 @@ test('pasted lines are accepted as planning text, but not as stop metadata', () 
   fault(() => validatePlanTripRequest(makeRequest({ selectedPlaces: [{ ...a, name: 'A\nB' }] })),
     400, 'invalid_plan_trip_places');
 });
+
+test('original request and Worker JSON round-trip agree for zero coordinates', () => {
+  const request = makeRequest({ selectedPlaces: [{ ...a, longitude: -0, latitude: -0 }] });
+  const reply = proposal(['A'], [], []);
+  const expected = build({ request, reply });
+  const workerDraft = build({ request: JSON.parse(JSON.stringify(request)), reply });
+  const artifact = JSON.parse(JSON.stringify(workerDraft));
+  assert.deepEqual(artifact, expected);
+  assert.equal(expected.stops[0].longitude, 0);
+  assert.equal(expected.stops[0].latitude, 0);
+});
