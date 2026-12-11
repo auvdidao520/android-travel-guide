@@ -17,5 +17,49 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Check Amap route URI contract
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/AmapRouteHandoff.java \
+            tests/AmapRouteHandoffHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.AmapRouteHandoffHostTest
+      - name: Check itinerary visit progress
+        run: |
+          # ItineraryRoute pulls in org.json (and OvsaClient.Poi); use the pinned
+          # JSON-java test JAR documented in docs/ovsa-client.md, checksum-verified.
+          json_jar="$(mktemp -d)/json-20240303.jar"
+          curl -fsSL -o "$json_jar" \
+            https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $json_jar" \
+            | sha256sum -c -
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -cp "$json_jar" -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryVisitProgress.java \
+            tests/ItineraryVisitProgressHostTest.java
+          java -cp "$classes:$json_jar" \
+            com.example.travelguide.itinerary.ItineraryVisitProgressHostTest
+      - name: Check trip map preview handoff
+        run: |
+          # TripMapPreview/PlanTripClient pull in org.json; reuse the pinned,
+          # checksum-verified JSON-java test JAR from the step above.
+          json_jar="$(mktemp -d)/json-20240303.jar"
+          curl -fsSL -o "$json_jar" \
+            https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $json_jar" \
+            | sha256sum -c -
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -cp "$json_jar" -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
+            app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
+            app/src/main/java/com/example/travelguide/itinerary/PlanTripClient.java \
+            app/src/main/java/com/example/travelguide/itinerary/TripMapPreview.java \
+            app/src/main/java/com/example/travelguide/itinerary/PlaceSelection.java \
+            tests/TripMapPreviewHostTest.java
+          java -cp "$classes:$json_jar" \
+            com.example.travelguide.itinerary.TripMapPreviewHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

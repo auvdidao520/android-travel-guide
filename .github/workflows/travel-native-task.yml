@@ -42,3 +42,4 @@ jobs:
           node server/check-ovsa-task.mjs "${GITHUB_WORKSPACE}/.ovsa-fixture" --async
           node server/check-ovsa-task.mjs "${GITHUB_WORKSPACE}/.ovsa-fixture" --async --worker-tool
           node server/check-ovsa-task.mjs "${GITHUB_WORKSPACE}/.ovsa-fixture" --async --worker-tool --road-fixture
+          node server/check-ovsa-task.mjs "${GITHUB_WORKSPACE}/.ovsa-fixture" --async --worker-tool --cancel-fixture

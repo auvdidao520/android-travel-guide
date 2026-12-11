@@ -18,7 +18,10 @@ function snapshot(value, allowNote = false) {
       || !coordinates(value.longitude, value.latitude)
       || (!exact && !shortText(value.note, 180))) return null;
   return {
-    placeId: value.placeId, name: value.name, longitude: value.longitude, latitude: value.latitude,
+    placeId: value.placeId, name: value.name,
+    // JSON serializes -0 as 0. Keep both sides of the native reply check canonical.
+    longitude: value.longitude === 0 ? 0 : value.longitude,
+    latitude: value.latitude === 0 ? 0 : value.latitude,
     ...(exact ? {} : { note: value.note }),
   };
 }
@@ -30,13 +33,18 @@ function snapshots(values, min, allowNote) {
     ? copies : null;
 }
 
+function planningText(value) {
+  // Pasted planning text may contain ordinary line breaks and indentation.
+  return typeof value === 'string' && shortText(value.replace(/[\t\r\n]/g, ' '), 240);
+}
+
 /** The caller supplies already-selected real POI snapshots; this does not resolve or geocode them. */
 export function validatePlanTripRequest(body) {
   const required = ['goal', 'coordinateSystem', 'selectedPlaces'];
   const optional = ['constraints', 'existingDraft', 'lockedVisited'];
   if (!body || !fields(body, [...required, ...optional.filter((key) => Object.hasOwn(body, key))])
-      || body.coordinateSystem !== CRS || !shortText(body.goal, 240)
-      || (Object.hasOwn(body, 'constraints') && !shortText(body.constraints, 240))) {
+      || body.coordinateSystem !== CRS || !planningText(body.goal)
+      || (Object.hasOwn(body, 'constraints') && !planningText(body.constraints))) {
     throw new RequestFault(400, 'invalid_plan_trip_request');
   }
   const selected = snapshots(body.selectedPlaces, 0, false);

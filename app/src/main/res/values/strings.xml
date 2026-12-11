@@ -1,13 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">旅行指南</string>
-    <string name="home_subtitle">在这里开始计划一次旅行。</string>
-    <string name="home_map_title">地图与地点</string>
-    <string name="home_map_description">后续在地图上搜索景点和服务。</string>
-    <string name="home_trips_title">AI 行程</string>
-    <string name="home_trips_description">从地图选地点，去会话页排行程。也可预览本地示例。</string>
-    <string name="home_account_title">我的账号</string>
-    <string name="home_account_description">后续在这里登录和管理个人资料。</string>
-    <string name="places_require_account">请先登录，再管理自己的地点。</string>
-    <string name="places_account_error">暂时无法读取登录状态。</string>
 </resources>

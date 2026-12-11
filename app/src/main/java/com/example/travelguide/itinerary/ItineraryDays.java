@@ -1,0 +1,163 @@
+package com.example.travelguide.itinerary;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/** One ordered partition of existing, immutable route stop IDs. No per-day arrival estimates. */
+final class ItineraryDays {
+    static final int MAX_DAYS = 7;
+    static final int MAX_NAME = 40;
+    private static final int MAX_BYTES = 8192;
+    final List<Day> days;
+
+    static final class Day {
+        final String name;
+        final LocalDate date;
+        final List<String> stopIds;
+
+        Day(String name, LocalDate date, List<String> stopIds) {
+            String trimmed = name == null ? "" : name.trim();
+            if (trimmed.isEmpty() || trimmed.length() > MAX_NAME || !validName(trimmed)
+                    || (date != null && (date.getYear() < 1900 || date.getYear() > 2200)))
+                throw new IllegalArgumentException("Invalid day metadata");
+            this.name = trimmed;
+            this.date = date;
+            this.stopIds = Collections.unmodifiableList(new ArrayList<>(stopIds));
+        }
+    }
+
+    private ItineraryDays(List<Day> days, ItineraryRoute route) {
+        if (days.isEmpty() || days.size() > MAX_DAYS) throw new IllegalArgumentException("Day count");
+        List<String> expected = new ArrayList<>();
+        for (ItineraryRoute.Stop stop : route.stops()) expected.add(stop.id);
+        Set<String> all = new HashSet<>();
+        LocalDate last = null;
+        for (Day day : days) {
+            if (day.date != null) {
+                if (last != null && !day.date.isAfter(last)) throw new IllegalArgumentException("Date order");
+                last = day.date;
+            }
+            int lastIndex = -1;
+            for (String id : day.stopIds) {
+                int index = expected.indexOf(id);
+                if (index <= lastIndex || !all.add(id)) throw new IllegalArgumentException("Invalid stop partition");
+                lastIndex = index;
+            }
+        }
+        if (all.size() != expected.size()) throw new IllegalArgumentException("Missing stop");
+        this.days = Collections.unmodifiableList(new ArrayList<>(days));
+    }
+
+    static ItineraryDays initial(ItineraryRoute route) {
+        List<String> ids = new ArrayList<>();
+        for (ItineraryRoute.Stop stop : route.stops()) ids.add(stop.id);
+        return new ItineraryDays(Collections.singletonList(new Day("第 1 天", null, ids)), route);
+    }
+
+    ItineraryDays add(String name, LocalDate date, ItineraryRoute route) {
+        List<Day> next = new ArrayList<>(days);
+        next.add(new Day(name, date, Collections.emptyList()));
+        return new ItineraryDays(next, route);
+    }
+
+    ItineraryDays rename(int index, String name, LocalDate date, ItineraryRoute route) {
+        List<Day> next = new ArrayList<>(days);
+        next.set(index, new Day(name, date, days.get(index).stopIds));
+        return new ItineraryDays(next, route);
+    }
+
+    ItineraryDays removeEmpty(int index, ItineraryRoute route) {
+        if (days.size() <= 1 || !days.get(index).stopIds.isEmpty())
+            throw new IllegalArgumentException("Only remove an empty extra day");
+        List<Day> next = new ArrayList<>(days);
+        next.remove(index);
+        return new ItineraryDays(next, route);
+    }
+
+    int dayOf(String id) {
+        for (int i = 0; i < days.size(); i++) if (days.get(i).stopIds.contains(id)) return i;
+        return -1;
+    }
+
+    ItineraryDays move(String stop, int target, ItineraryRoute route) {
+        int current = dayOf(stop);
+        if (current < 0 || target < 0 || target >= days.size()) throw new IllegalArgumentException("No such stop/day");
+        if (current == target) return this;
+        List<Day> next = new ArrayList<>(days);
+        Day source = days.get(current), destination = days.get(target);
+        List<String> remaining = new ArrayList<>(source.stopIds), added = new ArrayList<>();
+        remaining.remove(stop);
+        for (ItineraryRoute.Stop point : route.stops()) {
+            if (point.id.equals(stop) || destination.stopIds.contains(point.id)) added.add(point.id);
+        }
+        next.set(current, new Day(source.name, source.date, remaining));
+        next.set(target, new Day(destination.name, destination.date, added));
+        return new ItineraryDays(next, route);
+    }
+
+    boolean keepsVisited(ItineraryDays original, Set<String> visited) {
+        for (String id : visited) {
+            int before = original.dayOf(id), after = dayOf(id);
+            if (before >= 0 && (before != after
+                    || !java.util.Objects.equals(original.days.get(before).date, days.get(after).date))) return false;
+        }
+        return true;
+    }
+
+    String json() {
+        JSONArray value = new JSONArray();
+        try {
+            for (Day day : days) {
+                value.put(new JSONObject().put("name", day.name)
+                    .put("date", day.date == null ? JSONObject.NULL : day.date.toString())
+                    .put("stops", new JSONArray(day.stopIds)));
+            }
+            return value.toString();
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    static ItineraryDays parse(String json, ItineraryRoute route) {
+        if (json == null || route == null || json.length() > MAX_BYTES) return null;
+        try {
+            JSONArray parsed = new JSONArray(json);
+            List<Day> days = new ArrayList<>();
+            for (int i = 0; i < parsed.length(); i++) {
+                JSONObject item = parsed.getJSONObject(i);
+                if (item.length() != 3 || !(item.get("name") instanceof String)) return null;
+                Object day = item.get("date");
+                if (day != JSONObject.NULL && !(day instanceof String)) return null;
+                JSONArray stops = item.getJSONArray("stops");
+                List<String> ids = new ArrayList<>();
+                for (int j = 0; j < stops.length(); j++) {
+                    Object id = stops.get(j);
+                    if (!(id instanceof String)) return null;
+                    ids.add((String) id);
+                }
+                days.add(new Day(item.getString("name"), day == JSONObject.NULL ? null : LocalDate.parse((String) day), ids));
+            }
+            return new ItineraryDays(days, route);
+        } catch (JSONException | RuntimeException invalid) {
+            return null;
+        }
+    }
+
+    private static boolean validName(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (Character.isISOControl(c) || Character.isLowSurrogate(c)) return false;
+            if (Character.isHighSurrogate(c) && (++i == text.length() || !Character.isLowSurrogate(text.charAt(i))))
+                return false;
+        }
+        return true;
+    }
+}
