@@ -68,6 +68,27 @@ public final class ItineraryDaysHostTest {
             "visited stop cannot move into an earlier empty undated day");
         check(!three.move("A", 1, route).keepsVisited(three, Set.of("A")),
             "visited stop cannot move into an earlier empty dated day");
+        // Issue #165: restoring the single day must not merge an undated
+        // visited stop into an earlier, non-empty day. Only a truly empty
+        // day before it may disappear; no visited stop means no restriction.
+        var pair = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+        var lakeside = ItineraryDays.initial(pair).rename(0, "湖边", null, pair)
+            .add("寺庙", null, pair).move("B", 1, pair);
+        var single = ItineraryDays.initial(pair);
+        check(lakeside.days.get(0).stopIds.equals(List.of("A"))
+            && lakeside.days.get(1).stopIds.equals(List.of("B")), "undated two-day layout");
+        check(!single.keepsVisited(lakeside, Set.of("B")),
+            "restore single day cannot merge undated visited stop into earlier day");
+        check(single.keepsVisited(lakeside, Set.of()),
+            "restore single day without visited stops unaffected");
+        var sameName = single.add("第 1 天", null, pair).move("B", 1, pair);
+        check(!single.keepsVisited(sameName, Set.of("B")),
+            "restore single day blocked even when undated days share a name");
+        var emptyFirst = single.add("寺庙", null, pair).move("A", 1, pair).move("B", 1, pair);
+        check(emptyFirst.removeEmpty(0, pair).keepsVisited(emptyFirst, Set.of("B")),
+            "remove truly empty day before undated visited day");
+        check(single.keepsVisited(emptyFirst, Set.of("B")),
+            "restore single day after only an empty day before visited day");
         rejects(() -> moved.removeEmpty(1, route));
         rejects(() -> two.add("错误", today, route));
         rejects(() -> two.add("  ", null, route));
