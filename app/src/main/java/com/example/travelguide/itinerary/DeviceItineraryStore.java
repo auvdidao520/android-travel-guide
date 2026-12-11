@@ -93,12 +93,34 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         getWritableDatabase().insertOrThrow("trips", null, row);
     }
 
+    /** One page of history; {@link #list()} is only the newest page, not all of it. */
+    static final int PAGE_SIZE = 60;
+
+    /** Newest page only (preview/first screen); page older trips with {@link #listBefore}. */
     public List<Entry> list() {
+        return listBefore(Long.MAX_VALUE);
+    }
+
+    /**
+     * The page of trips older than {@code beforeId}, newest first. Cursor (not
+     * offset) paging, so a trip saved while paging cannot shift older rows
+     * into duplicates or gaps.
+     */
+    List<Entry> listBefore(long beforeId) {
         List<Entry> items = new ArrayList<>();
-        try (Cursor c = getReadableDatabase().query("trips", FIELDS, null, null, null, null, "id DESC", "60")) {
+        try (Cursor c = getReadableDatabase().query("trips", FIELDS, "id < ?",
+                new String[]{Long.toString(beforeId)}, null, null, "id DESC",
+                Integer.toString(PAGE_SIZE))) {
             while (c.moveToNext()) items.add(read(c));
         }
         return items;
+    }
+
+    /** Exact number of stored trips, however many pages that spans. */
+    public int count() {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM trips", null)) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
     }
 
     Entry get(long id) {
