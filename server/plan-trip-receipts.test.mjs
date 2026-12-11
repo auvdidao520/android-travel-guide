@@ -335,7 +335,7 @@ test('oversized geometry is omitted per leg, without stripping the other road or
   ] } });
 });
 
-test('a timed-out receipt aborts provider requests and an old result cannot settle a newer receipt', async (t) => {
+test('the deadline during road lookup aborts provider requests and an old result cannot settle a newer receipt', async (t) => {
   let notify;
   const started = new Promise((resolve) => { notify = resolve; });
   const s = await scenario(t, { asyncTimeoutMs: 500, roadLookup(binding, { signal }) {
@@ -351,14 +351,50 @@ test('a timed-out receipt aborts provider requests and an old result cannot sett
   const { resume, binding, signal } = await started;
   const duplicate = await s.complete(event, opts);
   assert.equal(duplicate.received.ok, true);
+  const { received, draft } = await completing;
+  assert.equal(received.ok, true, received.error);
   await sleep(530);
   assert.equal(signal.aborted, true);
-  await expect(s.status(original), 504, { error: 'ovsa_timeout' });
+  // The draft was confirmed before the deadline, so expiry degrades its
+  // legs instead of reporting a model timeout and dropping the stops.
+  const degraded = { draft: { ...draft, legs: draft.legs.map((leg) => ({ ...leg, status: 'unavailable' })) } };
+  await expect(s.status(original), 200, degraded);
   await expect(s.start(latest, roadRequest, undefined, optIn), 202, waiting);
   resume(success(binding));
-  assert.equal((await completing).received.ok, true);
   await sleep(15);
   await expect(s.status(latest), 202, waiting);
+});
+
+test('a draft confirmed before the deadline survives road lookup crossing it, legs degraded', async (t) => {
+  let notify;
+  const started = new Promise((resolve) => { notify = resolve; });
+  const s = await scenario(t, { asyncTimeoutMs: 400, roadLookup(binding, { signal }) {
+    if (binding.mode !== 'walk') return null;
+    return new Promise((resume) => notify({ resume, binding, signal }));
+  } });
+  const original = key(), latest = key();
+  await expect(s.start(original, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  const completing = s.complete(event, { proposal: proposedRoute });
+  const { resume, binding, signal } = await started;
+  const { received, draft } = await completing;
+  assert.equal(received.ok, true, received.error);
+  // The validated draft is confirmed; only the optional road lookup is
+  // still running when the overall deadline passes.
+  await sleep(450);
+  assert.equal(signal.aborted, true);
+  const degraded = { draft: { ...draft, legs: draft.legs.map((leg) => ({ ...leg, status: 'unavailable' })) } };
+  assert.equal(degraded.draft.stops.length, 3);
+  await expect(s.status(original), 200, degraded);
+  await expect(s.start(original, roadRequest, undefined, optIn), 200, degraded);
+  // The slot is free and a late road result cannot rewrite the degraded draft.
+  await expect(s.start(latest, roadRequest, undefined, optIn), 202, waiting);
+  resume(success(binding));
+  await sleep(15);
+  await expect(s.status(original), 200, degraded);
+  await expect(s.status(latest), 202, waiting);
+  assert.equal((await s.complete(event, { proposal: proposedRoute })).received.ok, true);
 });
 
 test('multipart road negotiation stays bound to the original receipt, without changing legacy output', async (t) => {
