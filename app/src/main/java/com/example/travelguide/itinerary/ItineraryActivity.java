@@ -421,11 +421,6 @@ public final class ItineraryActivity extends Activity {
                 failure = planFailure(f, false);
             } catch (IllegalArgumentException f) {
                 failure = "行程服务地址不正确。";
-            } catch (java.io.IOException f) {
-                failure = "暂时连不上行程服务。";
-            } catch (InterruptedException cancelled) {
-                Thread.currentThread().interrupt();
-                return;
             }
             finishPlan(generation, text, formatted, route, revision, failure);
         });
