@@ -329,9 +329,9 @@ export function createBridge({
     return resultEnvelope(req.id, result);
   }
 
-  async function close() {
+  async function close(status = 503, error = 'connector_stopped') {
     accepting = false;
-    settle(503, { error: 'connector_stopped' });
+    settle(status, { error });
     if (server.listening) {
       await new Promise((resolve) => {
         server.close(resolve);
@@ -365,14 +365,26 @@ export async function runConnector({
   input = process.stdin, output = process.stdout, port = 8789,
   roadLookup = createAmapRoadLookup({ apiKey: process.env.TRAVEL_AMAP_WEB_KEY }),
 } = {}) {
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  let outputFailure;
+  const outputClosed = (error) => {
+    outputFailure ??= error;
+    lines.close();
+  };
+  // Writable emits 'error' even when its write callback is notified.
+  output.on('error', outputClosed);
   const emit = (message) => new Promise((resolve, reject) => {
-    output.write(JSON.stringify(message) + '\n', (error) => error ? reject(error) : resolve());
+    if (outputFailure) return reject(outputFailure);
+    output.write(JSON.stringify(message) + '\n', (error) => {
+      if (!error) return resolve();
+      reject(error); // Let the pending HTTP request receive connector_pipe_failed.
+      outputClosed(error);
+    });
   });
   let artifactTempDir;
   try { artifactTempDir = JSON.parse(process.env.PERSONAL_AGENT_CONNECTOR_CONFIG ?? '{}')?.tempDir; }
   catch { /* Standalone mode keeps the legacy endpoint. */ }
   const bridge = createBridge({ emit, port, artifactTempDir, roadLookup });
-  const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
       if (line.length > maxProtocolLine) {
@@ -386,9 +398,13 @@ export async function runConnector({
       if (res) await emit(res);
       if (req?.operation === 'stop' && res?.ok) break;
     }
+    if (outputFailure) throw outputFailure;
   } finally {
     lines.close();
     input.pause();
-    await bridge.close();
+    // A dispatched trip waiting on its reply gets the same pipe failure
+    // as one that could not be dispatched at all, not a generic stop.
+    try { await (outputFailure ? bridge.close(502, 'connector_pipe_failed') : bridge.close()); }
+    finally { output.off('error', outputClosed); }
   }
 }
