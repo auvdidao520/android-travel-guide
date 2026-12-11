@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { copyFile, mkdir } from 'node:fs/promises';
+import { copyFile, lstat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const PACKAGE_FILES = [
@@ -13,6 +13,14 @@ if (!destination || extra !== undefined) {
   process.exitCode = 1;
 } else {
   try {
+    // copyFile follows source symlinks, so the name list alone would let a
+    // listed name linked to deployment settings package the target instead.
+    for (const file of PACKAGE_FILES) {
+      const source = await lstat(new URL(file, import.meta.url));
+      if (source.isSymbolicLink() || !source.isFile()) {
+        throw Object.assign(new Error('unsafe package source'), { code: 'unsafe_package_source' });
+      }
+    }
     // A new directory prevents old files or local deployment settings entering the archive.
     await mkdir(destination, { mode: 0o700 });
     for (const file of PACKAGE_FILES) {

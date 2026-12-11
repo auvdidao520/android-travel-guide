@@ -1,5 +1,5 @@
 import { linkSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { nativeTravelId, nativeTravelOrigin } from './plan-trip-native.mjs';
 import { executePlanTrip } from './plan-trip-executor.mjs';
 import { MAP_DRAFT_FILENAME, MAX_DRAFT_ARTIFACT_BYTES } from './plan-trip-reply.mjs';
@@ -31,7 +31,13 @@ const noRoadLookup = () => null;
 function publish({ workspace, task, output }) {
   const directory = join(workspace, 'tasks', task.id);
   const bytes = Buffer.from(JSON.stringify(output));
-  if (resolve(task.workdir) !== directory || realpathSync(directory) !== directory
+  // Compare physical paths: the host may hand both sides a workspace path
+  // containing a symlink, while `workspace` here is already realpath'd.
+  // The directory check still refuses tasks/<id> redirected elsewhere.
+  let workdir;
+  try { workdir = realpathSync(task.workdir); }
+  catch { throw new Error('draft_artifact_unavailable'); }
+  if (workdir !== directory || realpathSync(directory) !== directory
       || bytes.length > MAX_DRAFT_ARTIFACT_BYTES) throw new Error('draft_artifact_unavailable');
   // Write privately, then atomically publish. Do not replace a previous result.
   const temporary = mkdtempSync(join(directory, '.travel-plan-'));
@@ -56,12 +62,19 @@ export function withPlanTripWorker({ service, tasks, store, workspace, instance 
   const running = new Set();
 
   function binding(authority) {
-    if (tasks.stopped) return null;
-    const id = tasks.workerFor(authority);
-    if (!nativeTravelId(id)) return null;
-    const task = tasks.get(id);
-    const origin = task?.status === 'running' && nativeTravelOrigin(task, store, instance);
-    return origin ? { task, ...origin } : null;
+    // Fail closed for plan_trip only: a corrupt event row or a transient
+    // store failure must not take the native tool list down with it, and
+    // raw store errors never reach the model.
+    try {
+      if (tasks.stopped) return null;
+      const id = tasks.workerFor(authority);
+      if (!nativeTravelId(id)) return null;
+      const task = tasks.get(id);
+      const origin = task?.status === 'running' && nativeTravelOrigin(task, store, instance);
+      return origin ? { task, ...origin } : null;
+    } catch {
+      return null;
+    }
   }
 
   return {
