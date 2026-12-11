@@ -15,7 +15,7 @@ test('the staged download runs the connector and the plan_trip executor without 
   ], { encoding: 'utf8', cwd: root, timeout: 5_000 });
   assert.equal(packaging.status, 0, packaging.stderr);
   assert.deepEqual((await readdir(stage)).sort(), [
-    'README.md', 'bridge.mjs', 'contract.mjs', 'main.mjs', 'package.json',
+    'README.md', 'amap-road-lookup.mjs', 'bridge.mjs', 'contract.mjs', 'main.mjs', 'package.json',
     'plan-trip-contract.md', 'plan-trip-contract.mjs', 'plan-trip-executor.mjs', 'plan-trip-native.mjs', 'plan-trip-receipts.mjs', 'plan-trip-reply.mjs', 'plan-trip-worker.mjs',
   ]);
 

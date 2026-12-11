@@ -4,9 +4,11 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fields } from './contract.mjs';
 import { buildPlanTripDraft } from './plan-trip-contract.mjs';
+import { executePlanTrip } from './plan-trip-executor.mjs';
 
 export const MAP_DRAFT_FILENAME = 'map-draft.json';
 export const MAX_DRAFT_ARTIFACT_BYTES = 16_384;
+const MAX_HTTP_DRAFT_BYTES = 16_384;
 const fail = () => { throw new Error('invalid_map_draft_reply'); };
 
 export function taskPrompt(request, revision) {
@@ -60,12 +62,12 @@ export async function readDraftReply(content, { request, revision, tempDir }) {
         || draft.revision !== revision || !Array.isArray(draft.stops) || draft.stops.length > 3
         || !Array.isArray(draft.legs) || draft.legs.length > 2) fail();
     // Only the original request supplies coordinates, names and visited locks.
-    const proposalText = JSON.stringify({
+    const proposal = {
       stops: draft.stops.map(({ placeId, note }) => ({ placeId, ...(note === undefined ? {} : { note }) })),
       modes: draft.legs.map(({ mode }) => mode),
       notes: draft.notes,
-    });
-    const expected = buildPlanTripDraft({ request, proposalText, revision });
+    };
+    const expected = buildPlanTripDraft({ request, proposalText: JSON.stringify(proposal), revision });
     for (const [i, leg] of expected.legs.entries()) {
       // Until a trusted provider receipt reaches the Connector, accept only stops
       // and explicit no-road statuses. A file cannot authenticate road evidence.
@@ -73,8 +75,31 @@ export async function readDraftReply(content, { request, revision, tempDir }) {
     }
     if (!isDeepStrictEqual(draft, expected)) fail();
     // The body taskId is descriptive only; it does not authorize or route delivery.
-    return { draft: expected };
+    return { draft: expected, taskId: message.taskId, proposal };
   } catch {
     fail(); // Do not disclose Node errors, snapshot paths or file contents.
   }
+}
+
+/** Only enrich a locally validated snapshot; the provider never sees goal text, identity or receipt. */
+export async function enrichDraftReply(parsed, { request, revision, taskId, roadLookup, signal }) {
+  const { draft } = await executePlanTrip({ request, proposal: parsed.proposal }, {
+    revision, taskId, roadLookup: (binding, options) => {
+      if (signal.aborted) return null;
+      return roadLookup(binding, { signal: AbortSignal.any([signal, options.signal]) });
+    },
+  });
+  // The previous Android wire budget is 16 KiB. Omit oversized legs, not
+  // original stops or small usable segments; never truncate a provider path.
+  const compact = { ...draft, legs: draft.legs.map(({ fromPlaceId, toPlaceId, mode }) => ({
+    fromPlaceId, toPlaceId, mode, status: 'unavailable',
+  })) };
+  for (const [i, leg] of draft.legs.entries()) {
+    if (leg.status !== 'ready') continue;
+    compact.legs[i] = leg;
+    if (Buffer.byteLength(JSON.stringify({ draft: compact })) > MAX_HTTP_DRAFT_BYTES) {
+      compact.legs[i] = { fromPlaceId: leg.fromPlaceId, toPlaceId: leg.toPlaceId, mode: leg.mode, status: 'unavailable' };
+    }
+  }
+  return compact;
 }

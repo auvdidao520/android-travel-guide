@@ -1,6 +1,6 @@
 # `plan_trip` 的地图草案合同
 
-本模块只负责校验和组装，尚未注册 OVSA 工具、接 HTTP、查询真实高德或连接安卓 UI。既有 `POST /api/itinerary` 不变。调用本函数不创建工单、不保存行程、不启动导航。
+本模块只负责校验和组装。HTTP、原生 Worker 注册和可选高德查询由 [Connector](./README.md) 接入，本模块不负责安卓 UI。既有 `POST /api/itinerary` 不变。调用本函数不创建工单、不保存行程、不启动导航。
 
 ## 三个独立输入
 
@@ -28,13 +28,13 @@
 
 - `pending`：当前草案尚无匹配路网结果。迟到的旧 revision、反向路段、坐标或交通方式变化的结果都不穿透。
 - `unavailable`：当前段匹配的路网源明确失败，或其结果损坏、重复；不包含线路或时长。
-- `ready`：只从可信路网 adapter 接受，证据含 `revision`、`coordinateSystem`、`from/to: {placeId, longitude, latitude}`、`mode`、`status: "ready"`、真实 `geometry: [[lon,lat],…]` 及正整数 `durationSeconds`。部分路段失败时，保留已知站点及其它可用段，不补画直线。后续若缓存复用，应由可信 adapter 对仍相邻且端点、坐标系、方式都相同的路段验同后关联到新 revision，并仍拒绝旧轮次的迟到回执；本模块没有部署路网 adapter 或缓存。
+- `ready`：只从可信路网 adapter 接受，证据含 `revision`、`coordinateSystem`、`from/to: {placeId, longitude, latitude}`、`mode`、`status: "ready"`、真实 `geometry: [[lon,lat],…]` 及正整数 `durationSeconds`。部分路段失败时，保留已知站点及其它可用段，不补画直线。后续若缓存复用，应由可信 adapter 对仍相邻且端点、坐标系、方式都相同的路段验同后关联到新 revision，并仍拒绝旧轮次的迟到回执；本模块不包含缓存，Connector 当前只查询原请求的路段。
 
 用 `node --test server/plan-trip-contract.test.mjs` 单独验证，或 `npm --prefix server test` 同跑既有桥接回归。路况证据均为本地测试夹具，不是高德验证。
 
 ## Worker 内部执行入口
 
-`executePlanTrip({ request, proposal }, trustedContext)` 接受结构化提议对象，先校验整个行程，再按已验证顺序查询相邻路段，最后返回 `{ taskId, draft }`。它不接正文里的 task ID、revision、地图供应商或工具地址。以后注册单个工具时，Worker host 从已授权的原生任务上下文读取 task ID、创建 revision，并注入自己的路网调用函数。测试替身不访问模型或高德，当前版本也不注册 Worker 工具。
+`executePlanTrip({ request, proposal }, trustedContext)` 接受结构化提议对象，先校验整个行程，再按已验证顺序查询相邻路段，最后返回 `{ taskId, draft }`。它不接正文里的 task ID、revision、地图供应商或工具地址。预览宿主从已授权的原生任务上下文读取 task ID 和 Connector 已生成的 revision。Worker 文件自身不包含可信道路：Connector 可在校验文件后，复用本入口为显式请求的客户端查询道路。测试替身不访问真实模型或高德。
 
 `trustedContext` 为 `{ taskId, revision, roadLookup, timeoutMs? }`，默认每段 4,000 ms，上限 10,000 ms。最多 3 站、同时最多 2 段查询。 `roadLookup(binding, { signal })` 需要尊重取消信号；`binding` 包含两端坐标和地点 ID、方式、坐标系、task ID、revision。可信 adapter 捕获对应请求绑定后附上真正的路网结果 `{ ...binding, geometry, durationSeconds }`；找不到路线可返回 `null`。不应信任地图响应或任意正文携带的绑定值。
 

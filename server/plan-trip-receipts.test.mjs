@@ -31,29 +31,39 @@ async function scenario(t, options = {}) {
   const url = 'http://127.0.0.1:' + bridge.server.address().port;
   return {
     events, bridge,
-    start: (authorization, body = request, signal) => fetch(url + '/api/plan-trip', {
+    start: (authorization, body = request, signal, road) => fetch(url + '/api/plan-trip', {
       method: 'POST', body: JSON.stringify(body), signal,
-      headers: { 'content-type': 'application/json', prefer: 'respond-async', ...(authorization && { authorization }) },
+      headers: { 'content-type': 'application/json', prefer: 'respond-async', ...(authorization && { authorization }),
+        ...(road && { 'x-travel-route-evidence': road }) },
     }),
     status: (authorization) => fetch(url + '/api/plan-trip/status', {
       headers: authorization ? { authorization } : {},
     }),
-    async prepare(event) {
+    mark(event, id = 't1') {
+      return bridge.handle(envelope('action', { name: TRIP_PROGRESS_ACTION, input: {
+        message_id: event.message.id, revision: event.data.travel_plan_v1.revision, task_id: id, state: 'started',
+      } }));
+    },
+    async prepare(event, {
+      proposal = { stops: [{ placeId: 'lake' }], modes: [], notes: [] },
+      taskId = 't1', mutate,
+    } = {}) {
       const { request: incoming, revision } = event.data.travel_plan_v1;
-      const proposalText = JSON.stringify({ stops: [{ placeId: 'lake' }], modes: [], notes: [] });
+      const proposalText = JSON.stringify(proposal);
       const draft = buildPlanTripDraft({ request: incoming, revision, proposalText });
       const outbox = join(folder, 'outbox');
       await mkdir(outbox, { recursive: true });
       const path = join(await mkdtemp(join(outbox, 'upload-')), 'map-draft.json');
-      await writeFile(path, JSON.stringify({ taskId: 't1', draft }));
+      mutate?.(draft);
+      await writeFile(path, JSON.stringify({ taskId, draft }));
       const payload = {
         name: 'message.reply',
         input: { message_id: event.message.id, content: { type: 'file', name: 'map-draft.json', path } },
       };
       return { payload, draft };
     },
-    async complete(event) {
-      const { payload, draft } = await this.prepare(event);
+    async complete(event, options) {
+      const { payload, draft } = await this.prepare(event, options);
       const received = await bridge.handle(envelope('action', payload));
       return { received, draft };
     },
@@ -215,6 +225,140 @@ test('bounded retention never evicts a current result and never stores raw capab
   assert.equal(store.find(hash), undefined);
   assert.equal(store.delivered('message-one'), false);
   assert.equal(store.reserve(receiptKey(key()), request, 'fresh').status, 202);
+});
+
+const roadRequest = { ...request, selectedPlaces: [
+  ...request.selectedPlaces,
+  { placeId: 'hill', name: '宝石山', longitude: 120.15, latitude: 30.27 },
+  { placeId: 'park', name: '西溪', longitude: 120.05, latitude: 30.31 },
+] };
+const proposedRoute = {
+  stops: roadRequest.selectedPlaces.map(({ placeId }) => ({ placeId })),
+  modes: ['walk', 'publicTransit'], notes: ['先走北面'],
+};
+const optIn = 'amap-v5';
+const success = (binding) => ({
+  ...binding, geometry: [[120.14, 30.25], [120.145, 30.26], [120.15, 30.27]],
+  durationSeconds: 420,
+});
+
+async function finished(s, authorization) {
+  for (let i = 0; i < 100; i++) {
+    const response = await s.status(authorization);
+    if (response.status !== 202) return response;
+    await response.json();
+    await sleep(5);
+  }
+  assert.fail('the accepted artifact did not settle the receipt');
+}
+
+test('opt-in binds road evidence to the native task and revision; old clients and other receipts see no road', async (t) => {
+  const calls = [];
+  const s = await scenario(t, { roadLookup(binding) {
+    calls.push(binding);
+    return binding.mode === 'walk' ? success(binding) : null;
+  } });
+  const original = key(), unknown = key();
+  await expect(s.start(original, roadRequest, undefined, 'unknown-version'), 400, { error: 'invalid_trip_route_evidence' });
+  await expect(s.start(original, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  await expect(s.start(original, roadRequest), 409, { error: 'trip_request_mismatch' });
+  assert.equal((await s.mark(event)).ok, true);
+  const options = { proposal: proposedRoute };
+  const forged = await s.complete(event, { ...options, taskId: 't2' });
+  assert.equal(forged.received.error, 'invalid_map_draft_reply');
+  const forgedRoad = await s.complete(event, { ...options, mutate(draft) {
+    Object.assign(draft.legs[0], { status: 'ready', geometry: success({}).geometry, durationSeconds: 99 });
+  } });
+  assert.equal(forgedRoad.received.error, 'invalid_map_draft_reply');
+  assert.equal(calls.length, 0);
+  const done = await s.complete(event, options);
+  assert.equal(done.received.ok, true);
+  const { draft } = done;
+  const expected = { draft: { ...draft, legs: [
+    { ...draft.legs[0], status: 'ready', geometry: success({}).geometry, durationSeconds: 420 },
+    { ...draft.legs[1], status: 'unavailable' },
+  ] } };
+  await expect(finished(s, original), 200, expected);
+  await expect(s.start(original, roadRequest, undefined, optIn), 200, expected);
+  await expect(s.status(unknown), 404, { error: 'trip_receipt_unknown' });
+  assert.equal((await s.complete(event, options)).received.ok, true);
+  assert.equal(calls.length, 2);
+  for (const [i, call] of calls.entries()) {
+    const publicEndpoint = ({ placeId, longitude, latitude }) => ({ placeId, longitude, latitude });
+    assert.deepEqual(call, {
+      taskId: 't1', revision: event.data.travel_plan_v1.revision, coordinateSystem: 'GCJ-02',
+      from: publicEndpoint(roadRequest.selectedPlaces[i]), to: publicEndpoint(roadRequest.selectedPlaces[i + 1]),
+      mode: proposedRoute.modes[i],
+    });
+  }
+
+  await expect(s.start(unknown, roadRequest), 202, waiting);
+  const later = s.events[1];
+  await s.mark(later, 't2');
+  const legacy = await s.complete(later, { ...options, taskId: 't2' });
+  await expect(s.status(unknown), 200, { draft: legacy.draft });
+  assert.equal(calls.length, 2);
+});
+
+test('opt-in without a provider or without a native started event preserves the validated stop-only result', async (t) => {
+  for (const [opts, mark] of [[{}, true], [{ roadLookup: assert.fail }, false]]) {
+    const s = await scenario(t, opts);
+    const authorization = key();
+    await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+    const [event] = s.events;
+    if (mark) await s.mark(event);
+    const done = await s.complete(event, { proposal: proposedRoute });
+    assert.equal(done.received.ok, true);
+    await expect(s.status(authorization), 200, { draft: done.draft });
+  }
+});
+
+test('oversized geometry is omitted per leg, without stripping the other road or the stops', async (t) => {
+  const s = await scenario(t, { roadLookup(binding) {
+    const route = success(binding);
+    return binding.mode === 'walk'
+      ? { ...route, geometry: Array.from({ length: 2_000 }, (_, i) => [120.14 + i / 1e6, 30.25]) }
+      : route;
+  } });
+  const authorization = key();
+  await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  await s.mark(event);
+  const { received, draft } = await s.complete(event, {
+    proposal: { ...proposedRoute, modes: ['walk', 'taxi'] },
+  });
+  assert.equal(received.ok, true);
+  await expect(finished(s, authorization), 200, { draft: { ...draft, legs: [
+    { ...draft.legs[0], status: 'unavailable' },
+    { ...draft.legs[1], status: 'ready', geometry: success({}).geometry, durationSeconds: 420 },
+  ] } });
+});
+
+test('a timed-out receipt aborts provider requests and an old result cannot settle a newer receipt', async (t) => {
+  let notify;
+  const started = new Promise((resolve) => { notify = resolve; });
+  const s = await scenario(t, { asyncTimeoutMs: 500, roadLookup(binding, { signal }) {
+    if (binding.mode !== 'walk') return null;
+    return new Promise((resume) => notify({ resume, binding, signal }));
+  } });
+  const original = key(), latest = key();
+  await expect(s.start(original, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  await s.mark(event);
+  const opts = { proposal: proposedRoute };
+  const completing = s.complete(event, opts);
+  const { resume, binding, signal } = await started;
+  const duplicate = await s.complete(event, opts);
+  assert.equal(duplicate.received.ok, true);
+  await sleep(530);
+  assert.equal(signal.aborted, true);
+  await expect(s.status(original), 504, { error: 'ovsa_timeout' });
+  await expect(s.start(latest, roadRequest, undefined, optIn), 202, waiting);
+  resume(success(binding));
+  assert.equal((await completing).received.ok, true);
+  await sleep(15);
+  await expect(s.status(latest), 202, waiting);
 });
 
 test('concurrent duplicate native replies share one delivery and settle the receipt once', async (t) => {

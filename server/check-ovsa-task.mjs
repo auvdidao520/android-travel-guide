@@ -17,6 +17,8 @@ const asynchronous = process.argv.includes('--async');
 const useNativeSocket = process.argv.includes('--worker-tool');
 const useWorkerTool = useNativeSocket || process.argv.includes('--worker-tool-local');
 const useMilestones = asynchronous && useWorkerTool;
+const roadFixture = process.argv.includes('--road-fixture');
+if (roadFixture && !useMilestones) throw new Error('--road-fixture requires --async and a Worker tool mode');
 const authorization = asynchronous ? 'Bearer ' + randomBytes(32).toString('base64url') : undefined;
 if (!checkout) throw new Error('Usage: node server/check-ovsa-task.mjs /path/to/openviking');
 const daemon = resolve(checkout, 'superagent/packages/daemon/src');
@@ -80,7 +82,22 @@ try {
   const { port } = probe.address();
   await new Promise((resolveClose) => probe.close(resolveClose));
   const tempDir = join(folder, 'tmp');
-  const main = fileURLToPath(new URL('./main.mjs', import.meta.url));
+  let main = fileURLToPath(new URL('./main.mjs', import.meta.url));
+  if (roadFixture) {
+    main = join(folder, 'route-fixture.mjs');
+    // Stub only the network hop to AMap, in the Connector subprocess. The
+    // adapter, real provider parser, OVSA file action and HTTP receipt run normally.
+    await writeFile(main, [
+      'import { runConnector } from ' + JSON.stringify(new URL('./bridge.mjs', import.meta.url).href) + ';',
+      'import { createAmapRoadLookup } from ' + JSON.stringify(new URL('./amap-road-lookup.mjs', import.meta.url).href) + ';',
+      'const roadLookup = createAmapRoadLookup({ apiKey: "fixture-only", fetchImpl(url) {',
+      '  if (url.href !== "https://restapi.amap.com/v5/direction/walking?key=fixture-only&origin=120.140000%2C30.250000&destination=120.150000%2C30.270000&show_fields=cost%2Cpolyline") throw new Error("unexpected fixture request");',
+      '  return Response.json({ status: "1", route: { origin: "120.14,30.25", destination: "120.15,30.27",',
+      '    paths: [{ cost: { duration: "420" }, steps: [{ polyline: "120.14,30.25;120.145,30.26;120.15,30.27" }] }] } });',
+      '} });',
+      'await runConnector({ port: Number(process.argv[2]), roadLookup });',
+    ].join('\n'), { flag: 'wx' });
+  }
   processBridge = new ConnectorProcess({
     id: connector, type: connector, command: process.execPath, args: [main, String(port)],
   }, { projectDir: workspace, dataDir: folder, tempDir, maxEventBytes: 1_000_000, logLevel: 'error' }, registry, logger);
@@ -92,7 +109,8 @@ try {
   const endpoint = 'http://127.0.0.1:' + port + '/api/plan-trip';
   const submit = () => fetch(endpoint, {
     method: 'POST', body: JSON.stringify(request), signal: AbortSignal.timeout(5_000),
-    headers: { 'content-type': 'application/json', ...(asynchronous && { authorization, prefer: 'respond-async' }) },
+    headers: { 'content-type': 'application/json', ...(asynchronous && { authorization, prefer: 'respond-async' }),
+      ...(roadFixture && { 'x-travel-route-evidence': 'amap-v5' }) },
   });
   const poll = (auth = {}) => fetch(endpoint + '/status', { headers: auth, signal: AbortSignal.timeout(5_000) });
   const response = submit();
@@ -291,10 +309,31 @@ try {
   // The Router invokes the real Core's file snapshot and original-message route.
   await call('reply_message', { source: connector, message_id: message, decision_id: row.eventId,
     file_path: file, task_ids: [id] });
-  const reply = asynchronous ? await poll({ authorization }) : await response;
+  let reply = asynchronous ? await poll({ authorization }) : await response;
+  if (roadFixture) {
+    // The native reply ACK means the artifact was accepted, not that the
+    // asynchronous road lookup has already populated the HTTP receipt.
+    for (let i = 0; i < 60 && reply.status === 202; i++) {
+      await reply.json();
+      await delay(100);
+      reply = await poll({ authorization });
+    }
+  }
   assert.equal(reply.status, 200);
   assert.equal(reply.headers.get(TRIP_PROGRESS_HEADER), null);
-  assert.deepEqual(await reply.json(), { draft: draft.draft });
+  const expectedDraft = draft.draft;
+  if (roadFixture) {
+    expectedDraft.legs[0] = { ...expectedDraft.legs[0], status: 'ready',
+      geometry: [[120.14, 30.25], [120.145, 30.26], [120.15, 30.27]], durationSeconds: 420 };
+  }
+  assert.deepEqual(await reply.json(), { draft: expectedDraft });
+  if (roadFixture) {
+    // The router's reply and HTTP retries must not add a second native event.
+    const replay = await submit();
+    assert.equal(replay.status, 200);
+    assert.deepEqual(await replay.json(), { draft: expectedDraft });
+    console.log('PASS_AMAP_ROAD_EVIDENCE_FIXTURE');
+  }
   if (useMilestones) await assert.rejects(milestone(id, 'started'), /unknown_trip_milestone/);
   const settled = store.db.prepare('SELECT settled_by FROM task_report_deliveries').all();
   assert.equal(settled.length, 1);

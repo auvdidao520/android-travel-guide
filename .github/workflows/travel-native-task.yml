@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'server/check-ovsa-task.mjs'
+      - 'server/amap-road-lookup.mjs'
       - 'server/plan-trip-*.mjs'
       - 'server/contract.mjs'
       - 'server/bridge.mjs'
@@ -40,3 +41,4 @@ jobs:
           node server/check-ovsa-task.mjs "${GITHUB_WORKSPACE}/.ovsa-fixture"
           node server/check-ovsa-task.mjs "${GITHUB_WORKSPACE}/.ovsa-fixture" --async
           node server/check-ovsa-task.mjs "${GITHUB_WORKSPACE}/.ovsa-fixture" --async --worker-tool
+          node server/check-ovsa-task.mjs "${GITHUB_WORKSPACE}/.ovsa-fixture" --async --worker-tool --road-fixture
