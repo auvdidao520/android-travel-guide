@@ -387,7 +387,11 @@ public final class ItineraryActivity extends Activity {
             try {
                 var client = OvsaClient.forMapDraft(draftEndpoint, BuildConfig.DEBUG);
                 var draft = request.await(client,
-                    () -> generation == requestGeneration && !Thread.currentThread().isInterrupted(),
+                    // isDestroyed stops this instance's polling after recreation or
+                    // exit; the recreated instance resumes the same receipt, and
+                    // startOnce serialization keeps the POST from being resent.
+                    () -> generation == requestGeneration && !isDestroyed()
+                        && !Thread.currentThread().isInterrupted(),
                     progress -> runOnUiThread(() -> {
                         if (!current(generation) || asyncDraft != request || receiptProgress == progress) return;
                         receiptProgress = progress;
@@ -610,6 +614,7 @@ public final class ItineraryActivity extends Activity {
 
     @Override protected void onDestroy() {
         requestGeneration++;
+        if (receiptCheck != null) receiptCheck.cancel(true);
         historyIo.shutdown(); // Explicitly accepted saves may finish after leaving chat.
         planIo.shutdownNow();
         super.onDestroy();
