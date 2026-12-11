@@ -164,7 +164,7 @@ jobs:
             echo '--- ui hierarchy at failure ---'
             cat /tmp/ui.xml || true
             echo '--- crash logcat ---'
-            adb logcat -d -t 400 AndroidRuntime:E '*:S' || true
+            adb logcat -d -t 2000 | grep -iE 'fatal|signal|travelguide|liquidglass|crash' | tail -60 || true
             exit 1
           fi
           # The dock is icon-only; each control still exposes a useful accessible name.
