@@ -49,6 +49,9 @@ public final class ItineraryRouteActivity extends Activity {
     private String queryingLeg;
     private long id;
     private boolean saving;
+    // A saved day layout freezes route_json (DB trigger); the page must enter
+    // read-only instead of offering edits that can never be saved (issue #96).
+    private boolean readOnly;
     private boolean rowsEntered;
     private boolean sheetCollapsed;
 
@@ -220,12 +223,19 @@ public final class ItineraryRouteActivity extends Activity {
         io.execute(() -> {
             DeviceItineraryStore.Entry found = null;
             Set<String> read = null;
+            // Fail closed: if the day-layout check itself fails, do not offer
+            // edits the trigger may reject; map/directions/visits still work.
+            boolean scheduled = true;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 found = store.get(id);
-                if (found != null && found.route != null) read = store.visits(id);
+                if (found != null && found.route != null) {
+                    scheduled = ItineraryDayStore.hasSchedule(store, id);
+                    read = store.visits(id);
+                }
             } catch (RuntimeException ignored) { /* Do not present unknown progress as empty. */ }
             DeviceItineraryStore.Entry result = found;
             Set<String> progress = read;
+            boolean frozen = scheduled;
             runOnUiThread(() -> {
                 if (!active()) return;
                 if (result == null || result.route == null) {
@@ -236,7 +246,8 @@ public final class ItineraryRouteActivity extends Activity {
                 entry = result;
                 route = result.route;
                 visited = progress;
-                if (state != null && entry.routeJson.equals(state.getString(ORIGINAL))) {
+                readOnly = frozen;
+                if (!readOnly && state != null && entry.routeJson.equals(state.getString(ORIGINAL))) {
                     ItineraryRoute draft = ItineraryRoute.parse(state.getString(DRAFT));
                     if (draft != null) route = draft;
                 }
@@ -249,8 +260,10 @@ public final class ItineraryRouteActivity extends Activity {
     private void render() {
         boolean dirty = dirty();
         status.setText(originalDraft != null ? "未保存。可调整顺序，或从本机收藏替换一站。"
+            : readOnly ? "已保存分天安排，地图行程只读；调整顺序或地点请前往「分天安排」。"
             : dirty || entry.routeEdited ? "原始安排时间不会随手动编辑更新。" : "可调整顺序或从本机收藏替换一站。");
-        save.setEnabled(dirty && !saving);
+        save.setVisibility(readOnly ? View.GONE : View.VISIBLE);
+        save.setEnabled(dirty && !saving && !readOnly);
         ItineraryVisitProgress progress = visited == null ? null : new ItineraryVisitProgress(entry.route, visited);
         if (originalDraft == null) renderProgress(progress, dirty);
         rows.removeAllViews();
@@ -306,7 +319,9 @@ public final class ItineraryRouteActivity extends Activity {
             Button directions = button("路线", v -> chooseDirections(stop));
             directions.setContentDescription("用高德规划到 " + stop.name + " 的路线");
             directions.setEnabled(!saving);
-            Button[] actions = originalDraft == null
+            // Read-only (saved day layout): directions only, no edit controls.
+            Button[] actions = readOnly ? new Button[]{directions}
+                : originalDraft == null
                 ? new Button[]{up, down, replace, directions} : new Button[]{up, down, replace};
             for (Button control : actions) {
                 control.setTextSize(13);
@@ -440,13 +455,13 @@ public final class ItineraryRouteActivity extends Activity {
     }
 
     private void change(ItineraryRoute next) {
-        if (saving) return;
+        if (saving || readOnly) return;
         route = next;
         render();
     }
 
     private void pickReplacement(int index) {
-        if (saving || route == null) return;
+        if (saving || readOnly || route == null) return;
         ItineraryRoute before = route;
         io.execute(() -> {
             List<ItineraryRoute.Stop> choices = new ArrayList<>();
@@ -478,7 +493,7 @@ public final class ItineraryRouteActivity extends Activity {
     }
 
     private void save() {
-        if (saving || !dirty()) return;
+        if (saving || readOnly || !dirty()) return;
         if (originalDraft != null) {
             setResult(RESULT_OK, new Intent().putExtra(DRAFT, route.toJson()).putExtra(REVISION, revision));
             finish();
@@ -491,10 +506,14 @@ public final class ItineraryRouteActivity extends Activity {
         render();
         io.execute(() -> {
             boolean committed = false;
+            boolean frozenNow = false;
             DeviceItineraryStore.Entry updated = null;
             Set<String> persisted = null;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                committed = store.updateRoute(id, expected, proposed);
+                // A day layout may have been saved after this page loaded;
+                // re-check so that case reads as read-only, not a retryable error.
+                frozenNow = ItineraryDayStore.hasSchedule(store, id);
+                committed = !frozenNow && store.updateRoute(id, expected, proposed);
                 if (committed) {
                     // The route is already saved; a failed read-back must not be
                     // reported as a failed save, or a retry would CAS against the
@@ -515,10 +534,15 @@ public final class ItineraryRouteActivity extends Activity {
             boolean saved = committed;
             DeviceItineraryStore.Entry result = updated;
             Set<String> progress = persisted;
+            boolean frozen = frozenNow;
             runOnUiThread(() -> {
                 if (!active()) return;
                 saving = false;
-                if (saved) {
+                if (frozen) {
+                    readOnly = true;
+                    route = entry.route;
+                    render();
+                } else if (saved) {
                     entry = result != null ? result : before.withSavedRoute(proposed);
                     route = entry.route;
                     visited = progress;

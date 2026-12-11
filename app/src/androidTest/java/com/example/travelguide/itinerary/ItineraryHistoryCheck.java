@@ -3,8 +3,13 @@ package com.example.travelguide.itinerary;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.Intent;
 import android.database.sqlite.SQLiteDatabase;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
 
 import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.places.LocalTravelChecks;
@@ -12,6 +17,8 @@ import com.example.travelguide.places.LocalTravelChecks;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 /**
  * History isolation check. Runs against its own throwaway database, deleted
@@ -45,7 +52,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 report.putString("result", "PASS_SEED_LOGIN");
             } else {
                 checkIsolation();
-                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT");
+                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT PASS_READONLY_DAY_ROUTE");
             }
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
@@ -119,6 +126,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             checkRouteMigration(context);
             ItineraryVisitStoreCheck.run(context);
             checkDayLayout(context);
+            checkReadOnlyRoute(context);
             checkFileCopy(context);
         } finally {
             Arrays.fill(password, '\0');
@@ -220,6 +228,120 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 require(ItineraryDayStore.load(store, id).visited.contains("B"), "visit remains intact");
             }
         } finally { context.deleteDatabase(database); }
+    }
+
+    /**
+     * Issue #96: a trip with a saved day layout opens the map page read-only —
+     * no reorder/replace/save controls, but directions and visit marking stay —
+     * while an ordinary trip keeps its editing controls. Seeds the default
+     * store (the page reads it directly) and deletes both rows afterwards.
+     */
+    private void checkReadOnlyRoute(Context context) {
+        String suffix = Long.toString(System.nanoTime(), 36).replace("-", "a");
+        long scheduledId = seedRoute(context, "只读" + suffix, true);
+        long ordinaryId = seedRoute(context, "普通" + suffix, false);
+        Activity page = null;
+        try {
+            page = startActivitySync(new Intent(context, ItineraryRouteActivity.class)
+                .putExtra("route_itinerary_id", scheduledId)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(page, v -> v instanceof TextView
+                    && ((TextView) v).getText().toString().contains("只读")
+                    && ((TextView) v).getText().toString().contains("分天安排"),
+                "read-only explanation pointing at day layout");
+            for (String edit : new String[]{"上移", "下移", "替换"})
+                require(find(page, v -> v.getContentDescription() != null
+                        && v.getContentDescription().toString().startsWith(edit)) == null,
+                    "day-scheduled route must not offer " + edit);
+            require(find(page, v -> v instanceof TextView
+                    && "保存顺序和地点".contentEquals(((TextView) v).getText())) == null,
+                "day-scheduled route must not offer saving route edits");
+            require(find(page, v -> v instanceof TextView
+                    && "路线".contentEquals(((TextView) v).getText())) != null,
+                "directions stay available read-only");
+            require(find(page, v -> v.getContentDescription() != null
+                    && v.getContentDescription().toString().startsWith("标记到访")) != null,
+                "visit marking stays available read-only");
+            Activity readOnlyPage = page;
+            runOnMainSync(readOnlyPage::finish);
+            page = startActivitySync(new Intent(context, ItineraryRouteActivity.class)
+                .putExtra("route_itinerary_id", ordinaryId)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitFor(page, v -> v instanceof TextView
+                    && "可调整顺序或从本机收藏替换一站。".contentEquals(((TextView) v).getText()),
+                "ordinary route stays editable");
+            for (String edit : new String[]{"上移", "下移", "替换"})
+                require(find(page, v -> v.getContentDescription() != null
+                        && v.getContentDescription().toString().startsWith(edit)) != null,
+                    "ordinary route keeps " + edit);
+            View down = find(page, v -> v.getContentDescription() != null
+                && v.getContentDescription().toString().startsWith("下移"));
+            runOnMainSync(() -> require(down.isEnabled() && down.performClick(), "move ordinary stop"));
+            waitFor(page, v -> v instanceof TextView
+                    && "保存顺序和地点".contentEquals(((TextView) v).getText()) && v.isEnabled(),
+                "ordinary route edit enables saving");
+        } finally {
+            if (page != null) {
+                Activity open = page;
+                runOnMainSync(open::finish);
+            }
+            try (DeviceItineraryStore store = new DeviceItineraryStore(context)) {
+                SQLiteDatabase db = store.getWritableDatabase();
+                db.delete("trips", "id IN (?,?)",
+                    new String[]{Long.toString(scheduledId), Long.toString(ordinaryId)});
+            }
+        }
+    }
+
+    private static long seedRoute(Context context, String label, boolean dayScheduled) {
+        var a = new ItineraryRoute.Stop(label + "A", label + "甲", 120.12, 30.25);
+        var b = new ItineraryRoute.Stop(label + "B", label + "乙", 120.17, 30.26);
+        var route = ItineraryRoute.ordered(List.of(a, b), List.of(a.id, b.id));
+        try (DeviceItineraryStore store = new DeviceItineraryStore(context)) {
+            store.save(label, "", "09:00 原计划", false, route);
+            long id = -1;
+            for (DeviceItineraryStore.Entry entry : store.list())
+                if (entry.route != null && entry.route.stops().stream()
+                        .anyMatch(stop -> stop.id.equals(a.id))) { id = entry.id; break; }
+            require(id > 0, "seeded route is stored");
+            if (dayScheduled) {
+                var before = ItineraryDayStore.load(store, id);
+                var multi = before.days.add("第二天", java.time.LocalDate.of(2030, 1, 2), route)
+                    .move(b.id, 1, route);
+                require(ItineraryDayStore.save(store, before, multi) == ItineraryDayStore.Result.SAVED,
+                    "seed day layout");
+            }
+            return id;
+        }
+    }
+
+    private View waitFor(Activity activity, Predicate<View> match, String label) {
+        long expires = SystemClock.elapsedRealtime() + 14_000;
+        do {
+            View view = find(activity, match);
+            if (view != null) return view;
+            SystemClock.sleep(50);
+        } while (SystemClock.elapsedRealtime() < expires);
+        throw new AssertionError("missing: " + label);
+    }
+
+    private View find(Activity activity, Predicate<View> match) {
+        AtomicReference<View> result = new AtomicReference<>();
+        runOnMainSync(() -> result.set(find(activity.getWindow().getDecorView(), match)));
+        return result.get();
+    }
+
+    private static View find(View view, Predicate<View> match) {
+        if (view.getVisibility() != View.VISIBLE) return null;
+        if (match.test(view)) return view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View result = find(group.getChildAt(i), match);
+                if (result != null) return result;
+            }
+        }
+        return null;
     }
 
     private static void checkFileCopy(Context target) throws Exception {
