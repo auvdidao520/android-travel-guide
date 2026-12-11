@@ -126,10 +126,34 @@ final class TripMapPreviewHostTest {
         // both stay pickable.
         var options = PlaceSelection.options(
             Arrays.asList("沙县小吃", "沙县小吃", "沙县小吃", " ", "沙县小吃(IT公园13幢店)"),
-            Arrays.asList("poi-a", "poi-a", "poi-b", "poi-x", "poi-c"), 30);
+            Arrays.asList("poi-a", "poi-a", "poi-b", "poi-x", "poi-c"));
         check(options.names().equals(List.of("沙县小吃", "沙县小吃", "沙县小吃(IT公园13幢店)"))
             && options.ids().equals(List.of("poi-a", "poi-b", "poi-c")),
             "picker options dedupe by original ID, not display name");
+
+        // Issue #127: with 31+ saved places the picker must still offer every
+        // one (its list scrolls); truncating at 30 made the 31st place
+        // visible in the saved list but unpickable for an itinerary. The
+        // 31st/32nd rows here share a display name and stay distinct by ID.
+        ArrayList<String> manyNames = new ArrayList<>(), manyIds = new ArrayList<>();
+        for (int i = 1; i <= 35; i++) {
+            manyNames.add(i == 31 || i == 32 ? "沙县小吃" : "地点" + i);
+            manyIds.add("poi-" + i);
+        }
+        var many = PlaceSelection.options(manyNames, manyIds);
+        check(many.names().size() == 35 && many.ids().size() == 35,
+            "issue 127: all 35 candidates offered, none truncated");
+        check(many.names().get(30).equals("沙县小吃") && many.ids().get(30).equals("poi-31")
+            && many.names().get(31).equals("沙县小吃") && many.ids().get(31).equals("poi-32")
+            && many.ids().get(34).equals("poi-35"),
+            "issue 127: 31st place pickable, same-name rows distinct by original ID");
+        // Picking the 31st place still lands in a full, aligned 3-selection.
+        var picked31 = PlaceSelection.normalize(
+            List.of(many.names().get(30), many.names().get(0), many.names().get(34)),
+            List.of(many.ids().get(30), many.ids().get(0), many.ids().get(34)), 3);
+        check(picked31.names().size() == 3
+            && picked31.ids().equals(List.of("poi-31", "poi-1", "poi-35")),
+            "issue 127: 31st place selectable into the 3-place selection");
 
         // A candidate list carrying the identical stop twice (same ID, name
         // and coordinates) is one place, not an ambiguity that voids the

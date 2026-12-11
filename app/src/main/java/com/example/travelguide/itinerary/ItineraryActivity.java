@@ -92,7 +92,9 @@ public final class ItineraryActivity extends Activity {
             List<ItineraryRoute.Stop> coordinateCandidates) {
         // Deduped by original ID: the same place listed twice must not be
         // pickable twice, while same-name branches each keep a row (#87).
-        var offered = PlaceSelection.options(names, ids, 30);
+        // Every candidate is offered and the dialog list scrolls to reach
+        // them all; only the number chosen is capped, at 3 (#127).
+        var offered = PlaceSelection.options(names, ids);
         ArrayList<String> options = offered.names();
         ArrayList<String> originals = offered.ids() != null ? offered.ids()
             : new ArrayList<>(java.util.Collections.nCopies(options.size(), null));
