@@ -24,6 +24,12 @@ import java.util.concurrent.atomic.AtomicReference;
  * not end the session. The client retries the GET on the original receipt,
  * never resends the POST, and still returns the final draft with its road.
  * A real terminal status (cancelled 410, failed 502) is not retried.
+ *
+ * Regression check for issue #124: the first POST may already be accepted
+ * while its response stalls or drops. That outcome is uncertain, so the
+ * client must query the original receipt with GET and never resend the
+ * POST. An explicit HTTP rejection is still reported at once, and a
+ * receipt the server does not know is not claimed as accepted.
  */
 final class PlanTripClientHostTest {
     private static int assertions;
@@ -91,6 +97,10 @@ final class PlanTripClientHostTest {
         stalledPollRecoversOnOriginalReceipt();
         terminalStatusIsNotRetried(410);
         terminalStatusIsNotRetried(502);
+        stalledPostRecoversOnOriginalReceipt();
+        droppedPostRecoversOnOriginalReceipt();
+        explicitSubmitRejectionIsNotPolled();
+        stalledPostUnknownReceiptIsNotClaimedAccepted();
 
         System.out.println("PASS_PLAN_TRIP_CLIENT " + assertions + " assertions");
     }
@@ -173,6 +183,157 @@ final class PlanTripClientHostTest {
                 "terminal " + terminal + " surfaces as a failure");
             check(posts.get() == 1 && gets.get() == 1,
                 "terminal " + terminal + " is not retried and the POST is not resent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #124: the POST is accepted but its 202 body stalls past the
+     *  6 s read timeout. The client must GET the original receipt (the
+     *  server can already answer it) instead of reporting TIMED_OUT, and
+     *  must not submit a second POST. */
+    private static void stalledPostRecoversOnOriginalReceipt() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        AtomicReference<String> submittedReceipt = new AtomicReference<>();
+        AtomicReference<String> polledReceipt = new AtomicReference<>();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                submittedReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                // Accepted, but only part of the 202 body arrives before
+                // the response stalls past the client's read timeout.
+                byte[] partial = "{\"state\":\"awaiting".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(202, partial.length + 32);
+                exchange.getResponseBody().write(partial);
+                exchange.getResponseBody().flush();
+                Thread.sleep(8_000);
+                exchange.close();
+            } else {
+                gets.incrementAndGet();
+                polledReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var draft = new PlanTripClient(endpoint(server), true)
+                .plan(twoStops(), "慢慢逛", stage -> { });
+            check(posts.get() == 1, "stalled POST is submitted exactly once");
+            check(gets.get() == 1, "stalled POST is followed by one receipt GET, got " + gets.get());
+            check(submittedReceipt.get() != null
+                    && submittedReceipt.get().equals(polledReceipt.get()),
+                "the GET after a stalled POST uses the submitted receipt");
+            check(draft.route().stops().stream().map(stop -> stop.id).toList()
+                    .equals(List.of("A", "B")),
+                "draft recovered after a stalled POST keeps both stops");
+            var road = draft.legs().get(0).road();
+            check(road != null && road.seconds() == 600 && road.lines().size() == 2,
+                "draft recovered after a stalled POST keeps the road");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #124: same uncertainty when the POST connection drops
+     *  mid-body instead of stalling; only the receipt GET may follow. */
+    private static void droppedPostRecoversOnOriginalReceipt() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                byte[] partial = "{\"state\":\"awaiting".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(202, partial.length + 32);
+                exchange.getResponseBody().write(partial);
+                exchange.getResponseBody().flush();
+                exchange.close();
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var draft = new PlanTripClient(endpoint(server), true)
+                .plan(twoStops(), "慢慢逛", stage -> { });
+            check(posts.get() == 1 && gets.get() == 1,
+                "dropped POST is not resent; the original receipt is queried once");
+            check(draft.route().stops().size() == 2,
+                "draft recovered after a dropped POST keeps both stops");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #124: an explicit HTTP rejection of the submission is a
+     *  definite outcome; it surfaces at once with no receipt GET. */
+    private static void explicitSubmitRejectionIsNotPolled() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 429, "{\"error\":\"busy\"}");
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            OvsaClient.Failure failure = null;
+            try {
+                new PlanTripClient(endpoint(server), true).plan(twoStops(), "慢慢逛", stage -> { });
+            } catch (OvsaClient.Failure expected) {
+                failure = expected;
+            }
+            check(failure != null && failure.status == 429
+                    && failure.problem == OvsaClient.Problem.BUSY,
+                "explicit submit rejection surfaces immediately");
+            check(posts.get() == 1 && gets.get() == 0,
+                "explicit submit rejection is not polled and not resent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #124: if the stalled POST never landed, the receipt GET
+     *  says so (404); that answer surfaces instead of a false claim
+     *  that the task was accepted or a bare timeout. */
+    private static void stalledPostUnknownReceiptIsNotClaimedAccepted() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                byte[] partial = "{\"state\":\"awaiting".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(202, partial.length + 32);
+                exchange.getResponseBody().write(partial);
+                exchange.getResponseBody().flush();
+                Thread.sleep(8_000);
+                exchange.close();
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 404, "{\"error\":\"unknown receipt\"}");
+            }
+        });
+        try {
+            OvsaClient.Failure failure = null;
+            try {
+                new PlanTripClient(endpoint(server), true).plan(twoStops(), "慢慢逛", stage -> { });
+            } catch (OvsaClient.Failure expected) {
+                failure = expected;
+            }
+            check(failure != null && failure.status == 404,
+                "unknown receipt after a stalled POST surfaces as 404, got "
+                    + (failure == null ? "no failure" : failure.problem + "/" + failure.status));
+            check(posts.get() == 1 && gets.get() == 1,
+                "unknown receipt is queried once and the POST is not resent");
         } finally {
             server.stop(0);
         }
