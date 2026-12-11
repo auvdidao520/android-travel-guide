@@ -11,6 +11,7 @@ import android.widget.LinearLayout;
 
 import com.example.travelguide.places.PlacesActivity;
 import com.example.travelguide.itinerary.DeviceItineraryStore;
+import com.example.travelguide.itinerary.TripMapPreview;
 import com.example.travelguide.places.TravelMapPanel;
 import com.example.travelguide.ui.TravelUi;
 
@@ -88,7 +89,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (mapPanel != null) mapPanel.resumeMap();
+        if (mapPanel != null) {
+            var trip = TripMapPreview.take();
+            if (trip != null) mapPanel.showTrip(trip);
+            mapPanel.resumeMap();
+        }
     }
 
     @Override protected void onPause() {
