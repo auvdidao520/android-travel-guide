@@ -44,7 +44,7 @@ async function scenario(t, options = {}) {
         message_id: event.message.id, revision: event.data.travel_plan_v1.revision, task_id: id, state: 'started',
       } }));
     },
-    async complete(event, {
+    async prepare(event, {
       proposal = { stops: [{ placeId: 'lake' }], modes: [], notes: [] },
       taskId = 't1', mutate,
     } = {}) {
@@ -60,6 +60,10 @@ async function scenario(t, options = {}) {
         name: 'message.reply',
         input: { message_id: event.message.id, content: { type: 'file', name: 'map-draft.json', path } },
       };
+      return { payload, draft };
+    },
+    async complete(event, options) {
+      const { payload, draft } = await this.prepare(event, options);
       const received = await bridge.handle(envelope('action', payload));
       return { received, draft };
     },
@@ -430,4 +434,21 @@ test('the original deadline still frees a cancelled slot without converting canc
   const ghost = await s.complete(s.events[0]);
   assert.equal(ghost.received.error, 'unknown_itinerary_request');
   await expect(s.status(latest), 202, waiting);
+});
+
+test('concurrent duplicate native replies share one delivery and settle the receipt once', async (t) => {
+  const s = await scenario(t);
+  const authorization = key();
+  await expect(s.start(authorization), 202, waiting);
+  const { payload, draft } = await s.prepare(s.events[0]);
+  // Core retrying while the first reply still reads the snapshot must not
+  // fail with unknown_itinerary_request after the receipt settled as 200.
+  const [first, second] = await Promise.all([
+    s.bridge.handle(envelope('action', payload)),
+    s.bridge.handle(envelope('action', payload)),
+  ]);
+  assert.equal(first.ok, true, first.error);
+  assert.equal(second.ok, true, second.error);
+  assert.deepEqual(first.result, second.result);
+  await expect(s.status(authorization), 200, { draft });
 });
