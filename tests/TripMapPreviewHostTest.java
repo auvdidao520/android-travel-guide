@@ -80,6 +80,26 @@ final class TripMapPreviewHostTest {
             && blanks.ids().equals(List.of("poi-1", "poi-2", "poi-3")),
             "blanks skipped in lockstep and selection capped at 3");
 
+        // Rotation recreates the map page in the same process: the trip already
+        // drawn must be retained so the new page redraws the same stops/lines
+        // instead of falling back to the default map with no route (#95).
+        var drawn = new TripMapPreview(null, List.of(new TripMapPreview.Line(true,
+            List.of(new TripMapPreview.Point(30.25, 120.15),
+                    new TripMapPreview.Point(30.26, 120.16)))));
+        check(TripMapPreview.retained() == null, "nothing retained before a trip is drawn");
+        TripMapPreview.retain(drawn);
+        check(TripMapPreview.retained() == drawn, "drawn trip retained for page recreation");
+        check(TripMapPreview.retained().lines().equals(drawn.lines()),
+            "retained trip keeps the real road lines, not a straight-line substitute");
+
+        // A newer drawn trip replaces the retained one.
+        TripMapPreview.retain(second);
+        check(TripMapPreview.retained() == second, "newer trip replaces the retained trip");
+
+        // A new selection/request clear()s: the superseded trip must not
+        // resurrect on the next rotation either.
+        TripMapPreview.clear();
+        check(TripMapPreview.retained() == null, "clear drops the retained trip too");
         // Issue #87 exact shape: two branches share the display name, the
         // third differs; all three ID/name/coordinate triples survive in
         // selection order, each exactly once, into the dispatched route.

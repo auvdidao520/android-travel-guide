@@ -74,6 +74,11 @@ public final class TravelMapPanel extends FrameLayout {
     public TravelMapPanel(Activity host, Bundle savedState) {
         super(host);
         this.host = host;
+        // Rotation recreates this panel in the same process: pick up the trip
+        // the previous panel was showing so drawTrip() redraws the same stops
+        // and road lines once the base map loads (#95).
+        trip = com.example.travelguide.itinerary.TripMapPreview.retained();
+        tripPending = trip != null;
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
         mapSurface = new FrameLayout(host);
         mapSurface.setBackground(TravelUi.mapBackdrop());
@@ -360,6 +365,7 @@ public final class TravelMapPanel extends FrameLayout {
     public void showTrip(com.example.travelguide.itinerary.TripMapPreview next) {
         trip = next;
         tripPending = true;
+        com.example.travelguide.itinerary.TripMapPreview.retain(next);
         if (resumed) drawTrip();
     }
 
