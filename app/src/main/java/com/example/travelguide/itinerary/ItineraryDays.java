@@ -69,6 +69,31 @@ final class ItineraryDays {
         return new ItineraryDays(Collections.singletonList(new Day("第 1 天", null, ids)), route);
     }
 
+    /**
+     * A date the picker may suggest for day {@code index} (size means a
+     * day being appended) that this layout can actually save: strictly
+     * after the previous dated day and strictly before the next dated
+     * day (#334). Null when no such date exists -- no dated neighbour
+     * at all, neighbours with no gap between them, or the only
+     * candidate outside the supported 1900-2200 years -- so the UI
+     * explains instead of pre-filling an impossible default.
+     */
+    LocalDate suggestedDate(int index) {
+        LocalDate previous = null, next = null;
+        for (int i = 0; i < days.size(); i++) {
+            LocalDate date = days.get(i).date;
+            if (date == null || i == index) continue;
+            if (i < index) previous = date;
+            else if (next == null) next = date;
+        }
+        LocalDate candidate = previous != null ? previous.plusDays(1)
+            : next != null ? next.minusDays(1) : null;
+        if (candidate == null) return null;
+        if (next != null && !candidate.isBefore(next)) return null;
+        if (candidate.getYear() < 1900 || candidate.getYear() > 2200) return null;
+        return candidate;
+    }
+
     ItineraryDays add(String name, LocalDate date, ItineraryRoute route) {
         List<Day> next = new ArrayList<>(days);
         next.add(new Day(name, date, Collections.emptyList()));
