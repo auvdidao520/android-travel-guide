@@ -37,6 +37,7 @@ import com.example.travelguide.itinerary.ItineraryActivity;
 import com.example.travelguide.itinerary.ItineraryRoute;
 import com.example.travelguide.ui.GlassDetails;
 import com.example.travelguide.ui.TravelUi;
+import com.example.travelguide.R;
 
 public final class PlacesActivity extends Activity {
     public static final String EXTRA_ACCOUNT_ID = "account_id";
@@ -165,6 +166,9 @@ public final class PlacesActivity extends Activity {
         for (int i = 0; i < categories.length; i++) {
             PoiSearch.Category option = categories[i];
             categoryButtons[i] = action(option.label, () -> { category = option; search(); });
+            categoryButtons[i].setCompoundDrawablesWithIntrinsicBounds(
+                categoryIcon(option), 0, 0, 0);
+            categoryButtons[i].setCompoundDrawablePadding(dp(6));
             weight(tabs, categoryButtons[i]);
         }
         controls.addView(tabs, spaced(12));
@@ -281,6 +285,8 @@ public final class PlacesActivity extends Activity {
             } else {
                 glassButton(categoryButtons[i], 18, TravelUi.INK);
             }
+            categoryButtons[i].setCompoundDrawableTintList(
+                ColorStateList.valueOf(selected ? TravelUi.WHITE : TravelUi.BLUE));
             categoryButtons[i].setTextSize(14);
             categoryButtons[i].setTypeface(Typeface.DEFAULT,
                 selected ? Typeface.BOLD : Typeface.NORMAL);
@@ -585,6 +591,9 @@ public final class PlacesActivity extends Activity {
         LinearLayout categories = row();
         for (PoiSearch.Category option : PoiSearch.Category.values()) {
             Button chip = suggestionChip(option.label, () -> { category = option; search(); });
+            chip.setCompoundDrawablesWithIntrinsicBounds(categoryIcon(option), 0, 0, 0);
+            chip.setCompoundDrawableTintList(ColorStateList.valueOf(TravelUi.BLUE));
+            chip.setCompoundDrawablePadding(dp(5));
             weight(categories, chip);
         }
         LinearLayout.LayoutParams categoriesSpace = new LinearLayout.LayoutParams(-1, -2);
@@ -637,6 +646,15 @@ public final class PlacesActivity extends Activity {
         view.setTextColor(TravelUi.SECONDARY);
         view.setLetterSpacing(.08f);
         return view;
+    }
+
+    /** Leading category icon (#62); the text label stays beside it. */
+    private static int categoryIcon(PoiSearch.Category category) {
+        switch (category) {
+            case FOOD: return R.drawable.ico_food;
+            case HOTEL: return R.drawable.ico_hotel;
+            default: return R.drawable.ico_sight;
+        }
     }
 
     private Button suggestionChip(String label, Runnable task) {

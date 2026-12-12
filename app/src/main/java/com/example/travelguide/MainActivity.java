@@ -2,6 +2,7 @@ package com.example.travelguide;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -43,9 +44,9 @@ public final class MainActivity extends Activity {
             new LinearLayout.LayoutParams(-1, dp(52)));
 
         LinearLayout categories = new LinearLayout(this);
-        addCategory(categories, "景点", "SIGHT");
-        addCategory(categories, "美食", "FOOD");
-        addCategory(categories, "住宿", "HOTEL");
+        addCategory(categories, "景点", "SIGHT", R.drawable.ico_sight);
+        addCategory(categories, "美食", "FOOD", R.drawable.ico_food);
+        addCategory(categories, "住宿", "HOTEL", R.drawable.ico_hotel);
         LinearLayout.LayoutParams chips = new LinearLayout.LayoutParams(-2, -2);
         chips.topMargin = dp(10);
         controls.addView(categories, chips);
@@ -58,13 +59,18 @@ public final class MainActivity extends Activity {
         TravelUi.enterStagger(controls);
     }
 
-    private void addCategory(LinearLayout row, String label, String category) {
+    private void addCategory(LinearLayout row, String label, String category, int icon) {
+        // Leading icon plus the label (#62): the icon alone would be
+        // ambiguous, the label alone crowded the map chrome.
         Button chip = button(label, TravelUi.INK, v -> openPlaces(category));
         chip.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         chip.setTextSize(14);
-        chip.setMinHeight(dp(40));
-        chip.setPadding(dp(18), 0, dp(18), 0);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, dp(40));
+        chip.setCompoundDrawablesWithIntrinsicBounds(icon, 0, 0, 0);
+        chip.setCompoundDrawableTintList(ColorStateList.valueOf(TravelUi.BLUE));
+        chip.setCompoundDrawablePadding(dp(6));
+        chip.setMinHeight(dp(48));
+        chip.setPadding(dp(14), 0, dp(14), 0);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, dp(48));
         p.rightMargin = dp(8);
         row.addView(mapPanel.glassOverMap(chip, 20), p);
     }

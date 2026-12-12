@@ -176,7 +176,8 @@ final class MapDraftFlowCheck {
         View composer = find(activity, v -> v instanceof EditText);
         require(composer != null, "chat composer");
         test.runOnMainSync(() -> ((EditText) composer).setText(goal));
-        click(waitFor(activity, "发送", false));
+        // #62: icon-only send key, found by its accessible name.
+        click(waitFor(activity, "发送", true));
     }
 
     private List<DeviceItineraryStore.Entry> entries(Context context) {
