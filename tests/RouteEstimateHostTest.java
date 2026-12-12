@@ -92,17 +92,65 @@ final class RouteEstimateHostTest {
             n -> n == 0L ? List.of(List.of(one, two)) : List.of());
         check(noDurationComplete.seconds() == 420 && noDurationComplete.lines().isEmpty(),
             "issue 398: geometry without duration is not a usable candidate");
-        var source = new ArrayList<>(Arrays.asList(one, one, two, invalid, three, four));
-        var geometry = RouteEstimate.providerGeometry(Arrays.asList(source, null, List.of(four, one)),
+        // Issue #471: a candidate whose last step has no polyline is
+        // not a complete drawable route, however good its first steps
+        // look. A later complete candidate in the same response wins
+        // with its own duration instead of the truncated first one.
+        var truncatedFirst = RouteEstimate.providerResult(true, List.of(80L, 180L),
+            Long::longValue,
+            n -> RouteEstimate.providerGeometry(
+                n == 80L
+                    ? Arrays.asList(List.of(one, two), List.of())
+                    : Arrays.asList(List.of(one, two), List.of(two, three)),
+                Function.identity(), Function.identity()));
+        check(truncatedFirst.seconds() == 180
+                && truncatedFirst.lines().equals(List.of(List.of(one, two), List.of(two, three))),
+            "issue 471: complete later candidate beats truncated first");
+        // Only incomplete candidates: keep the first credible
+        // duration, draw no partial line and invent no straight one.
+        var incompleteOnly = RouteEstimate.providerResult(true, List.of(80L, 90L),
+            Long::longValue,
+            n -> RouteEstimate.providerGeometry(
+                n == 80L
+                    ? Arrays.asList(List.of(one, two), List.of())
+                    : Arrays.asList(List.of(), List.of(two, three)),
+                Function.identity(), Function.identity()));
+        check(incompleteOnly.seconds() == 80 && incompleteOnly.lines().isEmpty(),
+            "issue 471: incomplete-only candidates keep duration, no partial line");
+        var source = new ArrayList<>(Arrays.asList(one, one, two));
+        var geometry = RouteEstimate.providerGeometry(Arrays.asList(source, List.of(four, one)),
             Function.identity(), Function.identity());
-        check(geometry.equals(List.of(List.of(one, two), List.of(three, four), List.of(four, one))),
-            "keep step and point order without bridging missing data or step boundaries");
+        check(geometry.equals(List.of(List.of(one, two), List.of(four, one))),
+            "keep step and point order without bridging step boundaries");
         source.clear();
         check(geometry.get(0).equals(List.of(one, two)), "geometry does not retain mutable provider lists");
+        check(RouteEstimate.providerGeometry(
+                Arrays.asList(List.of(one, two), null, List.of(three, four)),
+                Function.identity(), Function.identity()).isEmpty(),
+            "issue 471: a missing step makes the whole geometry undrawable");
+        check(RouteEstimate.providerGeometry(
+                List.of(Arrays.asList(one, two, invalid, three, four)),
+                Function.identity(), Function.identity()).isEmpty(),
+            "issue 471: an invalid point makes the whole geometry undrawable");
         check(RouteEstimate.providerGeometry(List.of(List.of(one)), Function.identity(), Function.identity()).isEmpty(),
             "one point is not a route; never add itinerary endpoints");
         check(RouteEstimate.providerGeometry(List.of(Collections.nCopies(20_001, one)),
             Function.identity(), Function.identity()).isEmpty(), "oversized geometry unavailable rather than truncated");
+        // Issue #463: with a saved day layout the straight-line total
+        // covers same-day legs only (day1 A->C, day2 B alone), never
+        // the original A->B + B->C cross-day sum. No layout keeps the
+        // original adjacency total.
+        var layout = ItineraryDays.parse(
+            "[{\"name\":\"第一天\",\"date\":null,\"stops\":[\"A\",\"C\"]},"
+                + "{\"name\":\"第二天\",\"date\":null,\"stops\":[\"B\"]}]", route);
+        check(layout != null, "issue 463: layout parses");
+        double sameDay = RouteEstimate.straightTotal(route, layout);
+        check(Math.abs(sameDay - RouteEstimate.straightMeters(a, c)) < 0.001,
+            "issue 463: total is the same-day leg only");
+        double original = RouteEstimate.straightTotal(route, null);
+        check(Math.abs(original - (RouteEstimate.straightMeters(a, b)
+            + RouteEstimate.straightMeters(b, c))) < 0.001,
+            "issue 463: no layout keeps original adjacency total");
         System.out.println("PASS_ROUTE_ESTIMATE " + assertions + " assertions");
     }
 

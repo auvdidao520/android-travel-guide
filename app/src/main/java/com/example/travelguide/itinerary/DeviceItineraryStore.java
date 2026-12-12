@@ -221,6 +221,42 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         return items;
     }
 
+    /** Exact total plus the newest previews, from one read (#482). */
+    public static final class Snapshot {
+        public final int total;
+        public final List<Entry> recent;
+
+        private Snapshot(int total, List<Entry> recent) {
+            this.total = total;
+            this.recent = recent;
+        }
+    }
+
+    /**
+     * The exact total and the newest {@code limit} trips in ONE
+     * statement, so 「我的」 can never render a total from before a
+     * concurrent save/import above previews from after it (#482;
+     * saved places already read this way, #260). A single statement
+     * is one read snapshot and never asks for the write lock (#349).
+     * An empty history has no rows and a total of zero.
+     */
+    public Snapshot snapshot(int limit) {
+        if (limit < 1) throw new IllegalArgumentException("Snapshot limit must be positive");
+        List<Entry> recent = new ArrayList<>();
+        int total = 0;
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT " + String.join(", ", FIELDS)
+                    + ", (SELECT COUNT(*) FROM trips) AS total FROM trips ORDER BY "
+                    + HISTORY_ORDER + " LIMIT ?",
+                new String[]{Integer.toString(limit)})) {
+            while (c.moveToNext()) {
+                total = c.getInt(FIELDS.length);
+                recent.add(read(c));
+            }
+        }
+        return new Snapshot(total, recent);
+    }
+
     /** Exact number of stored trips, however many pages that spans. */
     public int count() {
         try (Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM trips", null)) {

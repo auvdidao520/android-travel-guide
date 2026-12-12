@@ -169,17 +169,26 @@ final class PlanTripClient {
      * awaiting, never a terminal invalid reply (#168); only a damaged
      * 200 draft body is {@code INVALID_REPLY}.
      */
-    Draft poll(ItineraryRoute route, String authorization, long deadline,
+    /** One status poll's outcome: the draft, or null while awaiting
+     *  with the 202's advertised Retry-After pacing the next poll
+     *  of the same receipt (#456); 0 means no usable hint. */
+    record Poll(Draft draft, int retryAfterMs) {}
+
+    Poll poll(ItineraryRoute route, String authorization, long deadline,
             Consumer<String> progress) throws IOException {
         try {
-            JSONObject result = call(status,authorization,null,deadline,progress);
-            return result == null ? null : parse(result,route);
+            Reply reply = call(status,authorization,null,deadline,progress);
+            return new Poll(reply.json == null ? null : parse(reply.json,route),
+                reply.retryAfterMs);
         } catch (JSONException | StackOverflowError e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REPLY,200);
         }
     }
 
-    private JSONObject call(URL url, String authorization, byte[] body, long deadline, Consumer<String> progress)
+    /** A 200/202 reply body; retryAfterMs only on a waiting 202 poll. */
+    private record Reply(JSONObject json, int retryAfterMs) {}
+
+    private Reply call(URL url, String authorization, byte[] body, long deadline, Consumer<String> progress)
             throws IOException, JSONException {
         HttpURLConnection c=(HttpURLConnection)(local ? url.openConnection(Proxy.NO_PROXY) : url.openConnection());
         try {
@@ -226,6 +235,11 @@ final class PlanTripClient {
             // keeps #124's rule: an unreadable acceptance body is
             // uncertain there, so it is never swallowed here.
             boolean waitingPoll=code==202 && body==null;
+            // A still-processing 202 may advertise when to ask again
+            // (#456); read the hint before the body so even an
+            // unreadable waiting body (#168) keeps the pacing. The
+            // value is capped like the gateway form (#364).
+            int retryAfterMs=waitingPoll ? retryAfterMs(c) : 0;
             try {
                 String type=c.getContentType();
                 if(type==null || !"application/json".equals(type.split(";",2)[0].trim().toLowerCase(Locale.ROOT))
@@ -234,22 +248,22 @@ final class PlanTripClient {
                     JSONTokener tok=new JSONTokener(OvsaClient.readResponse(in,c,deadline,READ_MS));
                     Object value=tok.nextValue();
                     if(!(value instanceof JSONObject json)||tok.nextClean()!=0) throw new JSONException("Not a JSON receipt");
-                    if(code==200) return json;
+                    if(code==200) return new Reply(json,0);
                     OvsaClient.fields(json,"state");
                     if(!"awaiting_reply".equals(json.opt("state"))) throw new JSONException("Unknown waiting state");
                     String stage=c.getHeaderField("X-Travel-Native-Task");
                     if(stage!=null && stage.matches("t[0-9]{1,6} (created|started)")) progress.accept(stage);
-                    return null;
+                    return new Reply(null,retryAfterMs);
                 }
             } catch (JSONException | CharacterCodingException | StackOverflowError unreadable) {
-                if(waitingPoll) return null;
+                if(waitingPoll) return new Reply(null,retryAfterMs);
                 throw unreadable;
             } catch (OvsaClient.Failure unreadable) {
                 // fields() and the oversized-body guard report a damaged
                 // body as INVALID_REPLY; on a waiting poll that is the
                 // same unreadable 202 as above, not a terminal outcome.
                 if(waitingPoll && unreadable.problem==OvsaClient.Problem.INVALID_REPLY)
-                    return null;
+                    return new Reply(null,retryAfterMs);
                 throw unreadable;
             }
         } finally {c.disconnect();}

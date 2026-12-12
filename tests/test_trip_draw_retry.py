@@ -16,6 +16,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PANEL = (ROOT / 'app/src/main/java/com/example/travelguide/places/TravelMapPanel.java').read_text(encoding='utf-8')
+HISTORY_MAP = (ROOT / 'app/src/main/java/com/example/travelguide/itinerary/ItineraryRouteMap.java').read_text(encoding='utf-8')
 
 
 def draw_trip_body():
@@ -40,6 +41,31 @@ class TripDrawRetry(unittest.TestCase):
         resume = re.search(r'public void resumeMap\(\) \{.*?\n    \}\n', PANEL, re.S).group(0)
         self.assertIn('drawTrip();', resume)
 
+
+class HistoryMapDrawRetry(unittest.TestCase):
+    """Issue #430: the history route map's first draw threw once
+    (renderer hiccup after the base map reported ready), the map was
+    hidden, and resume() never redrew — returning after the SDK
+    recovered still showed no markers until the trip was reopened.
+    A failed draw must be remembered (with its fit intent) and
+    retried once per resume; a successful draw clears the debt."""
+
+    def test_failed_draw_is_remembered_with_fit_intent(self):
+        body = re.search(r'private void draw\(boolean fit\) \{.*?\n    \}\n',
+                         HISTORY_MAP, re.S).group(0)
+        catch = re.search(r'catch \(RuntimeException \| LinkageError ignored\) \{(.*?)\n        \}',
+                          body, re.S)
+        self.assertIsNotNone(catch)
+        self.assertIn('drawFailed = true;', catch.group(1))
+        self.assertIn('failedFit = fit;', catch.group(1))
+        self.assertIn('drawFailed = false;', body)
+
+    def test_resume_retries_failed_draw_once(self):
+        resume = re.search(r'void resume\(\) \{.*?\n    \}\n',
+                           HISTORY_MAP, re.S).group(0)
+        self.assertIn('drawFailed', resume)
+        # #425: a camera the user already moved is not yanked back.
+        self.assertIn('draw(failedFit && !userMovedCamera)', resume)
 
 if __name__ == '__main__':
     unittest.main()

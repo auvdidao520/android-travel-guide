@@ -261,10 +261,18 @@ public final class PlacesMapActivity extends Activity {
                     if (stop != null) stops.add(stop);
                 }
                 // The place this map is about starts checked, so
-                // supplementing never drops it from the trip.
-                for (ItineraryRoute.Stop stop : own) {
-                    if (!pickerSelection.contains(stop.id) && pickerSelection.size() < 3)
-                        pickerSelection.add(stop.id);
+                // supplementing never drops it from the trip — but
+                // only on a first open. An unsubmitted selection
+                // (restored after rotation, #241) is the user's own:
+                // re-adding a place they explicitly unchecked would
+                // smuggle it back into the trip (#428). An empty
+                // selection means first open, or a cancel that
+                // cleared it (#401), so pre-checking is right there.
+                if (pickerSelection.isEmpty()) {
+                    for (ItineraryRoute.Stop stop : own) {
+                        if (!pickerSelection.contains(stop.id) && pickerSelection.size() < 3)
+                            pickerSelection.add(stop.id);
+                    }
                 }
                 ItineraryActivity.chooseFrom(this, allNames, allIds, allLabels, stops,
                         pickerSelection);
@@ -279,7 +287,13 @@ public final class PlacesMapActivity extends Activity {
         for (int i = 0; i < names.size(); i++) {
             if (!real[i]) continue;
             try {
-                stops.add(new ItineraryRoute.Stop(ids.get(i), names.get(i), coords[i * 2], coords[i * 2 + 1]));
+                // Same normalization as Place.routeStop() (#472): the
+                // Intent carries the stored name, and an old multi-line
+                // one must not drop this place from its own map's
+                // planner while the saved list accepts it. Id and
+                // coordinates stay exactly as carried.
+                stops.add(new ItineraryRoute.Stop(ids.get(i),
+                    Place.routeName(names.get(i)), coords[i * 2], coords[i * 2 + 1]));
             } catch (IllegalArgumentException invalid) { /* Do not attach untrusted coordinates. */ }
         }
         return stops;

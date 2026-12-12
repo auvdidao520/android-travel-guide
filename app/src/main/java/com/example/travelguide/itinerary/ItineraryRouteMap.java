@@ -46,6 +46,16 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     // which owns the layout, so pins never renumber by route order.
     private java.util.Map<String, String> labels = java.util.Map.of();
     private boolean resumed, ready, closed;
+    // A draw that threw after the base map was ready (#430): the
+    // map is hidden rather than half-drawn, but the prepared route
+    // is still owed one redraw when the page resumes — the SDK may
+    // have recovered meanwhile. failedFit keeps the failed draw's
+    // framing intent, so a failed first frame still frames on retry
+    // and a failed mode switch still keeps the user's camera.
+    private boolean drawFailed, failedFit;
+    // The user dragged/pinched the camera on this trip (#425): the
+    // first road result must not yank it back to the whole route.
+    private boolean userMovedCamera;
     private static final String MAP_STATE = "history_route_map";
     private static final String MODE_STATE = "history_route_map_mode";
     // SDK map state from the previous instance (camera included) and
@@ -159,8 +169,13 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     void show(ItineraryRoute next, List<RouteEstimate.Segment> segments,
             java.util.Map<String, String> stopLabels) {
         if (closed || next == null) return;
+        // A map that never started (transient SDK failure, #461) must
+        // not short-circuit: fall through so startMap() is retried.
         if (route == next && shownSegments.equals(segments)
-                && labels.equals(stopLabels)) return;
+                && labels.equals(stopLabels) && mapView != null) return;
+        // A different trip frames afresh; re-rendering this one
+        // keeps the user's camera (#425).
+        if (route != next) userMovedCamera = false;
         route = next;
         shownSegments = List.copyOf(segments);
         labels = java.util.Map.copyOf(stopLabels);
@@ -190,7 +205,7 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
             RouteEstimate.Result result) {
         if (closed) return;
         boolean first = resultMode == mode && roads.visible(mode).isEmpty();
-        if (roads.receive(segment, resultMode, result) && ready && resultMode == mode) draw(first);
+        if (roads.receive(segment, resultMode, result) && ready && resultMode == mode) draw(ItineraryRoads.fitOnFirstRoad(first, userMovedCamera));
     }
 
     @Override public void onInvalidate() {
@@ -223,6 +238,10 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
             view.onCreate(restoredMapState);
             // Keep vertical map drags from being stolen by the surrounding ScrollView.
             view.setOnTouchListener((v, event) -> {
+                // Drag/pinch means the framing is the user's now
+                // (#425); a plain tap does not move the camera.
+                if (event.getActionMasked() == MotionEvent.ACTION_MOVE)
+                    userMovedCamera = true;
                 if (v.getParent() != null) {
                     v.getParent().requestDisallowInterceptTouchEvent(
                         event.getActionMasked() != MotionEvent.ACTION_UP
@@ -314,7 +333,10 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
                 drawnLegs, visible.size(), roads.legCount(), transport));
             mapView.setVisibility(View.VISIBLE);
             state.setVisibility(View.GONE);
+            drawFailed = false;
         } catch (RuntimeException | LinkageError ignored) {
+            drawFailed = true;
+            failedFit = fit;
             // If a failed draw left partial or obsolete overlays, do not present the map as a result.
             if (mapView != null) mapView.setVisibility(View.INVISIBLE);
             roadStatus.setText("暂未绘制道路。");
@@ -324,9 +346,20 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
 
     void resume() {
         resumed = true;
-        if (mapView == null) return;
+        if (mapView == null) {
+            // Returning to the page retries a failed SDK start (#461);
+            // startMap re-checks key/ABI/consent, and the edits below
+            // the map are not touched either way.
+            if (!closed && route != null) startMap();
+            return;
+        }
         mapView.onResume();
         if (!ready) postDelayed(timeout, 12_000);
+        // Bounded retry (#430): one redraw per resume of the route
+        // already prepared — no new road query, no page rebuild.
+        // Success clears drawFailed; another throw re-arms it for
+        // the next resume instead of looping here.
+        else if (drawFailed && route != null && !closed) draw(failedFit && !userMovedCamera);
     }
     void pause() {
         resumed = false;
