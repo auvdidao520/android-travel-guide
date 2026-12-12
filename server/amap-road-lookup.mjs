@@ -90,7 +90,7 @@ const coordinates = ({ longitude, latitude }) => longitude.toFixed(6) + ',' + la
 /** Returns no adapter when deployment has not supplied a Web Service key. */
 export function createAmapRoadLookup({ apiKey, fetchImpl = globalThis.fetch } = {}) {
   if (typeof apiKey !== 'string' || !apiKey.trim()) return undefined;
-  return async (binding, { signal, allowMultipart = false }) => {
+  return async (binding, { signal, allowMultipart = false, fits } = {}) => {
     const mode = MODES.get(binding.mode);
     if (!mode || binding.coordinateSystem !== 'GCJ-02' || signal?.aborted) return null;
     const origin = coordinates(binding.from), destination = coordinates(binding.to);
@@ -119,7 +119,16 @@ export function createAmapRoadLookup({ apiKey, fetchImpl = globalThis.fetch } = 
         // the same response; never splice or draw a synthetic link.
         if (!reachesEndpoints(line, binding.from, binding.to)) continue;
         // Binding comes from the current validated task/request, never from response fields.
-        return { ...binding, ...line, durationSeconds: Number(duration) };
+        const candidate = { ...binding, ...line, durationSeconds: Number(duration) };
+        // A candidate the caller's wire budget cannot carry whole (#546)
+        // must not discard a later candidate from this same response
+        // that fits; never truncate geometry to make it fit.
+        if (fits !== undefined) {
+          let accepted = false;
+          try { accepted = fits(candidate) === true; } catch { accepted = false; }
+          if (!accepted) continue;
+        }
+        return candidate;
       }
       return null;
     } catch {
