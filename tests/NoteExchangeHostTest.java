@@ -148,12 +148,19 @@ public final class NoteExchangeHostTest {
 
     /** Stream that delivers {@code limit} bytes, then fails like a provider drop. */
     private static java.io.InputStream readFailsAfter(String text, int limit) {
-        return new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)) {
+        java.io.InputStream bytes =
+            new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8));
+        return new java.io.InputStream() {
             private int delivered;
+            @Override public int read() throws IOException {
+                byte[] one = new byte[1];
+                int count = read(one, 0, 1);
+                return count == -1 ? -1 : one[0] & 0xff;
+            }
             @Override public int read(byte[] buffer, int offset, int length)
                     throws IOException {
                 if (delivered >= limit) throw new IOException("provider interrupted");
-                int count = super.read(buffer, offset,
+                int count = bytes.read(buffer, offset,
                     Math.min(length, limit - delivered));
                 if (count > 0) delivered += count;
                 return count;
