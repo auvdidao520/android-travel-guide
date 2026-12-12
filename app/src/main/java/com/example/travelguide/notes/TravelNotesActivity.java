@@ -93,6 +93,14 @@ public final class TravelNotesActivity extends Activity {
     private final PhotoPreviewGate photoPreview = new PhotoPreviewGate();
     private boolean listRendered;
     private int generation;
+    // A note-file import still running (or finished but not yet shown)
+    // across recreation (#400): retained in-process so the recreated
+    // page receives the one run's outcome instead of silence. The
+    // import is never re-run, so a saved note cannot duplicate.
+    private static PendingNoteImport retainedNoteImport;
+    private PendingNoteImport attachedNoteImport;
+    private final Runnable noteImportWakeup =
+        () -> runOnUiThread(this::deliverNoteImportOutcome);
 
     public static Intent newForPin(Context context, String pinId, String pinLabel) {
         NotesStore.Pin pin = new NotesStore.Pin(pinId, pinLabel);
@@ -272,6 +280,30 @@ public final class TravelNotesActivity extends Activity {
                 toast("导出已中断，请重新点导出游记。");
             }
         }
+        // A note-file import was running when recreation hit (#400):
+        // receive that one run's outcome here -- success refreshes the
+        // list, failure is shown -- instead of dropping both. Never
+        // re-import: the first run may already have saved the note.
+        // If the process died first, nothing is retained and the
+        // outcome is honestly unconfirmed.
+        if (savedState != null && savedState.getBoolean("pendingNoteImport")
+                && draft == null && pendingDelete == null) {
+            if (retainedNoteImport != null && !retainedNoteImport.isConsumed()) {
+                attachedNoteImport = retainedNoteImport;
+                setBusy(true);
+                attachedNoteImport.attach(noteImportWakeup);
+            } else {
+                retainedNoteImport = null;
+                toast("导入结果未能确认，请先查看列表，避免重复导入。");
+            }
+        }
+    }
+
+    @Override protected void onDestroy() {
+        // Stop receiving the import outcome; it stays retained for the
+        // recreated instance (#400).
+        if (attachedNoteImport != null) attachedNoteImport.detach(noteImportWakeup);
+        super.onDestroy();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -301,6 +333,8 @@ public final class TravelNotesActivity extends Activity {
             out.putString("pendingOpen", pendingOpen.noteId);
         out.putString("pendingExport", pendingExport);
         if (preparingExport != null) out.putString("preparingExport", preparingExport.noteId);
+        if (attachedNoteImport != null && !attachedNoteImport.isConsumed())
+            out.putBoolean("pendingNoteImport", true);
         super.onSaveInstanceState(out);
     }
 
@@ -901,27 +935,50 @@ public final class TravelNotesActivity extends Activity {
 
     private void importNote(Uri selection) {
         if (busy || draft != null || !"content".equals(selection.getScheme())) return;
-        final int request = generation;
+        // The outcome is retained across recreation (#400): rotating
+        // while the file is read/parsed no longer swallows the result
+        // or the error, and the import itself runs exactly once.
+        PendingNoteImport pending = new PendingNoteImport();
+        retainedNoteImport = pending;
+        attachedNoteImport = pending;
         setBusy(true);
+        pending.attach(noteImportWakeup);
         IO.execute(() -> {
+            PendingNoteImport.Outcome outcome;
             try {
                 new NoteTransfer(getApplicationContext()).importFrom(selection);
+                outcome = PendingNoteImport.Outcome.SUCCESS;
             } catch (NoteTransfer.SaveFailed e) {
                 // The file was valid; only the local write failed, so
                 // do not send the user to pick another file (#361).
-                runOnUiThread(() -> fail(request,
-                    "游记文件有效，但未能保存到本机。请检查存储空间后重试。"));
-                return;
+                // The distinct outcome is retained like any other
+                // (#400), so rotation cannot downgrade it to the
+                // invalid-file advice.
+                outcome = PendingNoteImport.Outcome.SAVE_FAILURE;
             } catch (IOException | RuntimeException e) {
-                runOnUiThread(() -> fail(request, "未能导入。请选择有效的旅行游记 JSON（不超过 4 MB）。"));
-                return;
+                outcome = PendingNoteImport.Outcome.FAILURE;
             }
-            runOnUiThread(() -> {
-                if (!alive() || generation != request) return;
-                showList();
-                toast("游记已导入。");
-            });
+            pending.complete(outcome);
         });
+    }
+
+    /** Show the retained import outcome once, on whichever instance is alive. */
+    private void deliverNoteImportOutcome() {
+        if (!alive() || attachedNoteImport == null) return;
+        PendingNoteImport.Outcome outcome = attachedNoteImport.outcome();
+        if (outcome == null || !attachedNoteImport.tryConsume()) return;
+        if (retainedNoteImport == attachedNoteImport) retainedNoteImport = null;
+        attachedNoteImport = null;
+        if (outcome == PendingNoteImport.Outcome.SUCCESS) {
+            showList();
+            toast("游记已导入。");
+        } else if (outcome == PendingNoteImport.Outcome.SAVE_FAILURE) {
+            setBusy(false);
+            toast("游记文件有效，但未能保存到本机。请检查存储空间后重试。");
+        } else {
+            setBusy(false);
+            toast("未能导入。请选择有效的旅行游记 JSON（不超过 4 MB）。");
+        }
     }
 
     private void exportNote(String token, Uri document) {
