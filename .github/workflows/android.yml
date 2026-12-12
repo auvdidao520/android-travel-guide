@@ -126,6 +126,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/PlanRow.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanTripClient.java \
             app/src/main/java/com/example/travelguide/itinerary/AsyncPlanTrip.java \
+            app/src/main/java/com/example/travelguide/itinerary/TripMapPreview.java \
             tests/PlanTripClientHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.PlanTripClientHostTest

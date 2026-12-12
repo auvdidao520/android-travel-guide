@@ -226,7 +226,7 @@ final class TripMapPreviewHostTest {
             List.of(new TripMapPreview.Point(30.22, 120.10),
                     new TripMapPreview.Point(30.25, 120.15)));
         check(TripMapPreview.publishRoadResult(editedTrip,
-                editedTrip.pendingRoads().get(0), List.of(lineBA)),
+                editedTrip.pendingRoads().get(0), List.of(lineBA), 600),
             "issue 123: queried road result accepted");
         var merged = TripMapPreview.take();
         check(merged != null && merged.lines().equals(List.of(lineBA))
@@ -236,13 +236,13 @@ final class TripMapPreviewHostTest {
             "issue 123: queried road drawn for the new direction only, "
                 + "delivered once as the pending trip");
         check(!TripMapPreview.publishRoadResult(editedTrip,
-                new TripMapPreview.Leg("a", "b", true, true), List.of(lineBA)),
+                new TripMapPreview.Leg("a", "b", true, true), List.of(lineBA), 600),
             "issue 123: stale old-direction road result rejected");
         var lineAC = new TripMapPreview.Line("a", "c", false,
             List.of(new TripMapPreview.Point(30.25, 120.15),
                     new TripMapPreview.Point(30.24, 120.10)));
         check(TripMapPreview.publishRoadResult(merged,
-                merged.pendingRoads().get(0), List.of(lineAC)),
+                merged.pendingRoads().get(0), List.of(lineAC), 900),
             "issue 123: second queried road result accepted");
         var completed = TripMapPreview.take();
         check(completed != null && completed.pendingRoads().isEmpty()
@@ -314,7 +314,7 @@ final class TripMapPreviewHostTest {
         // and returns only acceptance), so the foreground listener sees the
         // merged trip once and nothing is left pending for a second redraw.
         check(TripMapPreview.publishRoadResult(foreground.get(1),
-                new TripMapPreview.Leg("b", "a", true, true), List.of(lineBA))
+                new TripMapPreview.Leg("b", "a", true, true), List.of(lineBA), 600)
             && foreground.size() == 3
             && foreground.get(2).lines().equals(List.of(lineBA))
             && TripMapPreview.take() == null,
@@ -324,7 +324,7 @@ final class TripMapPreviewHostTest {
         // pending and is consumed exactly once when the page returns.
         TripMapPreview.unlisten(foregroundListener);
         check(TripMapPreview.publishRoadResult(foreground.get(2),
-                new TripMapPreview.Leg("a", "c", false, true), List.of(lineAC))
+                new TripMapPreview.Leg("a", "c", false, true), List.of(lineAC), 900)
             && foreground.size() == 3,
             "issue 147: road result while away is not delivered to the old page");
         TripMapPreview.listen(foregroundListener);
@@ -347,7 +347,7 @@ final class TripMapPreviewHostTest {
             "issue 147: superseding edit published");
         var currentEdit = TripMapPreview.take();
         check(!TripMapPreview.publishRoadResult(staleEdit,
-                new TripMapPreview.Leg("b", "a", true, true), List.of(lineBA))
+                new TripMapPreview.Leg("b", "a", true, true), List.of(lineBA), 600)
             && TripMapPreview.take() == null
             && TripMapPreview.retained() == currentEdit,
             "issue 147: late result for superseded edit delivers nothing");
@@ -381,7 +381,7 @@ final class TripMapPreviewHostTest {
                 new TripMapPreview.Leg("b", "a", false, true)),
             "issue 161: a different mode is a different query");
         // The single claimed query's success is the result that lands.
-        check(TripMapPreview.publishRoadResult(inFlight, pendingBA, List.of(lineBA))
+        check(TripMapPreview.publishRoadResult(inFlight, pendingBA, List.of(lineBA), 600)
             && TripMapPreview.take().lines().equals(List.of(lineBA)),
             "issue 161: the one claimed query draws its road");
         // A later edit is a new draft: its pending leg queries again even
@@ -462,6 +462,58 @@ final class TripMapPreviewHostTest {
         check(PlanRow.afterEdit(westRoute, pendingDraft.rows(), replacedFirst)
                 .contains(PlanRow.transport("建议打车 · 路线待查询")),
             "issue 148: unchanged pending leg keeps its mode and pending state");
+
+        // Issue #162: the changed leg's fresh road result must reach the
+        // session rows, not only the map geometry. While it is pending the
+        // session says so; once the query lands, the leg shows the mode it
+        // was queried in and the real duration; a failed query says no
+        // road was found instead of inventing a time. The untouched leg
+        // keeps its label throughout, and a stale draft syncs nothing.
+        TripMapPreview.clear();
+        TripMapPreview.publish(taxiDraft);
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(replacedFirst), "issue 162: edit published");
+        var editedPreview = TripMapPreview.take();
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, editedPreview).equals(List.of(
+                PlanRow.stop("杭州植物园"),
+                PlanRow.transport("建议步行 · 路线待查询"),
+                PlanRow.stop("灵隐寺"),
+                PlanRow.transport("建议打车 · 高德约 7 分钟"),
+                PlanRow.stop("龙井村"))),
+            "issue 162: pending new leg is labelled pending, untouched leg kept");
+        var lineGarden = new TripMapPreview.Line("garden", "lingyin", true,
+            List.of(new TripMapPreview.Point(30.26, 120.12),
+                    new TripMapPreview.Point(30.24, 120.10)));
+        check(TripMapPreview.publishRoadResult(editedPreview,
+                editedPreview.pendingRoads().get(0), List.of(lineGarden), 420),
+            "issue 162: queried road with duration accepted");
+        TripMapPreview.take();
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
+                .equals(List.of(
+                    PlanRow.stop("杭州植物园"),
+                    PlanRow.transport("建议步行 · 高德约 7 分钟"),
+                    PlanRow.stop("灵隐寺"),
+                    PlanRow.transport("建议打车 · 高德约 7 分钟"),
+                    PlanRow.stop("龙井村"))),
+            "issue 162: session rows gain the new leg mode and real duration");
+        check(PlanRow.withRoadResults(westRoute, taxiDraft.rows(),
+                TripMapPreview.retained()) == null,
+            "issue 162: a stale draft's rows are not synced from the edited preview");
+
+        // Same edit, query finds no road: explicit unavailable, no time.
+        TripMapPreview.clear();
+        TripMapPreview.publish(taxiDraft);
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(replacedFirst), "issue 162: edit republished");
+        var failedPreview = TripMapPreview.take();
+        check(TripMapPreview.publishRoadResult(failedPreview,
+                failedPreview.pendingRoads().get(0), List.of(), 0),
+            "issue 162: unavailable road result accepted");
+        TripMapPreview.take();
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
+                .contains(PlanRow.transport("建议步行 · 暂无高德路线")),
+            "issue 162: failed query is labelled unavailable without a fabricated duration");
+        TripMapPreview.clear();
 
         // Rows that do not align with the pre-edit route (or are absent) are
         // never trusted to attribute a label to a leg: names only.

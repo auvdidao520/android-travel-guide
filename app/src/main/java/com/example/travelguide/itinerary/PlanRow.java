@@ -45,6 +45,78 @@ record PlanRow(Kind kind, String text) {
         return result;
     }
 
+    /**
+     * Session rows re-labelled from the map draft's leg results (#162).
+     * A leg an edit changed shows its queried mode and state: pending
+     * while the fresh road is still being queried, the real duration
+     * once it lands, or an explicit unavailable with no invented time
+     * when the query found no road. Legs with no known result (public
+     * transit, or an original leg the draft never resolved) keep the
+     * label they already had, and tips stay where they were. Returns
+     * null — syncing nothing — when the preview is not this route
+     * (stale draft) or the rows do not align with it.
+     */
+    static ArrayList<PlanRow> withRoadResults(ItineraryRoute route, List<PlanRow> rows,
+            TripMapPreview preview) {
+        if (route == null || rows == null || preview == null || preview.route() == null) {
+            return null;
+        }
+        List<ItineraryRoute.Stop> stops = route.stops();
+        List<ItineraryRoute.Stop> previewStops = preview.route().stops();
+        if (previewStops.size() != stops.size()
+                || preview.legs().size() != Math.max(0, stops.size() - 1)) return null;
+        for (int i = 0; i < stops.size(); i++) {
+            ItineraryRoute.Stop stop = stops.get(i), shown = previewStops.get(i);
+            if (!stop.id.equals(shown.id) || stop.latitude != shown.latitude
+                    || stop.longitude != shown.longitude) return null;
+            if (i + 1 < stops.size()) {
+                TripMapPreview.Leg leg = preview.legs().get(i);
+                if (!leg.fromId().equals(stop.id)
+                        || !leg.toId().equals(stops.get(i + 1).id)) return null;
+            }
+        }
+        PlanRow[] oldLabels = alignedLegLabels(route, rows);
+        if (oldLabels == null) return null;
+        // Tips belong to the stop above them and keep that place; only
+        // the transport row after each stop is re-derived.
+        List<List<PlanRow>> tips = new ArrayList<>();
+        for (int i = 0; i < stops.size(); i++) tips.add(new ArrayList<>());
+        List<PlanRow> trailing = new ArrayList<>();
+        int stopIndex = -1;
+        for (PlanRow row : rows) {
+            switch (row.kind()) {
+                case STOP -> stopIndex++;
+                case TIP -> {
+                    if (stopIndex < 0) trailing.add(row);
+                    else tips.get(stopIndex).add(row);
+                }
+                case TRANSPORT -> { }
+            }
+        }
+        ArrayList<PlanRow> result = new ArrayList<>(trailing);
+        for (int i = 0; i < stops.size(); i++) {
+            result.add(stop(stops.get(i).name));
+            result.addAll(tips.get(i));
+            if (i >= preview.legs().size()) continue;
+            PlanRow label = roadLabel(preview.legs().get(i), oldLabels[i]);
+            if (label != null) result.add(label);
+        }
+        return result;
+    }
+
+    /** The label one leg's road result earns, or its previous label when unknown. */
+    private static PlanRow roadLabel(TripMapPreview.Leg leg, PlanRow previous) {
+        if (leg.walking() == null) return previous;
+        String mode = leg.walking() ? "步行" : "打车";
+        if (leg.roadPending()) return transport("建议" + mode + " · 路线待查询");
+        if (leg.roadSeconds() > 0) {
+            return transport("建议" + mode + " · 高德约 "
+                    + RouteEstimate.duration(new RouteEstimate.Result(leg.roadSeconds(), List.of())));
+        }
+        if (leg.roadSeconds() < 0) return transport("建议" + mode + " · 暂无高德路线");
+        return previous;
+    }
+
     /** Transport row per pre-edit leg, or null when rows do not align with the route. */
     private static PlanRow[] alignedLegLabels(ItineraryRoute before, List<PlanRow> rows) {
         if (before == null || rows == null) return null;
