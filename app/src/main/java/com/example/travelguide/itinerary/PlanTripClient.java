@@ -53,8 +53,15 @@ final class PlanTripClient {
                 if (!stopNotes.get(i).isEmpty()) result.add(PlanRow.tip("提示：" + stopNotes.get(i)));
                 if (i < legs.size()) {
                     Leg leg = legs.get(i);
+                    // A delivered draft is terminal: an original leg in
+                    // "pending" state has no query queued behind it
+                    // (TripMapPreview.pendingRoads() is empty for
+                    // original legs), so it is honestly unqueried, not
+                    // forever 待查询 (#330). Only an edit-changed leg
+                    // with a fresh query in flight earns 待查询, via
+                    // PlanRow.withRoadResults (#162).
                     result.add(PlanRow.transport(leg.road != null ? "建议" + leg.label() + " · 高德约 " + RouteEstimate.duration(leg.road)
-                        : "建议" + leg.label() + (leg.state.equals("pending") ? " · 路线待查询" : " · 暂无高德路线")));
+                        : "建议" + leg.label() + (leg.state.equals("pending") ? " · 路线未查询" : " · 暂无高德路线")));
                 }
             }
             for (String note : notes) result.add(PlanRow.tip("提示：" + note));

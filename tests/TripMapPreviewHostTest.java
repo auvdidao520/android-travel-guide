@@ -483,16 +483,15 @@ final class TripMapPreviewHostTest {
                 .noneMatch(row -> row.kind() == PlanRow.Kind.TRANSPORT),
             "issue 148: a moved coordinate withdraws both touching labels");
 
-        // An unchanged leg whose road is still pending keeps that honest
-        // state instead of silently losing the mode, as the map keeps it
-        // pending (#123).
+        // An unchanged leg whose road was never queried keeps that honest
+        // state instead of silently losing the mode (#123, #330).
         var pendingDraft = new PlanTripClient.Draft("rev", westRoute, List.of("", "", ""),
             List.of(new PlanTripClient.Leg("walk", "ready", roadWest),
                     new PlanTripClient.Leg("taxi", "pending", null)),
             List.of());
         check(PlanRow.afterEdit(westRoute, pendingDraft.rows(), replacedFirst)
-                .contains(PlanRow.transport("建议打车 · 路线待查询")),
-            "issue 148: unchanged pending leg keeps its mode and pending state");
+                .contains(PlanRow.transport("建议打车 · 路线未查询")),
+            "issue 148: unchanged unqueried leg keeps its mode and state");
 
         // Issue #330: a delivered draft whose optional road lookup never
         // ran has no queued query (pendingRoads is empty for original
