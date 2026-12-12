@@ -804,6 +804,14 @@ public final class ItineraryActivity extends Activity {
         context.setPadding(dp(16), dp(12), dp(16), dp(12));
         context.addView(label("从地图带入", 13, ACCENT, true));
         add(context, label(contextTitle(), 15, INK, true), 4);
+        // A draft that reordered or swapped stops is shown as the
+        // current draft under its own label (#470), never folded
+        // into the original input above.
+        String planned = plannedTitle();
+        if (planned != null && !planned.equals(contextTitle())) {
+            add(context, label("当前草案", 13, ACCENT, true), 10);
+            add(context, label(planned, 15, INK, true), 4);
+        }
         replies.addView(context);
         boolean newRequest = !lastRequest.equals(animatedRequest);
         if (newRequest) TravelUi.reveal(context);
@@ -989,6 +997,14 @@ public final class ItineraryActivity extends Activity {
      */
     private String contextTitle() {
         return String.join("  ·  ", places);
+    }
+
+    /** Stops of the draft as it currently stands, or null before one exists. */
+    private String plannedTitle() {
+        if (plannedRoute == null) return null;
+        List<String> names = new ArrayList<>();
+        for (ItineraryRoute.Stop stop : plannedRoute.stops()) names.add(stop.name);
+        return String.join("  ·  ", names);
     }
 
     private String currentFingerprint() {
