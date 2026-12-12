@@ -121,3 +121,31 @@ test('a degenerate separated segment fails the whole road instead of being dropp
   assert.deepEqual(await lookup(trip, { allowMultipart: true }),
     { ...trip, durationSeconds: 420, geometry: line });
 });
+
+test('a later usable candidate in the same response is used when the first cannot be drawn (#355)', async () => {
+  const usable = { cost: { duration: '600' }, steps: [
+    { polyline: '120.14,30.25;120.146,30.262' },
+    { polyline: '120.146,30.262;120.15,30.27' },
+  ] };
+  const usableLine = [[120.14, 30.25], [120.146, 30.262], [120.15, 30.27]];
+  for (const first of [
+    { cost: { duration: '420' }, steps: [] },
+    { cost: { duration: '420' } },
+    { cost: { duration: '0' }, steps: usable.steps },
+    { cost: {}, steps: usable.steps },
+    null,
+  ]) {
+    const x = response();
+    x.route.paths = [first, usable];
+    const lookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: () => Response.json(x) });
+    // The second candidate's own geometry and duration travel together;
+    // nothing is spliced from the unusable first candidate.
+    assert.deepEqual(await lookup(trip, {}),
+      { ...trip, durationSeconds: 600, geometry: usableLine });
+  }
+  // No usable candidate at all still reports no road.
+  const x = response();
+  x.route.paths = [{ cost: { duration: '420' }, steps: [] }, { cost: { duration: '0' }, steps: usable.steps }];
+  const lookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: () => Response.json(x) });
+  assert.equal(await lookup(trip, {}), null);
+});
