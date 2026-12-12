@@ -23,13 +23,21 @@ final class Place {
         return longitude >= -180 && longitude <= 180 && latitude >= -90 && latitude <= 90;
     }
 
+    /**
+     * One-line form of a stored name for planning. Rescue names saved
+     * before import normalization (#219): a stored newline must not
+     * make a real coordinate read as missing. Shared by every entry
+     * that rebuilds a Stop from a stored name (#472), so the saved
+     * list and the place's own map accept the same place.
+     */
+    static String routeName(String stored) {
+        return stored == null ? null
+            : stored.replaceAll("[\\s\\p{Cc}]+", " ").trim();
+    }
+
     ItineraryRoute.Stop routeStop() {
         if (demo || !hasCoordinates()) return null;
-        // Rescue names saved before import normalization (#219): a stored
-        // newline must not make a real coordinate read as missing. The
-        // stop carries the one-line form; coordinates are untouched.
-        String routeName = name == null ? null
-            : name.replaceAll("[\\s\\p{Cc}]+", " ").trim();
+        String routeName = routeName(name);
         if (routeName == null || routeName.isEmpty()) return null;
         try { return new ItineraryRoute.Stop(id, routeName, longitude, latitude); }
         catch (IllegalArgumentException invalid) { return null; }
