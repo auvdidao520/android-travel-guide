@@ -64,7 +64,7 @@ final class ItineraryDayStore {
             String payload = next.json();
             if (ItineraryDays.parse(payload, current.entry.route) == null) return Result.UNAVAILABLE;
             if (!next.keepsVisited(current.days, current.visited)) return Result.VISITED;
-            if (payload.equals(ItineraryDays.initial(current.entry.route).json())) {
+            if (next.storedJson(current.entry.route) == null) {
                 if (current.stored != null) db.delete(TABLE, "trip_id=?", new String[]{Long.toString(current.entry.id)});
             } else {
                 create(db);
@@ -77,6 +77,17 @@ final class ItineraryDayStore {
             db.setTransactionSuccessful();
             return Result.SAVED;
         } finally { db.endTransaction(); }
+    }
+
+    /**
+     * The state a SAVED commit leaves behind, rebuilt locally when the
+     * read-back fails (#196): the page advances to the committed
+     * layout and its stored token instead of retrying the write with
+     * the stale one. Visited marks stay as last read; save() still
+     * rechecks them against the database inside its transaction.
+     */
+    static State committed(State before, ItineraryDays next) {
+        return new State(before.entry, next, next.storedJson(before.entry.route), before.visited);
     }
 
     private static void create(SQLiteDatabase db) {

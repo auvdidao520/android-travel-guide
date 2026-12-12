@@ -324,16 +324,35 @@ public final class ItineraryDaysActivity extends Activity {
             ItineraryDayStore.State saved = null;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 outcome = ItineraryDayStore.save(store, before, next);
-                if (outcome == ItineraryDayStore.Result.SAVED) saved = ItineraryDayStore.load(store, id);
+                if (outcome == ItineraryDayStore.Result.SAVED) {
+                    // Committed is committed (#196): a failed read-back
+                    // must not turn this into "not saved" and invite a
+                    // stale-token retry. Re-read once to confirm; the
+                    // UI falls back to the committed state if that
+                    // fails too.
+                    try { saved = ItineraryDayStore.load(store, id); }
+                    catch (RuntimeException ignored) { }
+                    if (saved == null) {
+                        try { saved = ItineraryDayStore.load(store, id); }
+                        catch (RuntimeException ignored) { }
+                    }
+                }
             } catch (RuntimeException ignored) { }
             ItineraryDayStore.Result result = outcome;
             ItineraryDayStore.State reloaded = saved;
             runOnUiThread(() -> {
                 if (!active()) return;
                 busy = false;
+                boolean committedUnread = reloaded == null
+                    && result == ItineraryDayStore.Result.SAVED;
                 if (reloaded != null) { original = reloaded; draft = reloaded.days; }
+                else if (committedUnread) {
+                    original = ItineraryDayStore.committed(before, next);
+                    draft = next;
+                }
                 render();
                 status.setText(reloaded != null ? "已保存到本机。"
+                    : committedUnread ? "已保存到本机，暂时无法回读确认；重新打开可核对。"
                     : result == ItineraryDayStore.Result.VISITED ? "有站点刚标记为到访，不能保存本次移动。"
                     : result == ItineraryDayStore.Result.CHANGED ? "行程已更新。请回到历史行程重新打开。"
                     : "暂时无法保存，未丢弃当前编辑。");
