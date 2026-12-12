@@ -83,6 +83,27 @@ public final class ProfilePreviewHostTest {
             cases++;
         }
 
+        // Saved-map open (#259): a transient read failure is not a
+        // removal. Only a successful read that finds no coordinate-
+        // bearing entry may say the place is no longer saved; a
+        // failed read asks for a retry, and a found place opens.
+        check("saved map found opens", ProfilePreview.SavedMapOutcome.OPEN,
+            ProfilePreview.savedMapOutcome(false, true));
+        check("saved map missing removed", ProfilePreview.SavedMapOutcome.REMOVED,
+            ProfilePreview.savedMapOutcome(false, false));
+        check("saved map read failure distinct",
+            ProfilePreview.SavedMapOutcome.READ_FAILED,
+            ProfilePreview.savedMapOutcome(true, false));
+        check("saved map failure wins over stale hit",
+            ProfilePreview.SavedMapOutcome.READ_FAILED,
+            ProfilePreview.savedMapOutcome(true, true));
+        check("removed message", "这个地点已不在本机收藏中。",
+            ProfilePreview.savedMapMessage(ProfilePreview.SavedMapOutcome.REMOVED));
+        check("read failure message", "暂时无法读取收藏，请重试。",
+            ProfilePreview.savedMapMessage(ProfilePreview.SavedMapOutcome.READ_FAILED));
+        check("open has no message", null,
+            ProfilePreview.savedMapMessage(ProfilePreview.SavedMapOutcome.OPEN));
+
         System.out.println("ProfilePreviewHostTest: " + cases + " cases passed");
     }
 
