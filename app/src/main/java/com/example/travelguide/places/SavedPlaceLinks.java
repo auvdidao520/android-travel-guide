@@ -28,6 +28,33 @@ public final class SavedPlaceLinks {
         }
     }
 
+    /** One saved place as the 「我的」 preview renders it (issue #64). */
+    public static final class SavedPreview {
+        public final String id, name, category, address, description;
+        public final boolean hasCoordinates;
+
+        private SavedPreview(Place place) {
+            id = place.id;
+            name = place.name;
+            category = place.category;
+            address = place.address;
+            description = place.description;
+            hasCoordinates = place.hasCoordinates();
+        }
+    }
+
+    /** Newest saved places first (store order), capped at {@code limit}. */
+    public static List<SavedPreview> recentSaved(Context app, int limit) throws JSONException {
+        List<SavedPreview> recent = new ArrayList<>();
+        try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
+            for (Place place : db.list()) {
+                if (recent.size() >= limit) break;
+                recent.add(new SavedPreview(place));
+            }
+        }
+        return recent;
+    }
+
     public static List<NotesStore.Pin> forNotebook(Context app) throws JSONException {
         List<NotesStore.Pin> pins = new ArrayList<>();
         try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {

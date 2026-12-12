@@ -49,6 +49,7 @@ import java.util.concurrent.Executors;
 /** Device-local travel journal. This screen does not create or require a login session. */
 public final class TravelNotesActivity extends Activity {
     public static final String EXTRA_OPEN_NEW = "com.example.travelguide.notes.OPEN_NEW";
+    public static final String EXTRA_OPEN_NOTE = "com.example.travelguide.notes.OPEN_NOTE";
     public static final String EXTRA_RESULT_ACTION = "com.example.travelguide.notes.RESULT_ACTION";
     public static final String ACTION_VIEW_PIN = "com.example.travelguide.notes.VIEW_PIN";
     public static final String EXTRA_PIN_ID = "com.example.travelguide.notes.PIN_ID";
@@ -160,6 +161,11 @@ public final class TravelNotesActivity extends Activity {
                     getIntent().getStringExtra(EXTRA_PIN_LABEL)));
         } else {
             showList();
+            // Direct entry from the 「我的」 preview (#64): open that one
+            // note; a deleted id falls back to the list with a notice.
+            String openNote = savedState == null
+                ? getIntent().getStringExtra(EXTRA_OPEN_NOTE) : null;
+            if (openNote != null && !openNote.isEmpty()) openNote(openNote);
         }
         // A deletion confirmed just before recreation (e.g. rotation
         // while the background delete runs) is finished by this

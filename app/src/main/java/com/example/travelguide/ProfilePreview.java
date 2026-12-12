@@ -1,0 +1,112 @@
+package com.example.travelguide;
+
+import java.util.List;
+
+/**
+ * Per-record preview decision for 「我的」 (issue #64, left icons from
+ * #66), kept pure so it is host-testable: the activity reads the newest
+ * device-local records off-thread and renders exactly these rows.
+ * Loading, empty and failed stay distinct; nothing is invented for a
+ * fresh install, and a failed read never presents stale rows.
+ */
+public final class ProfilePreview {
+    private ProfilePreview() {}
+
+    public static final int RECENT_LIMIT = 3;
+
+    public enum Kind {
+        HISTORY("历", "历史行程"),
+        SAVED("藏", "收藏地点"),
+        NOTE("记", "游记");
+
+        /** Left linear-icon glyph for every row of this category (#66). */
+        public final String glyph;
+        public final String label;
+
+        Kind(String glyph, String label) {
+            this.glyph = glyph;
+            this.label = label;
+        }
+    }
+
+    public enum State { LOADING, EMPTY, FAILED, ROWS }
+
+    public static final class Row {
+        public final String id;
+        public final String title;
+        public final String summary;
+        /** Full text revealed when this single row is expanded. */
+        public final String detail;
+
+        private Row(String id, String title, String summary, String detail) {
+            this.id = id;
+            this.title = title;
+            this.summary = summary;
+            this.detail = detail;
+        }
+    }
+
+    public static final class Section {
+        public final State state;
+        public final List<Row> rows;
+
+        private Section(State state, List<Row> rows) {
+            this.state = state;
+            this.rows = rows;
+        }
+
+        public static Section loading() {
+            return new Section(State.LOADING, List.of());
+        }
+
+        /** Newest {@link #RECENT_LIMIT} rows, in the order read. */
+        public static Section of(List<Row> newestFirst, boolean failed) {
+            if (failed) return new Section(State.FAILED, List.of());
+            if (newestFirst == null || newestFirst.isEmpty())
+                return new Section(State.EMPTY, List.of());
+            int end = Math.min(RECENT_LIMIT, newestFirst.size());
+            return new Section(State.ROWS, List.copyOf(newestFirst.subList(0, end)));
+        }
+    }
+
+    /** One expanded row per section; tapping the open row collapses it. */
+    public static String toggle(String expandedId, String tappedId) {
+        return tappedId != null && tappedId.equals(expandedId) ? null : tappedId;
+    }
+
+    public static Row history(long id, String title, String dateLabel, boolean demo,
+                              String snapshot, String preferences) {
+        String summary = dateLabel + (demo ? " · 本地示例" : "");
+        String detail = text(snapshot);
+        if (preferences != null && !preferences.trim().isEmpty())
+            detail += "\n\n偏好：" + preferences.trim();
+        return new Row(Long.toString(id),
+            fallback(title, "未命名行程").replace(" · ", " → "), summary, detail);
+    }
+
+    public static Row saved(String id, String name, String category,
+                            String address, String description) {
+        String summary = fallback(address, fallback(category, "收藏地点"));
+        String detail = text(description);
+        if (address != null && !address.trim().isEmpty())
+            detail = detail.isEmpty() ? address.trim() : detail + "\n\n" + address.trim();
+        if (detail.isEmpty()) detail = summary;
+        return new Row(id, fallback(name, "未命名地点"), summary, detail);
+    }
+
+    public static Row note(String id, String title, String body, String pinLabel,
+                           String dateLabel, boolean imported) {
+        String summary = (imported ? "收到的游记 · " : "") + dateLabel
+            + (pinLabel == null || pinLabel.trim().isEmpty() ? "" : " · " + pinLabel.trim());
+        String detail = body == null || body.trim().isEmpty() ? "（没有正文）" : body.trim();
+        return new Row(id, fallback(title, "未命名游记"), summary, detail);
+    }
+
+    private static String fallback(String value, String standIn) {
+        return value == null || value.trim().isEmpty() ? standIn : value.trim();
+    }
+
+    private static String text(String value) {
+        return value == null ? "" : value.trim();
+    }
+}
