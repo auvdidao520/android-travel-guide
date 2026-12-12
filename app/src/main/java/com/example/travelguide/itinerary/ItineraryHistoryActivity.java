@@ -32,14 +32,20 @@ public final class ItineraryHistoryActivity extends Activity {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final int PICK_IMPORT = 31, PICK_EXPORT = 32;
     private static final String PENDING_EXPORT = "history_pending_export";
+    private static final String PREPARING_EXPORT = "history_preparing_export";
     private static final String LOADED_OLDEST_ID = "history_loaded_oldest_id";
     private static final String LOADED_OLDEST_CREATED_AT = "history_loaded_oldest_created_at";
     private static final String HELD_EXPORT = "history_held_export";
     private static final String HELD_EXPORT_FAILED = "history_held_export_failed";
     private boolean legacy, importingOrExporting, loadingOlder;
     private List<DeviceItineraryStore.Entry> shown;
-    private int shownTotal = -1;
+    /** Trips older than the oldest shown; -1 while unknown. */
+    private int shownOlder = -1;
     private byte[] pendingExport;
+    // An export still being prepared (picker not yet shown), so rotation
+    // during preparation re-prepares the same trip instead of silently
+    // swallowing the tap (#342).
+    private HistoryPendingExport preparingExport;
     // A prepared export (or its failure) waiting for this page to come
     // back to the front before the picker/notice may show (#242).
     private final HistoryExportGate exportGate = new HistoryExportGate();
@@ -57,15 +63,23 @@ public final class ItineraryHistoryActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         legacy = getIntent().getBooleanExtra(LEGACY_ACCOUNT, false);
-        if (state != null && !legacy) {
-            pendingExport = state.getByteArray(PENDING_EXPORT);
+        if (state != null) {
+            // The expanded-range boundary rides in saved state for
+            // legacy history too (#351); export state is guest-only.
             restoredOldestId = state.getLong(LOADED_OLDEST_ID, -1);
             restoredOldestCreatedAt = state.getLong(LOADED_OLDEST_CREATED_AT);
+        }
+        if (state != null && !legacy) {
+            pendingExport = state.getByteArray(PENDING_EXPORT);
             heldExportFailed = state.getBoolean(HELD_EXPORT_FAILED);
             // A handoff held when the process died is still owed on
             // resume; without this the restored payload would block
             // every later import/export with no picker ever showing.
             if (state.getBoolean(HELD_EXPORT)) exportGate.prepared();
+            preparingExport = HistoryPendingExport.restore(state.getLong(PREPARING_EXPORT));
+            // A prepared payload already saved means the picker handoff
+            // owns the export; never prepare a second copy.
+            if (pendingExport != null) preparingExport = null;
         }
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
@@ -80,6 +94,10 @@ public final class ItineraryHistoryActivity extends Activity {
         setContentView(root);
         TravelUi.reveal(tabs, 3 * TravelUi.STAGGER_STEP_MS);
         render(null, "正在读取本机行程…", -1);
+        // Rotation during preparation: this instance re-prepares the
+        // same confirmed export; the destroyed instance drops its own
+        // payload, so the picker still opens at most once (#342).
+        if (preparingExport != null) prepareExport(preparingExport.tripId);
     }
 
     @Override protected void onResume() {
@@ -108,26 +126,35 @@ public final class ItineraryHistoryActivity extends Activity {
         // interval instead of only the newest page (#149). Nothing loaded
         // yet (first open) still reads just the first screen.
         List<DeviceItineraryStore.Entry> loaded = shown;
-        DeviceItineraryStore.Entry oldestLoaded = !legacy && loaded != null && !loaded.isEmpty()
+        DeviceItineraryStore.Entry oldestLoaded = loaded != null && !loaded.isEmpty()
             ? loaded.get(loaded.size() - 1) : null;
         // After recreation nothing is loaded yet; the restored boundary
         // (#239) stands in for the oldest loaded trip until the first
         // refresh lands and `shown` carries the interval again.
-        long boundaryId = oldestLoaded != null ? oldestLoaded.id
-            : !legacy ? restoredOldestId : -1;
+        long boundaryId = oldestLoaded != null ? oldestLoaded.id : restoredOldestId;
         long boundaryCreatedAt = oldestLoaded != null ? oldestLoaded.createdAt
             : restoredOldestCreatedAt;
         IO.execute(() -> {
             List<DeviceItineraryStore.Entry> values = null;
-            int total = -1;
+            int older = -1;
             Set<Long> layouts = Collections.emptySet();
             String message = "暂时无法读取本机行程。";
             try {
                 if (legacy) {
                     try (AccountStore account = new AccountStore(this)) {
                         values = new java.util.ArrayList<>();
-                        for (ItineraryEntry e : account.listItineraries())
-                            values.add(new DeviceItineraryStore.Entry(e.title, e.preferences, e.snapshot, e.demo, e.createdAt));
+                        // Same expanded-interval refresh as guest
+                        // history (#351): re-read from the oldest
+                        // loaded legacy trip, not just page one.
+                        List<ItineraryEntry> page = boundaryId > 0
+                            ? account.listItinerariesFrom(boundaryId)
+                            : account.listItineraries();
+                        for (ItineraryEntry e : page)
+                            values.add(new DeviceItineraryStore.Entry(e.id, e.title, e.preferences, e.snapshot, e.demo, e.createdAt));
+                        // Only trips below the oldest shown are
+                        // "older"; a newer save meanwhile is not (#336).
+                        older = values.isEmpty() ? 0 : account.countItinerariesBefore(
+                            values.get(values.size() - 1).id);
                         message = "这个旧账号还没有历史行程。";
                     }
                 } else {
@@ -135,7 +162,8 @@ public final class ItineraryHistoryActivity extends Activity {
                         values = boundaryId >= 0
                             ? store.listLoadedFrom(boundaryId, boundaryCreatedAt)
                             : store.list();
-                        total = store.count();
+                        older = values.isEmpty() ? 0
+                            : store.countOlderThan(values.get(values.size() - 1));
                         // The schedule flags only label the cards; their
                         // failure must not hide a list that read fine.
                         // Null marks the state unknown (#225).
@@ -152,12 +180,12 @@ public final class ItineraryHistoryActivity extends Activity {
             }
             List<DeviceItineraryStore.Entry> display = values;
             String empty = message;
-            int displayTotal = total;
+            int displayOlder = older;
             Set<Long> knownSchedules = layouts;
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
                     scheduled = knownSchedules;
-                    render(display, empty, displayTotal);
+                    render(display, empty, displayOlder);
                 }
             });
         });
@@ -169,9 +197,9 @@ public final class ItineraryHistoryActivity extends Activity {
      * returning from a detail page (#149). Restored once the new content
      * has laid out; ScrollView clamps if deletions shrank the list.
      */
-    private void render(List<DeviceItineraryStore.Entry> entries, String empty, int total) {
+    private void render(List<DeviceItineraryStore.Entry> entries, String empty, int older) {
         int parkedY = scrollView == null ? 0 : scrollView.getScrollY();
-        renderContent(entries, empty, total);
+        renderContent(entries, empty, older);
         if (parkedY > 0 && scrollView != null) {
             scrollView.getViewTreeObserver().addOnGlobalLayoutListener(
                 new ViewTreeObserver.OnGlobalLayoutListener() {
@@ -183,9 +211,9 @@ public final class ItineraryHistoryActivity extends Activity {
         }
     }
 
-    private void renderContent(List<DeviceItineraryStore.Entry> entries, String empty, int total) {
+    private void renderContent(List<DeviceItineraryStore.Entry> entries, String empty, int older) {
         shown = entries;
-        shownTotal = total;
+        shownOlder = older;
         list.removeAllViews();
         // Shared glass back disc (#46), same as notes and route pages.
         LinearLayout titleRow = new LinearLayout(this);
@@ -325,9 +353,9 @@ public final class ItineraryHistoryActivity extends Activity {
             row.addView(card, cardSpace);
             add(row, position == 0 ? 18 : 14);
         }
-        if (!legacy && total > entries.size()) {
+        if (older > 0) {
             Button more = new Button(this);
-            more.setText("加载更早行程（还有 " + (total - entries.size()) + " 份）");
+            more.setText("加载更早行程（还有 " + older + " 份）");
             more.setTextSize(13);
             TravelUi.soften(this, more, 0x8cd9ecec, TravelUi.BLUE, 16);
             more.setOnClickListener(v -> loadOlder());
@@ -339,18 +367,29 @@ public final class ItineraryHistoryActivity extends Activity {
 
     /** Appends the next older page; cursor paging keeps rows stable (issue #98). */
     private void loadOlder() {
-        if (legacy || loadingOlder || shown == null || shown.isEmpty()) return;
+        if (loadingOlder || shown == null || shown.isEmpty()) return;
         loadingOlder = true;
         List<DeviceItineraryStore.Entry> shownAtStart = shown;
-        int totalAtStart = shownTotal;
+        int olderAtStart = shownOlder;
         DeviceItineraryStore.Entry cursor = shownAtStart.get(shownAtStart.size() - 1);
         IO.execute(() -> {
             List<DeviceItineraryStore.Entry> page = null;
-            int total = totalAtStart;
+            int olderRemaining = olderAtStart;
             Set<Long> layouts = scheduled;
-            try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
+            if (legacy) {
+                // Legacy paging stays inside the active account and
+                // never touches the guest database (#351).
+                try (AccountStore account = new AccountStore(this)) {
+                    page = new ArrayList<>();
+                    for (ItineraryEntry e : account.listItinerariesBefore(cursor.id))
+                        page.add(new DeviceItineraryStore.Entry(e.id, e.title, e.preferences, e.snapshot, e.demo, e.createdAt));
+                    olderRemaining = page.isEmpty() ? 0
+                        : account.countItinerariesBefore(page.get(page.size() - 1).id);
+                } catch (RuntimeException ignored) { /* Keep the page already shown. */ }
+            } else try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 page = store.listBefore(cursor);
-                total = store.count();
+                olderRemaining = page.isEmpty() ? 0
+                    : store.countOlderThan(page.get(page.size() - 1));
                 try {
                     layouts = ItineraryDayStore.savedIds(store);
                 } catch (RuntimeException unreadable) {
@@ -358,7 +397,7 @@ public final class ItineraryHistoryActivity extends Activity {
                 }
             } catch (RuntimeException ignored) { /* Keep the page already shown. */ }
             List<DeviceItineraryStore.Entry> older = page;
-            int displayTotal = total;
+            int displayOlder = olderRemaining;
             Set<Long> knownSchedules = layouts;
             runOnUiThread(() -> {
                 loadingOlder = false;
@@ -372,10 +411,7 @@ public final class ItineraryHistoryActivity extends Activity {
                 scheduled = knownSchedules;
                 List<DeviceItineraryStore.Entry> merged = new ArrayList<>(shown);
                 merged.addAll(older);
-                // An empty page means the oldest trip is already shown, even if
-                // a newer save meanwhile raised the total above the shown count.
-                render(merged, "还没有保存过行程。",
-                    older.isEmpty() ? merged.size() : displayTotal);
+                render(merged, "还没有保存过行程。", displayOlder);
             });
         });
     }
@@ -417,6 +453,8 @@ public final class ItineraryHistoryActivity extends Activity {
 
     private void prepareExport(long id) {
         if (legacy || importingOrExporting || pendingExport != null) return;
+        preparingExport = HistoryPendingExport.begin(id);
+        if (preparingExport == null) return;
         importingOrExporting = true;
         IO.execute(() -> {
             byte[] data = null;
@@ -442,6 +480,9 @@ public final class ItineraryHistoryActivity extends Activity {
             runOnUiThread(() -> {
                 if (!active()) return;
                 importingOrExporting = false;
+                // Preparation finished here: the payload (or failure)
+                // below is the saved state from now on, not the id.
+                preparingExport = null;
                 // The user may have opened another trip while this was
                 // preparing: hold the picker (or the failure notice)
                 // until the history page is in front again instead of
@@ -546,12 +587,14 @@ public final class ItineraryHistoryActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         if (pendingExport != null) state.putByteArray(PENDING_EXPORT, pendingExport);
+        if (preparingExport != null) state.putLong(PREPARING_EXPORT, preparingExport.tripId);
         // Held = prepared but not yet launched; a picker already
         // showing is not held, its result clears the payload instead.
         state.putBoolean(HELD_EXPORT, exportGate.held());
         state.putBoolean(HELD_EXPORT_FAILED, heldExportFailed);
-        if (!legacy) {
-            // Keep the expanded range across recreation (#239): save the
+        {
+            // Keep the expanded range across recreation (#239, legacy
+            // #351): save the
             // oldest loaded trip as the boundary; before the first
             // refresh lands, re-save the restored boundary untouched.
             List<DeviceItineraryStore.Entry> loaded = shown;

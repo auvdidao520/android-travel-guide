@@ -90,6 +90,10 @@ final class NoteExchange {
         String json = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
                 .decode(ByteBuffer.wrap(buffer.toByteArray())).toString();
+        // Windows editors may re-save as UTF-8 with BOM (#228): ignore
+        // exactly one leading mark, as itinerary import already does.
+        // A second mark, malformed UTF-8 and bad fields stay rejected.
+        if (json.startsWith("\uFEFF")) json = json.substring(1);
         Parser parser = new Parser(json);
         parser.expect('{');
         String title = null, body = null, place = null;

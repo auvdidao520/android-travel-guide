@@ -39,6 +39,9 @@ public final class AccountActivity extends Activity {
     private static final String GUEST_REGISTRATION = "guest_registration";
     private static final String GUEST_USERNAME = "guest_username";
     private static final String GUEST_NICKNAME = "guest_nickname";
+    private static final String NICKNAME_ACCOUNT = "nickname_account";
+    private static final String NICKNAME_SAVED = "nickname_saved";
+    private static final String NICKNAME_DRAFT = "nickname_draft";
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private AccountStore store;
@@ -58,6 +61,10 @@ public final class AccountActivity extends Activity {
     private EditText nicknameField;
     private long nicknameAccountId = -1;
     private String nicknameSaved;
+    // Unsaved nickname text as restored from saved state, before the
+    // profile first renders in a recreated instance (#345). While a
+    // field is visible its live text is authoritative instead.
+    private String nicknameDraftText;
 
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
@@ -67,6 +74,13 @@ public final class AccountActivity extends Activity {
             guestDraft = GuestDraft.of(savedState.getBoolean(GUEST_REGISTRATION),
                     savedState.getString(GUEST_USERNAME),
                     savedState.getString(GUEST_NICKNAME));
+            // Unsaved profile nickname (#345): the whole draft triple
+            // rides in saved state so rotation does not revert the
+            // field to the stored nickname. Resolve still refuses to
+            // show it for a different account.
+            nicknameAccountId = savedState.getLong(NICKNAME_ACCOUNT, -1);
+            nicknameSaved = savedState.getString(NICKNAME_SAVED);
+            nicknameDraftText = savedState.getString(NICKNAME_DRAFT);
         }
 
         ScrollView scroll = new ScrollView(this);
@@ -98,6 +112,13 @@ public final class AccountActivity extends Activity {
         out.putBoolean(GUEST_REGISTRATION, guestDraft.registration);
         out.putString(GUEST_USERNAME, guestDraft.username);
         out.putString(GUEST_NICKNAME, guestDraft.nickname);
+        // Capture the visible field's live text; before the profile
+        // renders in a recreated instance, keep the restored text so
+        // a second rotation does not lose it either (#345).
+        if (nicknameField != null) nicknameDraftText = nicknameField.getText().toString();
+        out.putLong(NICKNAME_ACCOUNT, nicknameAccountId);
+        out.putString(NICKNAME_SAVED, nicknameSaved);
+        out.putString(NICKNAME_DRAFT, nicknameDraftText);
         super.onSaveInstanceState(out);
     }
 
@@ -122,6 +143,7 @@ public final class AccountActivity extends Activity {
         nicknameField = null;
         nicknameAccountId = -1;
         nicknameSaved = null;
+        nicknameDraftText = null;
         page.removeAllViews();
         hero(registration ? "注册本机账号" : "登录本机账号");
         form = TravelUi.card(this);
@@ -165,7 +187,8 @@ public final class AccountActivity extends Activity {
         enterPage(registration ? "register" : "login");
     }
 
-    private void showProfile(AccountStore.Account account, Bitmap avatar) {
+    private void showProfile(AccountStore.Account account, Bitmap avatar,
+                             boolean avatarFailed) {
         showingGuest = false;
         // Signed in: the guest draft has served its purpose, so a later
         // logout returns to a blank login, not the old registration.
@@ -195,17 +218,22 @@ public final class AccountActivity extends Activity {
             image.setClipToOutline(true);
             form.addView(image, new LinearLayout.LayoutParams(dp(96), dp(96)));
         } else {
-            addText("尚未设置头像", 15);
+            // A failed re-read is not "no avatar set" (#236): the saved
+            // avatar may exist, it just could not be loaded for this draw.
+            addText(avatarFailed ? "头像暂时无法读取，已显示默认头像" : "尚未设置头像", 15);
         }
         addButton("选择头像", false, v -> pickAvatar(account.id));
         addText("账号：" + account.username, 15);
         EditText nickname = field("昵称", InputType.TYPE_CLASS_TEXT, 48);
-        nickname.setText(NicknameDraft.resolve(account.id, account.nickname,
+        String shownNickname = NicknameDraft.resolve(account.id, account.nickname,
                 nicknameAccountId, nicknameSaved,
-                nicknameField == null ? null : nicknameField.getText().toString()));
+                nicknameField == null ? nicknameDraftText
+                        : nicknameField.getText().toString());
+        nickname.setText(shownNickname);
         nicknameField = nickname;
         nicknameAccountId = account.id;
         nicknameSaved = account.nickname;
+        nicknameDraftText = shownNickname;
         addButton("保存昵称", true, v -> {
             String input = nickname.getText().toString();
             submit(() -> store.updateNickname(account.id, input), "昵称已保存。");
@@ -265,6 +293,8 @@ public final class AccountActivity extends Activity {
             String failure = null;
             AccountStore.Account account = null;
             Bitmap avatar = null;
+            boolean avatarFailed = false;
+            boolean refreshFailed = false;
             try {
                 work.run();
             } catch (AccountStore.AccountException e) {
@@ -275,14 +305,29 @@ public final class AccountActivity extends Activity {
             }
             try {
                 account = store.getActiveAccount();
-                if (account != null) avatar = store.loadAvatar(account.id);
-            } catch (IOException | AccountStore.AccountException | RuntimeException e) {
+            } catch (RuntimeException e) {
                 Log.w(TAG, "Could not refresh local profile", e);
-                if (failure == null) failure = "暂时无法读取个人资料，请重试。";
+                refreshFailed = true;
+            }
+            if (account != null) {
+                // The avatar is optional decoration for the redraw: its
+                // re-read failing must not mask a save that already
+                // landed, nor hide the profile itself (#236).
+                try {
+                    avatar = store.loadAvatar(account.id);
+                } catch (IOException | AccountStore.AccountException | RuntimeException e) {
+                    Log.w(TAG, "Could not reload avatar", e);
+                    avatarFailed = true;
+                }
             }
             AccountStore.Account current = account;
             Bitmap currentAvatar = avatar;
-            String error = failure;
+            boolean currentAvatarFailed = avatarFailed;
+            boolean workFailed = failure != null;
+            boolean profileRefreshFailed = refreshFailed;
+            // Write result and refresh result stay separate (#236).
+            String error = ProfileCard.resultMessage(
+                    failure, successMessage, avatarFailed, refreshFailed);
             runOnUiThread(() -> {
                 pending--;
                 if (isDestroyed() || isFinishing()) {
@@ -290,8 +335,8 @@ public final class AccountActivity extends Activity {
                     return;
                 }
                 if (current != null) {
-                    showProfile(current, currentAvatar);
-                } else if (error == null || !showingGuest) {
+                    showProfile(current, currentAvatar, currentAvatarFailed);
+                } else if ((!workFailed && !profileRefreshFailed) || !showingGuest) {
                     // Keep registration fields when a validation error
                     // occurs; otherwise reopen the form the user was on,
                     // including a registration restored after recreation.
@@ -301,7 +346,6 @@ public final class AccountActivity extends Activity {
                 busy = pending > 0;
                 setControlsEnabled(!busy);
                 if (error != null) showToast(error);
-                else if (successMessage != null) showToast(successMessage);
             });
         });
     }

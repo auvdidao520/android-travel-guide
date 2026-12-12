@@ -41,6 +41,57 @@ final class ItineraryDays {
         }
     }
 
+    /**
+     * Unconfirmed edit-day dialog input (#357): which day (or -1 for
+     * a new one), the name as typed so far, and the picked date.
+     * Kept apart from the applied draft so recreation can reopen the
+     * same form without applying or saving anything; only the
+     * dialog's confirm turns it into a {@link Day}. A blank name is
+     * a legitimate in-progress state, validated on confirm as before.
+     */
+    static final class DayEditDraft {
+        final int index;
+        final String name;
+        final LocalDate date;
+
+        DayEditDraft(int index, String name, LocalDate date) {
+            if (index < -1 || name == null || name.length() > MAX_NAME
+                    || (date != null && (date.getYear() < 1900 || date.getYear() > 2200)))
+                throw new IllegalArgumentException("Invalid day edit draft");
+            this.index = index;
+            this.name = name;
+            this.date = date;
+        }
+
+        /** index;epochDay-or-empty;nameLength;name -- length-prefixed
+         *  so any typed name round-trips verbatim. */
+        String encode() {
+            return index + ";" + (date == null ? "" : date.toEpochDay())
+                + ";" + name.length() + ";" + name;
+        }
+
+        /** Null for absent/corrupt saved state: reopen nothing. */
+        static DayEditDraft decode(String encoded) {
+            if (encoded == null) return null;
+            try {
+                int first = encoded.indexOf(';');
+                int second = first < 0 ? -1 : encoded.indexOf(';', first + 1);
+                int third = second < 0 ? -1 : encoded.indexOf(';', second + 1);
+                if (third < 0) return null;
+                int index = Integer.parseInt(encoded.substring(0, first));
+                String epoch = encoded.substring(first + 1, second);
+                int length = Integer.parseInt(encoded.substring(second + 1, third));
+                String name = encoded.substring(third + 1);
+                if (name.length() != length) return null;
+                LocalDate date = epoch.isEmpty() ? null
+                    : LocalDate.ofEpochDay(Long.parseLong(epoch));
+                return new DayEditDraft(index, name, date);
+            } catch (RuntimeException corrupt) {
+                return null;
+            }
+        }
+    }
+
     private ItineraryDays(List<Day> days, ItineraryRoute route) {
         if (days.isEmpty() || days.size() > MAX_DAYS) throw new IllegalArgumentException("Day count");
         List<String> expected = new ArrayList<>();
@@ -129,6 +180,35 @@ final class ItineraryDays {
             }
         }
         return Collections.unmodifiableList(ordered);
+    }
+
+    /**
+     * Display label per stop id for map pins and timeline nodes
+     * (#356). With a saved multi-day layout the label is
+     * day-within-day ("1-2" = day 1, second stop) in the layout's
+     * order, never the original route position: numbering by route
+     * order sent the reader to a next-day stop before finishing
+     * today. No layout or a single day keeps plain sequence numbers.
+     * A layout that exists but could not be read claims no number
+     * ("?") instead of falling back to route order.
+     */
+    static java.util.Map<String, String> stopLabels(
+            ItineraryRoute route, ItineraryDays days, boolean layoutUnknown) {
+        java.util.Map<String, String> labels = new java.util.LinkedHashMap<>();
+        if (layoutUnknown) {
+            for (ItineraryRoute.Stop stop : route.stops()) labels.put(stop.id, "?");
+        } else if (days == null || days.days.size() <= 1) {
+            int number = 0;
+            for (ItineraryRoute.Stop stop : route.stops())
+                labels.put(stop.id, Integer.toString(++number));
+        } else {
+            for (int day = 0; day < days.days.size(); day++) {
+                List<String> ids = days.days.get(day).stopIds;
+                for (int within = 0; within < ids.size(); within++)
+                    labels.put(ids.get(within), (day + 1) + "-" + (within + 1));
+            }
+        }
+        return java.util.Collections.unmodifiableMap(labels);
     }
 
     int dayOf(String id) {

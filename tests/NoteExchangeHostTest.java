@@ -44,6 +44,18 @@ public final class NoteExchangeHostTest {
         same("Test", read(VALID).content.title);
         same(null, read(VALID).place);
         same("Body", read(" \r\n" + VALID + "\t").content.body);
+        // Issue #228: Windows "UTF-8 with BOM" re-save adds EF BB BF only.
+        byte[] bom = new byte[]{(byte) 0xef, (byte) 0xbb, (byte) 0xbf};
+        byte[] plain = VALID.replace("Test", "西湖").getBytes(StandardCharsets.UTF_8);
+        byte[] withBom = new byte[bom.length + plain.length];
+        System.arraycopy(bom, 0, withBom, 0, bom.length);
+        System.arraycopy(plain, 0, withBom, bom.length, plain.length);
+        same("西湖", read(withBom).content.title);
+        // Only one leading BOM is ignored; a second stays malformed.
+        byte[] doubleBom = new byte[bom.length + withBom.length];
+        System.arraycopy(bom, 0, doubleBom, 0, bom.length);
+        System.arraycopy(withBom, 0, doubleBom, bom.length, withBom.length);
+        rejected(doubleBom);
         same("🗺", read(VALID.replace("Test", "\\uD83D\\uDDFA")).content.title);
         same("http://example.org/guide", read(VALID.replace("Body", "http://example.org/guide")).content.body);
 

@@ -40,7 +40,14 @@ public final class PlacesMapActivity extends Activity {
     private TextView status;
     private FrameLayout mapSurface;
     private View consentWrap;
+    private View retryWrap;
     private boolean resumed;
+    // Load generation (#348): bumped on every (re)load and on
+    // destroy, so a late callback from a superseded MapView is
+    // ignored instead of overwriting the reload in progress.
+    private int mapGeneration;
+    private boolean mapLoaded;
+    private final Runnable loadTimeout = this::slowLoad;
     private ArrayList<String> names, labels, ids;
     private static final String STATE_PICKER_SELECTION = "places_map_picker_selection";
     // Unsubmitted picker checks (place IDs), saved across recreation (#241).
@@ -142,10 +149,10 @@ public final class PlacesMapActivity extends Activity {
             0xe60a6e7e, TravelUi.WHITE, v -> openExternal(0));
         external.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         actions.addView(external, new LinearLayout.LayoutParams(0, -2, 1));
+        Button[] itineraryHolder = new Button[1];
         Button itinerary = glassPill("AI 行程", TravelUi.BLUE,
-            // labels already carries each place's address (marker snippet).
-            v -> ItineraryActivity.chooseFrom(this, names, ids, labels, routeCandidates(),
-                    pickerSelection));
+            v -> openPlanner(itineraryHolder[0]));
+        itineraryHolder[0] = itinerary;
         itinerary.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         LinearLayout.LayoutParams itineraryParams = new LinearLayout.LayoutParams(-2, -2);
         itineraryParams.leftMargin = dp(10);
@@ -189,6 +196,63 @@ public final class PlacesMapActivity extends Activity {
         TravelUi.soften(this, button, bg, fg, 20);
         button.setOnClickListener(action);
         return button;
+    }
+
+    /**
+     * AI itinerary entry (#331). This page may hold a single saved
+     * place, which alone can never fill the three-stop picker; when
+     * the page's own plannable points are short of three, supplement
+     * them from the saved places (deduped by id, this page's places
+     * pre-checked) so the user can actually complete the selection
+     * here. A read failure is named, never silently treated as "no
+     * saved places"; a genuinely short saved list still reaches the
+     * picker's own three-stop explanation. No place is invented and
+     * the single-point map framing is untouched.
+     */
+    private void openPlanner(Button trigger) {
+        ArrayList<ItineraryRoute.Stop> own = routeCandidates();
+        if (own.size() >= 3) {
+            // labels already carries each place's address (marker snippet).
+            ItineraryActivity.chooseFrom(this, names, ids, labels, routeCandidates(),
+                    pickerSelection);
+            return;
+        }
+        if (trigger != null) trigger.setEnabled(false);
+        new Thread(() -> {
+            List<Place> saved = null;
+            try { saved = SavedPlaceLinks.savedWithCoordinates(this); }
+            catch (Exception failed) { /* named below, not an empty list */ }
+            List<Place> supplement = saved;
+            runOnUiThread(() -> {
+                if (trigger != null) trigger.setEnabled(true);
+                if (isFinishing() || isDestroyed()) return;
+                if (supplement == null) {
+                    Toast.makeText(this, "无法读取收藏，暂时不能补选地点。",
+                        Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                ArrayList<String> allNames = new ArrayList<>(names);
+                ArrayList<String> allIds = new ArrayList<>(ids == null ? List.of() : ids);
+                ArrayList<String> allLabels = new ArrayList<>(labels);
+                ArrayList<ItineraryRoute.Stop> stops = new ArrayList<>(own);
+                for (Place place : supplement) {
+                    if (allIds.contains(place.id)) continue;
+                    allNames.add(place.name);
+                    allIds.add(place.id);
+                    allLabels.add(place.demo ? "本地示例" : place.address);
+                    ItineraryRoute.Stop stop = place.routeStop();
+                    if (stop != null) stops.add(stop);
+                }
+                // The place this map is about starts checked, so
+                // supplementing never drops it from the trip.
+                for (ItineraryRoute.Stop stop : own) {
+                    if (!pickerSelection.contains(stop.id) && pickerSelection.size() < 3)
+                        pickerSelection.add(stop.id);
+                }
+                ItineraryActivity.chooseFrom(this, allNames, allIds, allLabels, stops,
+                        pickerSelection);
+            });
+        }).start();
     }
 
     private ArrayList<ItineraryRoute.Stop> routeCandidates() {
@@ -241,6 +305,54 @@ public final class PlacesMapActivity extends Activity {
         bottomBar.addView(consentWrap, 0, params);
     }
 
+    /** In-place retry after a load timeout (#348); external open stays. */
+    private void addRetryButton() {
+        if (page.findViewWithTag("amapRetry") != null) return;
+        Button button = pill("重试加载地图", 0x00ffffff, TravelUi.BLUE, v -> retryMap());
+        button.setTag("amapRetry");
+        button.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+        button.setMinHeight(dp(44));
+        button.setPadding(dp(18), 0, dp(18), 0);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(44));
+        params.gravity = Gravity.END;
+        params.bottomMargin = dp(10);
+        retryWrap = TravelUi.glassWrap(this, mapSurface, button, 22);
+        bottomBar.addView(retryWrap, 0, params);
+    }
+
+    private void removeRetryButton() {
+        if (retryWrap != null) {
+            bottomBar.removeView(retryWrap);
+            retryWrap = null;
+        }
+    }
+
+    private void retryMap() {
+        if (page != null) page.removeCallbacks(loadTimeout);
+        removeRetryButton();
+        MapView old = mapView;
+        mapView = null;
+        if (old != null) {
+            mapSurface.removeView(old);
+            try { old.onDestroy(); } catch (RuntimeException | LinkageError ignored) { }
+        }
+        initMap(null);
+    }
+
+    /** The SDK never reported loaded within the finite wait (#348). */
+    private void slowLoad() {
+        if (mapLoaded || mapView == null || isDestroyed() || !resumed) return;
+        status.setText("应用内地图加载超时，底图暂不可用。可重试，或在高德地图打开。");
+        addRetryButton();
+    }
+
+    private void scheduleLoadTimeout() {
+        if (page == null) return;
+        page.removeCallbacks(loadTimeout);
+        if (resumed && !mapLoaded && mapView != null)
+            page.postDelayed(loadTimeout, PlacesMapCamera.LOAD_WAIT_MS);
+    }
+
     private void initMap(Bundle state) {
         if (mapView != null) return;
         // A non-null state alone is not a restored camera: recreation
@@ -261,23 +373,38 @@ public final class PlacesMapActivity extends Activity {
                 consentWrap = null;
             }
             status.setText("正在加载应用内高德地图 · " + names.size() + " 个点");
+            final int generation = ++mapGeneration;
+            mapLoaded = false;
+            scheduleLoadTimeout();
             map.setOnMapLoadedListener(() -> {
-                if (mapView == null || isDestroyed()) return;
-                status.setText("高德地图标记 · " + names.size() + " 个点");
+                if (mapView == null || isDestroyed()
+                        || !PlacesMapCamera.isCurrentLoad(generation, mapGeneration)) return;
+                mapLoaded = true;
+                if (page != null) page.removeCallbacks(loadTimeout);
+                removeRetryButton();
                 LatLngBounds.Builder bounds = LatLngBounds.builder();
                 LatLng first = null;
                 boolean hasDifferentPoint = false;
+                int drawn = 0;
                 for (int i = 0; i < names.size(); i++) {
                     LatLng point = new LatLng(coords[i * 2 + 1], coords[i * 2]);
+                    // Glass pin drawn in code; title/snippet and tap semantics unchanged.
+                    // addMarker returns null when the SDK fails to draw
+                    // (#347): only drawn markers count, frame the
+                    // camera, and may be claimed in the header. The
+                    // place data itself stays for the other actions.
+                    if (map.addMarker(new MarkerOptions().position(point).title(names.get(i))
+                        .snippet(labels.get(i)).anchor(0.5f, 1f)
+                        .icon(BitmapDescriptorFactory.fromBitmap(
+                            GlassDetails.glassPin(this, null, names.size() == 1)))) == null) {
+                        continue;
+                    }
+                    drawn++;
                     if (first == null) first = point;
                     else if (!first.equals(point)) hasDifferentPoint = true;
                     bounds.include(point);
-                    // Glass pin drawn in code; title/snippet and tap semantics unchanged.
-                    map.addMarker(new MarkerOptions().position(point).title(names.get(i))
-                        .snippet(labels.get(i)).anchor(0.5f, 1f)
-                        .icon(BitmapDescriptorFactory.fromBitmap(
-                            GlassDetails.glassPin(this, null, names.size() == 1))));
                 }
+                status.setText(PlacesMapCamera.markerStatus(drawn, names.size()));
                 // Markers redraw on every load; the camera only moves
                 // on a cold start. After recreation the MapView has
                 // restored the user's centre/zoom and moving again
@@ -290,9 +417,12 @@ public final class PlacesMapActivity extends Activity {
                     map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(), 64));
                 else if (move == PlacesMapCamera.InitialMove.SINGLE_POINT && first != null)
                     map.moveCamera(CameraUpdateFactory.newLatLngZoom(first, 15f));
-                cameraPositioned = true;
+                // Nothing drawn is not a positioned view: a later
+                // load may still draw and must frame then (#347).
+                if (drawn > 0) cameraPositioned = true;
             });
         } catch (RuntimeException | LinkageError e) {
+            if (page != null) page.removeCallbacks(loadTimeout);
             if (mapView != null) {
                 mapSurface.removeView(mapView);
                 try { mapView.onDestroy(); } catch (RuntimeException | LinkageError ignored) { }
@@ -313,8 +443,18 @@ public final class PlacesMapActivity extends Activity {
         catch (ActivityNotFoundException e) { Toast.makeText(this, "没有可打开高德地图的应用", Toast.LENGTH_SHORT).show(); }
     }
 
-    @Override protected void onResume() { super.onResume(); resumed = true; if (mapView != null) mapView.onResume(); }
-    @Override protected void onPause() { resumed = false; if (mapView != null) mapView.onPause(); super.onPause(); }
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (mapView != null) mapView.onResume();
+        scheduleLoadTimeout();
+    }
+    @Override protected void onPause() {
+        resumed = false;
+        if (page != null) page.removeCallbacks(loadTimeout);
+        if (mapView != null) mapView.onPause();
+        super.onPause();
+    }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putStringArrayList(STATE_PICKER_SELECTION, new ArrayList<>(pickerSelection));
         super.onSaveInstanceState(state);
@@ -327,5 +467,10 @@ public final class PlacesMapActivity extends Activity {
             state.putBoolean(KEY_CAMERA_POSITIONED, cameraPositioned);
         }
     }
-    @Override protected void onDestroy() { if (mapView != null) mapView.onDestroy(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        mapGeneration++;
+        if (page != null) page.removeCallbacks(loadTimeout);
+        if (mapView != null) mapView.onDestroy();
+        super.onDestroy();
+    }
 }
