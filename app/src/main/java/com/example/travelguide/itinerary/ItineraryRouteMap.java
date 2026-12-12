@@ -1,6 +1,7 @@
 package com.example.travelguide.itinerary;
 
 import android.app.Activity;
+import android.os.Bundle;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Outline;
@@ -45,15 +46,22 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     // which owns the layout, so pins never renumber by route order.
     private java.util.Map<String, String> labels = java.util.Map.of();
     private boolean resumed, ready, closed;
+    private static final String MAP_STATE = "history_route_map";
+    // SDK map state from the previous instance (camera included) and
+    // whether the first draw still owes it an un-refitted frame (#340).
+    private final Bundle restoredMapState;
+    private boolean cameraRestoredPending;
     private final Runnable timeout = () -> {
         if (!ready && !closed) stateText("地图尚未加载，可先编辑下方站点。");
     };
 
     private final RadioButton walkButton, driveButton;
 
-    ItineraryRouteMap(Activity activity) {
+    ItineraryRouteMap(Activity activity, Bundle savedState) {
         super(activity);
         host = activity;
+        restoredMapState = savedState == null ? null : savedState.getBundle(MAP_STATE);
+        cameraRestoredPending = restoredMapState != null;
         // Lake-wash backdrop under the map; rounded sheet-like corners.
         setBackground(TravelUi.mapBackdrop());
         setClipToOutline(true);
@@ -202,7 +210,7 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
             // and surface punch-through.
             TextureMapView view = new TextureMapView(host);
             mapView = view;
-            view.onCreate(null);
+            view.onCreate(restoredMapState);
             // Keep vertical map drags from being stolen by the surrounding ScrollView.
             view.setOnTouchListener((v, event) -> {
                 if (v.getParent() != null) {
@@ -231,7 +239,21 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         }
     }
 
+    /** Carries the SDK camera across recreation, like the home map. */
+    void saveMap(Bundle state) {
+        if (mapView == null) return;
+        Bundle saved = new Bundle();
+        mapView.onSaveInstanceState(saved);
+        state.putBundle(MAP_STATE, saved);
+    }
+
     private void draw(boolean fit) {
+        // First draw after recreation keeps the restored camera; only
+        // a first open (no saved state) frames the whole route (#340).
+        if (cameraRestoredPending) {
+            cameraRestoredPending = false;
+            fit = false;
+        }
         try {
             var map = mapView.getMap();
             map.clear();

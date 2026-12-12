@@ -48,6 +48,34 @@ final class MapPinCodec {
     }
 
     /**
+     * Whether two local markers are the same marker (#327). Identity
+     * is the marker itself -- one-line name, note and coordinates --
+     * not the stored id: pins saved before #219 hashed the raw
+     * multi-line name into their id, so re-importing the same file
+     * after the upgrade minted a second id for the same place. The
+     * display cleaning stays; dedupe compares the cleaned form on
+     * both sides, so the pre-upgrade record (and any note/visit
+     * links to its id) is kept and nothing is inserted twice. A
+     * network POI is never the same marker as a local pin.
+     */
+    static boolean isLocalMarker(Place place) {
+        return place != null && place.id.startsWith(ID_PREFIX);
+    }
+
+    static boolean sameMarker(Place a, Place b) {
+        if (a == null || b == null) return false;
+        if (!isLocalMarker(a) || !isLocalMarker(b)) return false;
+        if (!a.hasCoordinates() || !b.hasCoordinates()) return false;
+        return oneLine(a.name).equals(oneLine(b.name))
+            && a.description.trim().equals(b.description.trim())
+            && a.latitude == b.latitude && a.longitude == b.longitude;
+    }
+
+    private static String oneLine(String name) {
+        return name == null ? "" : name.replaceAll("[\\s\\p{Cc}]+", " ").trim();
+    }
+
+    /**
      * Detail-page source line. Hand-added and file-imported markers share
      * the local {@code pin:} id namespace, so neither is an Amap search
      * result; only network POI ids keep the Amap search source. The GCJ-02
