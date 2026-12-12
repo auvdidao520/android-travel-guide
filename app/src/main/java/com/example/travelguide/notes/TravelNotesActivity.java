@@ -78,6 +78,7 @@ public final class TravelNotesActivity extends Activity {
     private Draft draft;
     private PendingPhotoImport pendingPhotos;
     private PendingNoteDelete pendingDelete;
+    private PendingNoteSave pendingSave;
     private String pendingExport;
     private boolean busy;
     private int generation;
@@ -167,6 +168,24 @@ public final class TravelNotesActivity extends Activity {
         pendingDelete = savedState == null ? null
                 : PendingNoteDelete.restore(savedState.getString("pendingDelete"));
         if (pendingDelete != null) runDelete();
+        // A save submitted just before recreation (e.g. rotation while
+        // the background write runs) is finished by this instance: the
+        // editor stays busy and returns to the list on success, so
+        // already-submitted content is never offered as unsaved changes
+        // to discard. A confirmed deletion wins if both somehow appear.
+        Bundle savedSave = savedState == null ? null : savedState.getBundle("pendingSave");
+        if (savedSave != null && pendingDelete == null) {
+            PendingNoteSave restored = PendingNoteSave.restore(
+                    savedSave.getString("noteId"), savedSave.getBoolean("existing"),
+                    savedSave.getString("title"), savedSave.getString("body"),
+                    savedSave.getString("pinId"), savedSave.getString("pinLabel"),
+                    savedSave.getStringArrayList("photos"));
+            if (restored != null && draft != null && !draft.imported
+                    && restored.belongsTo(draft.id)) {
+                pendingSave = restored;
+                runSave();
+            }
+        }
         // Photos picked just before recreation (e.g. rotation during the
         // background copy) are re-imported into the restored draft; the
         // destroyed instance only cleans up its own copies. If the saved
@@ -178,11 +197,11 @@ public final class TravelNotesActivity extends Activity {
                     savedImport.getString("draftId"),
                     savedImport.getStringArrayList("uris"),
                     savedImport.getBoolean("overflow"), NotesStore.MAX_PHOTOS);
-            if (restored != null && pendingDelete == null && draft != null && !draft.imported
+            if (restored != null && pendingDelete == null && pendingSave == null && draft != null && !draft.imported
                     && restored.belongsTo(draft.id)) {
                 pendingPhotos = restored;
                 startPhotoImport(restored);
-            } else if (restored != null && pendingDelete == null) {
+            } else if (restored != null && pendingDelete == null && pendingSave == null) {
                 toast("未能恢复刚选的照片，请重新选择。");
             }
         }
@@ -199,6 +218,17 @@ public final class TravelNotesActivity extends Activity {
             out.putBundle("pendingPhotos", pending);
         }
         if (pendingDelete != null) out.putString("pendingDelete", pendingDelete.noteId);
+        if (pendingSave != null) {
+            Bundle pending = new Bundle();
+            pending.putString("noteId", pendingSave.noteId);
+            pending.putBoolean("existing", pendingSave.existing);
+            pending.putString("title", pendingSave.title);
+            pending.putString("body", pendingSave.body);
+            pending.putString("pinId", pendingSave.pinId);
+            pending.putString("pinLabel", pendingSave.pinLabel);
+            pending.putStringArrayList("photos", new ArrayList<>(pendingSave.photos));
+            out.putBundle("pendingSave", pending);
+        }
         out.putString("pendingExport", pendingExport);
         super.onSaveInstanceState(out);
     }
@@ -791,31 +821,53 @@ public final class TravelNotesActivity extends Activity {
     private void save() {
         if (busy || draft == null || draft.imported) return;
         syncFields();
-        final String id = draft.id;
-        final boolean existing = draft.existing;
-        final String title = draft.title;
-        final String body = draft.body;
-        final NotesStore.Pin pin = draft.pin;
-        final List<String> photos = new ArrayList<>(draft.photos);
+        pendingSave = PendingNoteSave.begin(draft.id, draft.existing, draft.title, draft.body,
+                draft.pin == null ? null : draft.pin.id,
+                draft.pin == null ? null : draft.pin.label, draft.photos);
+        if (pendingSave != null) runSave();
+    }
+
+    /**
+     * Runs the submitted save. Safe to re-run after recreation: the
+     * store write is idempotent for the same id and content, and
+     * {@link #pendingSave} stays in saved state until a live instance
+     * observes the outcome, so a rotation mid-save neither loses the
+     * completion nor prompts to discard already-submitted content
+     * (issue #193). On failure the pending save clears and the editor
+     * stays open with its content, ready to retry.
+     */
+    private void runSave() {
+        final PendingNoteSave pending = pendingSave;
         final int request = generation;
         setBusy(true);
         IO.execute(() -> {
             try (NotesStore store = new NotesStore(getApplicationContext())) {
-                store.save(id, existing, title, body, pin, photos);
+                store.save(pending.noteId, pending.existing, pending.title, pending.body,
+                        pinOrNull(pending.pinId, pending.pinLabel), pending.photos);
                 runOnUiThread(() -> {
                     if (!alive() || generation != request) return;
+                    pendingSave = null;
                     showList();
                 });
             } catch (NotesStore.DeletedException deleted) {
                 runOnUiThread(() -> {
                     if (!alive() || generation != request) return;
+                    pendingSave = null;
                     showList();
                     toast(deleted.getMessage());
                 });
             } catch (IllegalArgumentException invalid) {
-                runOnUiThread(() -> fail(request, invalid.getMessage()));
+                runOnUiThread(() -> {
+                    if (!alive() || generation != request) return;
+                    pendingSave = null;
+                    fail(request, invalid.getMessage());
+                });
             } catch (IOException | RuntimeException e) {
-                runOnUiThread(() -> fail(request, "未能保存笔记，请重试。"));
+                runOnUiThread(() -> {
+                    if (!alive() || generation != request) return;
+                    pendingSave = null;
+                    fail(request, "未能保存笔记，请重试。");
+                });
             }
         });
     }
