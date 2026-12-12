@@ -61,7 +61,11 @@ public final class ProfilePreviewHostTest {
         if (!note.summary.contains("西湖"))
             throw new AssertionError("note summary: " + note.summary);
         cases++;
-        check("note detail", "湖边风大。", note.detail);
+        // Issue #262: the expanded preview must show the saved place too,
+        // not only the summary line (received notes carry it as text).
+        if (!note.detail.contains("西湖") || !note.detail.contains("湖边风大。"))
+            throw new AssertionError("note detail place: " + note.detail);
+        cases++;
         check("note empty body", "（没有正文）",
             ProfilePreview.note("n2", "题", " ", null, "12月3日", false).detail);
         if (!ProfilePreview.note("n3", "题", "文", null, "12月3日", true)
