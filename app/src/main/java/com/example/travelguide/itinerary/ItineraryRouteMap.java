@@ -46,7 +46,15 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     // which owns the layout, so pins never renumber by route order.
     private java.util.Map<String, String> labels = java.util.Map.of();
     private boolean resumed, ready, closed;
+    // A draw that threw after the base map was ready (#430): the
+    // map is hidden rather than half-drawn, but the prepared route
+    // is still owed one redraw when the page resumes — the SDK may
+    // have recovered meanwhile. failedFit keeps the failed draw's
+    // framing intent, so a failed first frame still frames on retry
+    // and a failed mode switch still keeps the user's camera.
+    private boolean drawFailed, failedFit;
     private static final String MAP_STATE = "history_route_map";
+    private static final String MODE_STATE = "history_route_map_mode";
     // SDK map state from the previous instance (camera included) and
     // whether the first draw still owes it an un-refitted frame (#340).
     private final Bundle restoredMapState;
@@ -62,6 +70,14 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         host = activity;
         restoredMapState = savedState == null ? null : savedState.getBundle(MAP_STATE);
         cameraRestoredPending = restoredMapState != null;
+        // The walk/drive choice is the user's, not the SDK's: carry it
+        // across recreation like the camera (#460). A fresh open has no
+        // saved mode and keeps the walking default; no road data is
+        // persisted, only which mode to ask for again.
+        String savedMode = savedState == null ? null : savedState.getString(MODE_STATE);
+        if (RouteEstimate.Mode.DRIVE.name().equals(savedMode)) {
+            mode = RouteEstimate.Mode.DRIVE;
+        }
         // Lake-wash backdrop under the map; rounded sheet-like corners.
         setBackground(TravelUi.mapBackdrop());
         setClipToOutline(true);
@@ -91,7 +107,8 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         driveButton = modeButton("驾车路线");
         modeControls.addView(walkButton, new RadioGroup.LayoutParams(0, -2, 1f));
         modeControls.addView(driveButton, new RadioGroup.LayoutParams(0, -2, 1f));
-        modeControls.check(walkButton.getId());
+        modeControls.check(mode == RouteEstimate.Mode.DRIVE
+            ? driveButton.getId() : walkButton.getId());
         refreshModeButtons();
         modeControls.setOnCheckedChangeListener((group, checked) -> {
             refreshModeButtons();
@@ -241,6 +258,7 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
 
     /** Carries the SDK camera across recreation, like the home map. */
     void saveMap(Bundle state) {
+        state.putString(MODE_STATE, mode.name());
         if (mapView == null) return;
         Bundle saved = new Bundle();
         mapView.onSaveInstanceState(saved);
@@ -303,7 +321,10 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
                 drawnLegs, visible.size(), roads.legCount(), transport));
             mapView.setVisibility(View.VISIBLE);
             state.setVisibility(View.GONE);
+            drawFailed = false;
         } catch (RuntimeException | LinkageError ignored) {
+            drawFailed = true;
+            failedFit = fit;
             // If a failed draw left partial or obsolete overlays, do not present the map as a result.
             if (mapView != null) mapView.setVisibility(View.INVISIBLE);
             roadStatus.setText("暂未绘制道路。");
@@ -316,6 +337,11 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         if (mapView == null) return;
         mapView.onResume();
         if (!ready) postDelayed(timeout, 12_000);
+        // Bounded retry (#430): one redraw per resume of the route
+        // already prepared — no new road query, no page rebuild.
+        // Success clears drawFailed; another throw re-arms it for
+        // the next resume instead of looping here.
+        else if (drawFailed && route != null && !closed) draw(failedFit);
     }
     void pause() {
         resumed = false;
