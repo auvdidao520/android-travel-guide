@@ -281,36 +281,51 @@ public final class ItineraryRouteActivity extends Activity {
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 found = store.get(id);
                 if (found != null && found.route != null) {
-                    scheduled = ItineraryDayStore.hasSchedule(store, id);
+                    // Route, day order and visit marks from ONE
+                    // snapshot (#458): reading visits first and the
+                    // layout second spliced a newer order with older
+                    // progress when a write landed between them, and
+                    // the next stop pointed back at a visited place.
+                    ItineraryDayStore.State layout = null;
                     try {
-                        read = store.visits(id);
-                    } catch (RuntimeException visitsUnreadable) {
-                        // Progress unknown (#473): no visit marks and
-                        // no next-stop navigation, but the day layout
-                        // below is still read on its own, so its stop
-                        // labels, same-day distances and road queries
-                        // survive a visits-only failure. Only an
-                        // unreadable layout hides those (#224).
-                        read = null;
+                        layout = ItineraryDayStore.loadSnapshot(store, id);
+                    } catch (RuntimeException unreadable) {
+                        layout = null;
                     }
-                    if (scheduled) {
-                        // The next stop follows the saved day order (#164).
-                        // A layout that cannot be read must not fall back
-                        // to route order and send the user to a later
-                        // day's stop: progress stays unknown instead.
-                        ItineraryDayStore.State layout;
-                        try {
-                            layout = ItineraryDayStore.load(store, id);
-                        } catch (RuntimeException unreadable) {
-                            // Known to be scheduled, order unknown: the
-                            // visits already read must not be judged in
-                            // route order (#224).
-                            layout = null;
-                        }
-                        if (layout == null) read = null;
-                        else {
+                    if (layout != null) {
+                        found = layout.entry;
+                        read = layout.visited;
+                        scheduled = layout.stored != null;
+                        if (scheduled) {
+                            // The next stop follows the saved day
+                            // order (#164), judged against the same
+                            // snapshot's marks.
                             order = layout.days.orderedStops(found.route);
                             layoutDays = layout.days;
+                        }
+                    } else {
+                        // No consistent state: progress stays unknown
+                        // and no next stop is offered (#458), rather
+                        // than judging stale marks against a newer
+                        // order. The layout alone may still be shown
+                        // for its labels and same-day distances
+                        // (#473); an unreadable layout hides those
+                        // too and editing stays frozen (#224).
+                        read = null;
+                        scheduled = true;
+                        try {
+                            ItineraryDayStore.State degraded =
+                                ItineraryDayStore.loadWithoutVisits(store, id);
+                            if (degraded != null && degraded.stored != null) {
+                                found = degraded.entry;
+                                order = degraded.days.orderedStops(found.route);
+                                layoutDays = degraded.days;
+                            } else if (degraded != null) {
+                                found = degraded.entry;
+                                scheduled = false;
+                            }
+                        } catch (RuntimeException unreadable) {
+                            /* Layout unknown too: fail closed above. */
                         }
                     }
                 }
