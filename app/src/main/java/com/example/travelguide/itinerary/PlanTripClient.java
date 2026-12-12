@@ -253,7 +253,7 @@ final class PlanTripClient {
                     if(!"awaiting_reply".equals(json.opt("state"))) throw new JSONException("Unknown waiting state");
                     String stage=c.getHeaderField("X-Travel-Native-Task");
                     if(stage!=null && stage.matches("t[0-9]{1,6} (created|started)")) progress.accept(stage);
-                    return null;
+                    return new Reply(null,retryAfterMs);
                 }
             } catch (JSONException | CharacterCodingException | StackOverflowError unreadable) {
                 if(waitingPoll) return null;
