@@ -204,6 +204,13 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacesMapCamera.java \
             tests/PlacesMapCameraHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacesMapCameraHostTest
+      - name: Check late road result keeps the user camera
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/TripCameraState.java \
+            tests/TripCameraStateHostTest.java
+          java -cp "$classes" com.example.travelguide.places.TripCameraStateHostTest
       - name: Check custom pins are not labelled as Amap search results
         run: |
           # MapPinCodec/Place pull in org.json; reuse the pinned,

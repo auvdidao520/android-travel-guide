@@ -51,9 +51,11 @@ public final class TravelMapPanel extends FrameLayout {
     private final java.util.List<Marker> tripMarkers = new java.util.ArrayList<>();
     private final java.util.List<com.amap.api.maps.model.Polyline> tripLines = new java.util.ArrayList<>();
     private boolean tripPending;
+    private final TripCameraState tripCamera;
     private static final String MAP_STATE = "home_native_map";
     private static final long LOAD_WAIT_MS = 12_000L;
     private static final String PIN_OPEN = "home_travel_pins_open";
+    private static final String TRIP_CAMERA_USER_MOVED = "home_trip_camera_user_moved";
     private static final String DEVICE_OWNER = "device-local";
     private static final int OPEN_PIN_FILE = 7712;
     private static final int LOCATE_PERMISSION = 7713;
@@ -94,6 +96,8 @@ public final class TravelMapPanel extends FrameLayout {
         // and road lines once the base map loads (#95).
         trip = com.example.travelguide.itinerary.TripMapPreview.retained();
         tripPending = trip != null;
+        tripCamera = new TripCameraState(trip == null ? null : trip.route(),
+            savedState != null && savedState.getBoolean(TRIP_CAMERA_USER_MOVED));
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
         locator = new HomeLocation(host);
         mapSurface = new FrameLayout(host);
@@ -306,6 +310,7 @@ public final class TravelMapPanel extends FrameLayout {
 
     public void saveMap(Bundle state) {
         state.putBoolean(PIN_OPEN, !pinPanelIsClosed());
+        state.putBoolean(TRIP_CAMERA_USER_MOVED, tripCamera.userMoved());
         if (mapView == null) return;
         Bundle saved = new Bundle();
         mapView.onSaveInstanceState(saved);
@@ -385,6 +390,10 @@ public final class TravelMapPanel extends FrameLayout {
                     if (next == null) throw new IllegalStateException("No location marker");
                     locationMarker.replace(next);
                     map.animateCamera(CameraUpdateFactory.newLatLngZoom(center, precise ? 16f : 13f));
+                    // The user's own fix owns the camera now: a late
+                    // same-draft road result must not pull it back to
+                    // the trip when it redraws (#198).
+                    tripCamera.userMovedCamera();
                     announceForAccessibility(label + "已显示在地图上");
                 } catch (RuntimeException | LinkageError error) {
                     // The new fix could not be shown; drop any dot rather than
@@ -492,6 +501,9 @@ public final class TravelMapPanel extends FrameLayout {
     public void showTrip(com.example.travelguide.itinerary.TripMapPreview next) {
         trip = next;
         tripPending = true;
+        // Same route = same draft (e.g. a late road result): keep any
+        // camera the user positioned. A new route frames itself.
+        tripCamera.tripShown(next == null ? null : next.route());
         com.example.travelguide.itinerary.TripMapPreview.retain(next);
         queryPendingRoads(next);
         if (resumed) drawTrip();
@@ -547,7 +559,9 @@ public final class TravelMapPanel extends FrameLayout {
                 if (overlay == null) throw new IllegalStateException("No route overlay");
                 tripLines.add(overlay);
             }
-            map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(),dp(90)));
+            if (tripCamera.frameTripOnDraw()) {
+                map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(),dp(90)));
+            }
         } catch (RuntimeException | LinkageError error) {
             removeTripOverlays();
             Toast.makeText(host,"路线暂时未能画在地图上，行程仍可在会话查看。",Toast.LENGTH_SHORT).show();
@@ -610,6 +624,7 @@ public final class TravelMapPanel extends FrameLayout {
         if (ready && mapView != null && place.hasCoordinates()) {
             try {
                 mapView.getMap().animateCamera(CameraUpdateFactory.newLatLngZoom(coordinates(place), 16f));
+                tripCamera.userMovedCamera();
                 Marker marker = markers.get(place.id);
                 if (marker != null) {
                     selectPin(place.id);
