@@ -36,7 +36,8 @@ public final class ProfilePreviewHostTest {
 
         // History row: real title chain, date + demo summary, snapshot detail.
         ProfilePreview.Row history = ProfilePreview.history(
-            7, "西湖 · 雷峰塔", "12月3日 09:30", true, "第一天……", "慢节奏", false);
+            7, "西湖 · 雷峰塔", "12月3日 09:30", true, "第一天……", "慢节奏", false,
+            List.of("西湖", "雷峰塔"));
         check("history id", "7", history.id);
         check("history title", "西湖 → 雷峰塔", history.title);
         if (!history.summary.contains("本地示例"))
@@ -52,7 +53,8 @@ public final class ProfilePreviewHostTest {
         // snapshot 原始安排, never present the replaced stop as current.
         ProfilePreview.Row edited = ProfilePreview.history(
             8, "西湖 · 龙井村", "12月3日 09:30", false,
-            "西湖\n建议步行 · 约 20 分钟\n灵隐寺", "慢节奏", true);
+            "西湖\n建议步行 · 约 20 分钟\n灵隐寺", "慢节奏", true,
+            List.of("西湖", "龙井村"));
         check("edited title", "西湖 → 龙井村", edited.title);
         if (!edited.detail.startsWith("当前站点：西湖 → 龙井村")
                 || !edited.detail.contains("原始安排")
@@ -62,8 +64,35 @@ public final class ProfilePreviewHostTest {
         // Unedited history keeps the plain snapshot, unlabelled.
         ProfilePreview.Row unedited = ProfilePreview.history(
             9, "西湖 · 灵隐寺", "12月3日 09:30", false,
-            "西湖\n灵隐寺", "", false);
+            "西湖\n灵隐寺", "", false,
+            List.of("西湖", "灵隐寺"));
         check("unedited detail", "西湖\n灵隐寺", unedited.detail);
+
+        // Issue #669: an imported trip keeps its custom title when a
+        // stop is replaced, so the title is not the route. The
+        // expanded preview must take 当前站点 from the structured
+        // stops -- naming the title the current stop hid the new
+        // stop entirely -- while the title itself stays as written
+        // and the old snapshot stays labelled 原始安排.
+        ProfilePreview.Row custom = ProfilePreview.history(
+            10, "爸妈周末慢游", "12月3日 09:30", false,
+            "西湖\n灵隐寺", "", true, List.of("西湖", "龙井村"));
+        check("custom title kept", "爸妈周末慢游", custom.title);
+        if (!custom.detail.startsWith("当前站点：西湖 → 龙井村")
+                || custom.detail.contains("当前站点：爸妈周末慢游")
+                || !custom.detail.contains("原始安排")
+                || custom.detail.indexOf("原始安排") > custom.detail.indexOf("灵隐寺"))
+            throw new AssertionError("custom detail: " + custom.detail);
+        cases++;
+        // Edited but no structured stops readable: never fall back
+        // to presenting the title as the current stop.
+        ProfilePreview.Row noStops = ProfilePreview.history(
+            11, "爸妈周末慢游", "12月3日 09:30", false,
+            "西湖\n灵隐寺", "", true, List.of());
+        if (noStops.detail.contains("当前站点")
+                || !noStops.detail.startsWith("原始安排"))
+            throw new AssertionError("no-stops detail: " + noStops.detail);
+        cases++;
 
         // Saved row: address summary wins, category stands in when blank.
         check("saved summary", "西湖区龙井路",

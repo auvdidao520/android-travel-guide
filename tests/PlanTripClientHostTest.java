@@ -196,6 +196,7 @@ final class PlanTripClientHostTest {
         genericGatewayJsonSubmitPollsOriginalReceipt();
         truncated202WaitingBodyRecoversOnOriginalReceipt(false);
         truncated202WaitingBodyRecoversOnOriginalReceipt(true);
+        accepted202WithNonconformingBodyPollsOriginalReceipt();
         truncated200DraftBodyIsTerminal();
         latin1Terminal200IsInvalidReplyNotTransient();
         terminalStatusIsNotRetried(410);
@@ -673,6 +674,56 @@ final class PlanTripClientHostTest {
                 "draft recovered after a truncated 202 (" + variant + ") keeps the road");
         } finally {
             server.stop(0);
+        }
+    }
+
+    /** Issue #661: the first POST already answered 202, so the ticket
+     *  was accepted even when the waiting body does not match the
+     *  strict shape -- an extra queue note from a wrapper, or a state
+     *  wording this client does not know. That must not become a
+     *  terminal INVALID_REPLY that drops the receipt without one
+     *  status query (a truncated body already recovers, #124/#168):
+     *  poll the original receipt within the budget, never resend. */
+    private static void accepted202WithNonconformingBodyPollsOriginalReceipt()
+            throws Exception {
+        for (String body : List.of(
+                "{\"state\":\"awaiting_reply\",\"queue\":\"排队中\"}",
+                "{\"state\":\"queued\"}")) {
+            AtomicInteger posts = new AtomicInteger();
+            AtomicInteger gets = new AtomicInteger();
+            AtomicReference<String> submittedReceipt = new AtomicReference<>();
+            AtomicReference<String> polledReceipt = new AtomicReference<>();
+            HttpServer server = server(exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                if ("POST".equals(exchange.getRequestMethod())) {
+                    posts.incrementAndGet();
+                    submittedReceipt.set(
+                        exchange.getRequestHeaders().getFirst("Authorization"));
+                    reply(exchange, 202, body);
+                } else {
+                    gets.incrementAndGet();
+                    polledReceipt.set(
+                        exchange.getRequestHeaders().getFirst("Authorization"));
+                    reply(exchange, 200, roadDraft());
+                }
+            });
+            try {
+                var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                    .await(new PlanTripClient(endpoint(server), true),
+                        () -> true, stage -> { });
+                check(posts.get() == 1 && gets.get() == 1,
+                    "issue 661: nonconforming 202 body " + body
+                        + " polls the original receipt once, POST once, got POST "
+                        + posts.get() + " GET " + gets.get());
+                check(submittedReceipt.get() != null
+                        && submittedReceipt.get().equals(polledReceipt.get()),
+                    "issue 661: the GET after a nonconforming 202 uses the submitted receipt");
+                check(draft.route().stops().size() == 2
+                        && draft.legs().get(0).road() != null,
+                    "issue 661: draft recovered after a nonconforming 202 body " + body);
+            } finally {
+                server.stop(0);
+            }
         }
     }
 

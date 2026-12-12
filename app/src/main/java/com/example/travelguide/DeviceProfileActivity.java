@@ -75,6 +75,8 @@ public final class DeviceProfileActivity extends Activity {
     // accepted tap claims the launch order, only the last tap's
     // outcome is restored on resume, and a superseded outcome
     // releases its gate/trigger instead of stacking a second page.
+    // Synchronous entries claim too (#668), so a direct launch
+    // supersedes an earlier async outcome not yet delivered.
     private boolean resumed;
     private final ProfileLaunchGate pendingLaunches = new ProfileLaunchGate();
 
@@ -442,11 +444,15 @@ public final class DeviceProfileActivity extends Activity {
                         DateFormat.format(HistoryDetail.datePattern(
                             entry.createdAt, System.currentTimeMillis(),
                             "M月d日 HH:mm"), entry.createdAt).toString(),
-                        entry.demo, entry.snapshot, entry.preferences, entry.routeEdited()));
+                        entry.demo, entry.snapshot, entry.preferences, entry.routeEdited(),
+                        entry.stopNames()));
                     long id = entry.id;
                     boolean hasRoute = entry.hasRoute();
                     DeviceItineraryStore.Entry selected = entry;
                     historyDirect.put(Long.toString(id), new Direct("打开行程", () -> {
+                        // Latest explicit choice supersedes any
+                        // undelivered earlier navigation (#668).
+                        pendingLaunches.claimLaunch();
                         if (hasRoute) startActivity(ItineraryRouteActivity.open(this, id));
                         // Route-less records open their own detail page;
                         // the list would drop the selection (#267).
@@ -574,6 +580,17 @@ public final class DeviceProfileActivity extends Activity {
     }
 
     private void open(Class<? extends Activity> screen, View trigger) {
+        if (screen == TravelNotesActivity.class) {
+            // Async entry: openNotes claims the launch order itself,
+            // only after its gate accepts the tap (#627).
+            openNotes(null, trigger);
+            return;
+        }
+        // A synchronous launch is still the latest explicit choice
+        // (#668): claim the shared order so an earlier async outcome
+        // still in flight or deferred is released instead of
+        // stacking its page over this one or popping up on return.
+        pendingLaunches.claimLaunch();
         if (screen == PlacesActivity.class) {
             // Every "收藏地点" entry (overview stat, preview header) lands
             // here; open the saved-marks screen directly, not search
@@ -583,11 +600,7 @@ public final class DeviceProfileActivity extends Activity {
                     .putExtra(PlacesActivity.EXTRA_START_SAVED, true));
             return;
         }
-        if (screen != TravelNotesActivity.class) {
-            startActivity(new Intent(this, screen));
-            return;
-        }
-        openNotes(null, trigger);
+        startActivity(new Intent(this, screen));
     }
 
     /** Notebook entry, optionally straight into one note (issue #64). */
