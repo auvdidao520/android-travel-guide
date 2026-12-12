@@ -61,6 +61,8 @@ jobs:
         run: python3 tests/test_history_count_failure_keeps_list.py
       - name: Check history refresh failure keeps expanded range
         run: python3 tests/test_history_refresh_failure_keeps_expanded.py
+      - name: Check load-older survives a same-content refresh
+        run: python3 tests/test_history_load_older_after_refresh.py
       - name: Check async wait keeps retry text after process death
         run: python3 tests/test_async_retry_draft.py
       - name: Check edit-trip returns to existing chat
