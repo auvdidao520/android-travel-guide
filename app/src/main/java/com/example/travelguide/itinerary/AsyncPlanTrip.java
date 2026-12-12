@@ -58,8 +58,14 @@ final class AsyncPlanTrip {
             PlanTripClient.Draft draft;
             int waitMs = 2_000;
             try {
-                draft = client.poll(selected, authorization, deadline,
+                PlanTripClient.Poll poll = client.poll(selected, authorization, deadline,
                     stage -> reportStage(stage, progress));
+                draft = poll.draft();
+                // A still-processing 202's Retry-After paces the next
+                // poll of the same receipt (#456), like a bare gateway
+                // transient below; pause() still caps by the deadline
+                // and the hint itself is capped when read (#364).
+                if (draft == null && poll.retryAfterMs() > 0) waitMs = poll.retryAfterMs();
             } catch (OvsaClient.Failure terminal) {
                 // A received HTTP status with an explicit outcome
                 // (cancelled, failed, invalid reply) is the receipt's

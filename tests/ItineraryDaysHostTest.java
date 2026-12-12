@@ -1,6 +1,8 @@
 package com.example.travelguide.itinerary;
 
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Set;
 
@@ -333,6 +335,29 @@ public final class ItineraryDaysHostTest {
             && "?".equals(unknownLabels.get("lingyin"))
             && "?".equals(unknownLabels.get("longjing")),
             "issue 356: unreadable layout claims no stop number");
+        // Issue #446: the model/form accept 1900-2200, but the system
+        // date picker defaults to a 2100 cap, so 2101-2200 could be
+        // stored yet never picked. The picker bounds the editor sets
+        // must cover exactly the model's range in any time zone.
+        check(ItineraryDays.MIN_YEAR == 1900 && ItineraryDays.MAX_YEAR == 2200,
+            "issue 446: model year range is the public 1900-2200");
+        for (String zone : List.of("UTC", "Asia/Shanghai", "Pacific/Kiritimati",
+                "Pacific/Niue", "America/New_York")) {
+            ZoneId zoneId = ZoneId.of(zone);
+            check(LocalDate.of(1900, 1, 1).equals(Instant.ofEpochMilli(
+                    ItineraryDays.pickerMinMillis(zoneId)).atZone(zoneId).toLocalDate()),
+                "issue 446: picker min is 1900-01-01 in " + zone);
+            check(LocalDate.of(2200, 12, 31).equals(Instant.ofEpochMilli(
+                    ItineraryDays.pickerMaxMillis(zoneId)).atZone(zoneId).toLocalDate()),
+                "issue 446: picker max is 2200-12-31 in " + zone);
+        }
+        check(original.rename(0, "第一天", LocalDate.of(2101, 1, 1), route) != null,
+            "issue 446: 2101 date is saveable");
+        check(original.rename(0, "第一天", LocalDate.of(2200, 12, 31), route) != null,
+            "issue 446: 2200-12-31 date is saveable");
+        rejects(() -> original.rename(0, "第一天", LocalDate.of(2201, 1, 1), route));
+        rejects(() -> original.rename(0, "第一天", LocalDate.of(1899, 12, 31), route));
+
         System.out.println("PASS_ITINERARY_DAYS " + checks + " assertions");
     }
 }

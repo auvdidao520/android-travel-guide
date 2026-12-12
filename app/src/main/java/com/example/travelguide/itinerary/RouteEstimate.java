@@ -152,14 +152,24 @@ final class RouteEstimate {
         return UNAVAILABLE;
     }
 
+    /**
+     * Drawable geometry only when every provider step contributes a
+     * usable line (#471). A step with no polyline, an invalid point,
+     * or a line collapsing to one point means the candidate cannot
+     * be drawn whole: return no lines at all rather than a partial
+     * route that stops short of the destination, so
+     * {@link #providerResult} can prefer a later complete candidate
+     * and otherwise keep just the confirmable duration. No straight
+     * line is ever invented to bridge the gap.
+     */
     static <S, P> List<List<Point>> providerGeometry(List<S> steps,
             Function<S, List<P>> stepPoints, Function<P, Point> convert) {
-        if (steps == null) return Collections.emptyList();
+        if (steps == null || steps.isEmpty()) return Collections.emptyList();
         List<List<Point>> polylines = new ArrayList<>();
         int pointCount = 0;
         for (S step : steps) {
             List<P> points = step == null ? null : stepPoints.apply(step);
-            if (points == null || points.isEmpty()) continue;
+            if (points == null || points.isEmpty()) return Collections.emptyList();
             if (points.size() > MAX_GEOMETRY_POINTS - pointCount) return Collections.emptyList();
             pointCount += points.size();
             List<Point> line = new ArrayList<>();
@@ -167,13 +177,13 @@ final class RouteEstimate {
                 Point point = raw == null ? null : convert.apply(raw);
                 if (point == null || !Double.isFinite(point.latitude) || Math.abs(point.latitude) > 90
                         || !Double.isFinite(point.longitude) || Math.abs(point.longitude) > 180) {
-                    if (line.size() > 1) polylines.add(Collections.unmodifiableList(new ArrayList<>(line)));
-                    line.clear();
+                    return Collections.emptyList();
                 } else if (line.isEmpty() || !line.get(line.size() - 1).equals(point)) {
                     line.add(point);
                 }
             }
-            if (line.size() > 1) polylines.add(Collections.unmodifiableList(new ArrayList<>(line)));
+            if (line.size() <= 1) return Collections.emptyList();
+            polylines.add(Collections.unmodifiableList(line));
         }
         return Collections.unmodifiableList(polylines);
     }

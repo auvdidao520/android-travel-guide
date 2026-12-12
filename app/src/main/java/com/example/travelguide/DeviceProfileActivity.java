@@ -63,11 +63,18 @@ public final class DeviceProfileActivity extends Activity {
     private TextView placesCount;
     private TextView notesCount;
     private final ProfileLaunchGate notesLaunch = new ProfileLaunchGate();
+    // One in-flight saved-map open per place (#481): a double tap on
+    // the same entry must not queue a second read whose deferred
+    // delivery reopens the map after the user presses back.
+    private final ProfileLaunchGate savedMapGate = new ProfileLaunchGate();
     // Saved-map read finished while this page was paused (user already
     // switched tab): held until onResume instead of covering the page
-    // now in front (#354). Latest tap wins; UI-thread confined.
+    // now in front (#354). Latest tap wins; UI-thread confined. The
+    // release runs if a newer deferred outcome supersedes this one,
+    // so its place is never gated forever.
     private boolean resumed;
     private Runnable pendingSavedMap;
+    private Runnable pendingSavedMapRelease;
     // Same rule for the notebook launch (#443): the saved-pins read
     // may finish after the user switched tab, so a paused page holds
     // the launch until onResume instead of covering the front page.
@@ -111,6 +118,7 @@ public final class DeviceProfileActivity extends Activity {
         refreshProfile();
         Runnable pending = pendingSavedMap;
         pendingSavedMap = null;
+        pendingSavedMapRelease = null;
         if (pending != null) pending.run();
         Runnable notes = pendingNotes;
         pendingNotes = null;
@@ -428,11 +436,14 @@ public final class DeviceProfileActivity extends Activity {
             ProfilePreview.Section historySection;
             Map<String, Direct> historyDirect = new HashMap<>();
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                // Exact total; list() is only the newest page (issue #98).
-                history = Integer.toString(store.count());
+                // Exact total and newest previews from one consistent
+                // read, so they cannot straddle a concurrent save or
+                // import (#482, as saved places already do in #260).
+                DeviceItineraryStore.Snapshot snapshot =
+                    store.snapshot(ProfilePreview.RECENT_LIMIT);
+                history = Integer.toString(snapshot.total);
                 List<ProfilePreview.Row> rows = new ArrayList<>();
-                for (DeviceItineraryStore.Entry entry : store.list()) {
-                    if (rows.size() >= ProfilePreview.RECENT_LIMIT) break;
+                for (DeviceItineraryStore.Entry entry : snapshot.recent) {
                     rows.add(ProfilePreview.history(entry.id, entry.title,
                         DateFormat.format("M月d日 HH:mm", entry.createdAt).toString(),
                         entry.demo, entry.snapshot, entry.preferences, entry.routeEdited()));
@@ -515,31 +526,47 @@ public final class DeviceProfileActivity extends Activity {
     }
 
     private void openSavedOnMap(String id) {
-        links.execute(() -> {
-            Intent map = null;
-            boolean readFailed = false;
-            try { map = SavedPlaceLinks.openMap(this, id); }
-            catch (Exception failed) { readFailed = true; }
-            Intent target = map;
-            // A transient read failure is not a removal (issue #259):
-            // only a successful read with no hit says 已不在收藏.
-            ProfilePreview.SavedMapOutcome outcome =
-                ProfilePreview.savedMapOutcome(readFailed, target != null);
-            runOnUiThread(() -> {
-                Runnable deliver = () -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    if (outcome == ProfilePreview.SavedMapOutcome.OPEN) startActivity(target);
-                    else Toast.makeText(this, ProfilePreview.savedMapMessage(outcome),
-                            Toast.LENGTH_SHORT).show();
-                };
-                switch (ProfilePreview.savedMapDelivery(
-                        isFinishing() || isDestroyed(), resumed)) {
-                    case DELIVER: deliver.run(); break;
-                    case DEFER: pendingSavedMap = deliver; break;
-                    default: break; // DROP: page is gone.
-                }
+        // Same place already opening (reading, or read and deferred
+        // until resume): this tap is the same request, not a new one
+        // (#481). The gate is released when the outcome is delivered,
+        // dropped, or superseded by a newer deferred outcome.
+        if (!savedMapGate.tryBegin(id)) return;
+        try {
+            links.execute(() -> {
+                Intent map = null;
+                boolean readFailed = false;
+                try { map = SavedPlaceLinks.openMap(this, id); }
+                catch (Exception failed) { readFailed = true; }
+                Intent target = map;
+                // A transient read failure is not a removal (issue #259):
+                // only a successful read with no hit says 已不在收藏.
+                ProfilePreview.SavedMapOutcome outcome =
+                    ProfilePreview.savedMapOutcome(readFailed, target != null);
+                runOnUiThread(() -> {
+                    Runnable deliver = () -> {
+                        savedMapGate.finish(id);
+                        if (isFinishing() || isDestroyed()) return;
+                        if (outcome == ProfilePreview.SavedMapOutcome.OPEN) startActivity(target);
+                        else Toast.makeText(this, ProfilePreview.savedMapMessage(outcome),
+                                Toast.LENGTH_SHORT).show();
+                    };
+                    switch (ProfilePreview.savedMapDelivery(
+                            isFinishing() || isDestroyed(), resumed)) {
+                        case DELIVER: deliver.run(); break;
+                        case DEFER:
+                            if (pendingSavedMapRelease != null)
+                                pendingSavedMapRelease.run();
+                            pendingSavedMap = deliver;
+                            pendingSavedMapRelease = () -> savedMapGate.finish(id);
+                            break;
+                        default: savedMapGate.finish(id); break; // DROP: page is gone.
+                    }
+                });
             });
-        });
+        } catch (RuntimeException rejected) {
+            savedMapGate.finish(id);
+            throw rejected;
+        }
     }
 
     private void open(Class<? extends Activity> screen, View trigger) {
@@ -663,6 +690,7 @@ public final class DeviceProfileActivity extends Activity {
 
     @Override protected void onDestroy() {
         pendingSavedMap = null;
+        pendingSavedMapRelease = null;
         pendingNotes = null;
         links.shutdownNow();
         if (shownAvatar != null) shownAvatar.recycle();
