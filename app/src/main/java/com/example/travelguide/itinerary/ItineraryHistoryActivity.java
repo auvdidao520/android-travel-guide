@@ -32,6 +32,8 @@ public final class ItineraryHistoryActivity extends Activity {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final int PICK_IMPORT = 31, PICK_EXPORT = 32;
     private static final String PENDING_EXPORT = "history_pending_export";
+    private static final String LOADED_OLDEST_ID = "history_loaded_oldest_id";
+    private static final String LOADED_OLDEST_CREATED_AT = "history_loaded_oldest_created_at";
     private boolean legacy, importingOrExporting, loadingOlder;
     private List<DeviceItineraryStore.Entry> shown;
     private int shownTotal = -1;
@@ -39,11 +41,20 @@ public final class ItineraryHistoryActivity extends Activity {
     private LinearLayout list;
     private ScrollView scrollView;
     private Set<Long> scheduled = Collections.emptySet();
+    // Oldest-loaded boundary restored from saved state (#239): the new
+    // instance has loaded nothing yet, but its first refresh must re-read
+    // the whole interval the old instance had expanded, not page one.
+    private long restoredOldestId = -1;
+    private long restoredOldestCreatedAt;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         legacy = getIntent().getBooleanExtra(LEGACY_ACCOUNT, false);
-        if (state != null && !legacy) pendingExport = state.getByteArray(PENDING_EXPORT);
+        if (state != null && !legacy) {
+            pendingExport = state.getByteArray(PENDING_EXPORT);
+            restoredOldestId = state.getLong(LOADED_OLDEST_ID, -1);
+            restoredOldestCreatedAt = state.getLong(LOADED_OLDEST_CREATED_AT);
+        }
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         scrollView = new ScrollView(this);
@@ -72,6 +83,13 @@ public final class ItineraryHistoryActivity extends Activity {
         List<DeviceItineraryStore.Entry> loaded = shown;
         DeviceItineraryStore.Entry oldestLoaded = !legacy && loaded != null && !loaded.isEmpty()
             ? loaded.get(loaded.size() - 1) : null;
+        // After recreation nothing is loaded yet; the restored boundary
+        // (#239) stands in for the oldest loaded trip until the first
+        // refresh lands and `shown` carries the interval again.
+        long boundaryId = oldestLoaded != null ? oldestLoaded.id
+            : !legacy ? restoredOldestId : -1;
+        long boundaryCreatedAt = oldestLoaded != null ? oldestLoaded.createdAt
+            : restoredOldestCreatedAt;
         IO.execute(() -> {
             List<DeviceItineraryStore.Entry> values = null;
             int total = -1;
@@ -87,8 +105,9 @@ public final class ItineraryHistoryActivity extends Activity {
                     }
                 } else {
                     try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                        values = oldestLoaded != null
-                            ? store.listLoadedFrom(oldestLoaded) : store.list();
+                        values = boundaryId >= 0
+                            ? store.listLoadedFrom(boundaryId, boundaryCreatedAt)
+                            : store.list();
                         total = store.count();
                         layouts = ItineraryDayStore.savedIds(store);
                         message = "还没有保存过行程。";
@@ -458,6 +477,7 @@ public final class ItineraryHistoryActivity extends Activity {
                 // than everything shown behind 「加载更早行程」 even when
                 // the whole history fits one page.
                 shown = null;
+                restoredOldestId = -1;
                 refresh();
             }
         });
@@ -465,6 +485,20 @@ public final class ItineraryHistoryActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         if (pendingExport != null) state.putByteArray(PENDING_EXPORT, pendingExport);
+        if (!legacy) {
+            // Keep the expanded range across recreation (#239): save the
+            // oldest loaded trip as the boundary; before the first
+            // refresh lands, re-save the restored boundary untouched.
+            List<DeviceItineraryStore.Entry> loaded = shown;
+            if (loaded != null && !loaded.isEmpty()) {
+                DeviceItineraryStore.Entry oldest = loaded.get(loaded.size() - 1);
+                state.putLong(LOADED_OLDEST_ID, oldest.id);
+                state.putLong(LOADED_OLDEST_CREATED_AT, oldest.createdAt);
+            } else if (restoredOldestId >= 0) {
+                state.putLong(LOADED_OLDEST_ID, restoredOldestId);
+                state.putLong(LOADED_OLDEST_CREATED_AT, restoredOldestCreatedAt);
+            }
+        }
         super.onSaveInstanceState(state);
     }
 
