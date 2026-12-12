@@ -61,6 +61,11 @@ public final class ItineraryRouteActivity extends Activity {
     private boolean readOnly;
     private boolean rowsEntered;
     private boolean sheetCollapsed;
+    // Only the latest 替换 request may show its picker (#360): tapping
+    // two stops before the saved-places read returns used to stack
+    // two dialogs, and the stale one resurfaced tappable but inert.
+    private int replacementRequest;
+    private AlertDialog replacementPicker;
 
     public static Intent open(Activity host, long id) {
         return new Intent(host, ItineraryRouteActivity.class).putExtra(ID, id);
@@ -545,6 +550,11 @@ public final class ItineraryRouteActivity extends Activity {
 
     private void change(ItineraryRoute next) {
         if (saving || readOnly) return;
+        // A route change supersedes any pending/open replacement
+        // picker: cancel it outright instead of leaving a dialog
+        // whose taps no longer apply (#360).
+        replacementRequest++;
+        if (replacementPicker != null) replacementPicker.dismiss();
         route = next;
         render();
     }
@@ -552,6 +562,8 @@ public final class ItineraryRouteActivity extends Activity {
     private void pickReplacement(int index) {
         if (saving || readOnly || route == null) return;
         ItineraryRoute before = route;
+        int request = ++replacementRequest;
+        if (replacementPicker != null) replacementPicker.dismiss();
         io.execute(() -> {
             List<SavedPlaceLinks.Replacement> choices = new ArrayList<>();
             boolean failed = false;
@@ -566,7 +578,8 @@ public final class ItineraryRouteActivity extends Activity {
             } catch (Exception ignored) { failed = true; }
             boolean readFailed = failed;
             runOnUiThread(() -> {
-                if (!active() || saving || route != before) return;
+                if (!active() || saving || route != before
+                        || request != replacementRequest) return;
                 if (choices.isEmpty()) {
                     status.setText(readFailed ? "暂时无法读取本机收藏。" : "先收藏一个不在此行程中的真实地图地点。");
                     return;
@@ -580,11 +593,17 @@ public final class ItineraryRouteActivity extends Activity {
                             choice.address, choice.stop.longitude, choice.stop.latitude));
                 }
                 String[] names = ReplacementLabels.of(labelled).toArray(new String[0]);
-                new AlertDialog.Builder(this).setTitle("从本机收藏替换")
-                    .setItems(names, (dialog, picked) -> {
-                        if (!saving && route == before)
+                AlertDialog dialog = new AlertDialog.Builder(this).setTitle("从本机收藏替换")
+                    .setItems(names, (ignored, picked) -> {
+                        if (!saving && route == before
+                                && request == replacementRequest)
                             change(before.replace(index, choices.get(picked).stop));
-                    }).setNegativeButton("取消", null).show();
+                    }).setNegativeButton("取消", null).create();
+                replacementPicker = dialog;
+                dialog.setOnDismissListener(d -> {
+                    if (replacementPicker == dialog) replacementPicker = null;
+                });
+                dialog.show();
             });
         });
     }
@@ -723,6 +742,7 @@ public final class ItineraryRouteActivity extends Activity {
         super.onSaveInstanceState(state);
     }
     @Override protected void onDestroy() {
+        if (replacementPicker != null) replacementPicker.dismiss();
         if (map != null) map.destroy();
         // Let already accepted SQLite writes finish; no new work is submitted after destruction.
         io.shutdown();
