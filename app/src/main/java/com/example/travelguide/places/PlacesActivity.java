@@ -75,6 +75,15 @@ public final class PlacesActivity extends Activity {
     // Unsubmitted picker checks (place IDs), saved across recreation so
     // rotation does not make the user re-check places (#241).
     private final ArrayList<String> pickerSelection = new ArrayList<>();
+    // Outcome of an accepted place-detail save, retained beyond the
+    // detail dialog and across recreation (#497): closing the detail
+    // does not cancel the save, so its result must reach this list
+    // page (or the restored one), failure with a retry.
+    private static final PlaceSaveMailbox<Place> SAVE_MAILBOX =
+        new PlaceSaveMailbox<>();
+    private final PlaceSaveMailbox.Listener<Place> saveListener =
+        this::handlePlaceSaveOutcome;
+    private String accountId;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -107,6 +116,7 @@ public final class PlacesActivity extends Activity {
                 state.getStringArrayList(STATE_PICKER_SELECTION);
             if (restoredSelection != null) pickerSelection.addAll(restoredSelection);
         }
+        accountId = account;
         store = new PlaceStore(getApplicationContext(), account);
         LinearLayout page = column();
         TravelUi.inset(this, page);
@@ -254,6 +264,18 @@ public final class PlacesActivity extends Activity {
         if (pageState.saved) loadSaved();
         else if (state != null) searchCommitted(false);
         else search();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        // Show any save outcome held while no list page was in front
+        // (#497); a failure dialog needs a resumed page.
+        if (accountId != null) SAVE_MAILBOX.attach(saveListener);
+    }
+
+    @Override protected void onPause() {
+        SAVE_MAILBOX.detach(saveListener);
+        super.onPause();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -570,27 +592,83 @@ public final class PlacesActivity extends Activity {
             confirm.setEnabled(!saved && place.hasCoordinates());
             confirm.setOnClickListener(v -> {
                 confirm.setEnabled(false);
-                database.submit(() -> {
-                    try {
-                        boolean inserted = store.save(place);
-                        runOnUiThread(() -> {
-                            if (alert.isShowing() && !isFinishing() && !isDestroyed()) {
-                                confirm.setText(inserted ? "已保存" : "已存在");
-                                detail.addView(detailLine(inserted ? "已加入本账号标记点。" : "此地点已在本账号的标记点中。"));
-                            }
-                        });
-                    } catch (Exception ex) {
-                        runOnUiThread(() -> {
-                            if (alert.isShowing() && !isFinishing() && !isDestroyed()) {
-                                confirm.setEnabled(true);
-                                detail.addView(detailLine("保存失败，请重试。"));
-                            }
-                        });
-                    }
-                });
+                savePlaceMark(place, alert, confirm, detail);
             });
         });
         alert.show();
+    }
+
+    /**
+     * One user-confirmed save of {@code place} as a mark. With the
+     * detail still showing, the result lands in the detail as
+     * before; once the detail is closed or the page recreated, the
+     * outcome is published to the list/restored page instead of
+     * being written only into a closed dialog (#497). Closing the
+     * detail never cancels this accepted save.
+     */
+    private void savePlaceMark(Place place, AlertDialog alert,
+                               Button confirm, LinearLayout detail) {
+        SAVE_MAILBOX.begin(accountId);
+        database.submit(() -> {
+            boolean success = false;
+            boolean inserted = false;
+            try {
+                inserted = store.save(place);
+                success = true;
+            } catch (Exception failed) {
+                // Reported below; the mark was not written.
+            }
+            boolean savedOk = success;
+            boolean wasInserted = inserted;
+            runOnUiThread(() -> {
+                if (alert != null && alert.isShowing()
+                        && !isFinishing() && !isDestroyed()) {
+                    SAVE_MAILBOX.settle(accountId);
+                    if (savedOk) {
+                        confirm.setText(wasInserted ? "已保存" : "已存在");
+                        detail.addView(detailLine(wasInserted
+                            ? "已加入本账号标记点。"
+                            : "此地点已在本账号的标记点中。"));
+                    } else {
+                        confirm.setEnabled(true);
+                        detail.addView(detailLine("保存失败，请重试。"));
+                    }
+                    return;
+                }
+                SAVE_MAILBOX.publish(new PlaceSaveMailbox.Outcome<>(
+                    accountId, place, place.name, savedOk, wasInserted));
+            });
+        });
+    }
+
+    /**
+     * A settled save reaches the list/restored page (#497):
+     * success is named and a showing saved list refreshes; failure
+     * says the mark was not written and offers retrying the same
+     * place, only on the user's tap.
+     */
+    private boolean handlePlaceSaveOutcome(
+            PlaceSaveMailbox.Outcome<Place> outcome) {
+        if (accountId == null || !accountId.equals(outcome.account))
+            return false;
+        if (status == null || isFinishing() || isDestroyed()) return false;
+        if (outcome.success) {
+            status.setText(outcome.inserted
+                ? "已保存标记点：" + outcome.placeName
+                : "此地点已在本账号的标记点中：" + outcome.placeName);
+            if (saved) loadSaved();
+        } else {
+            status.setText("保存标记点失败：" + outcome.placeName);
+            new AlertDialog.Builder(this)
+                .setTitle("保存标记点失败")
+                .setMessage("「" + outcome.placeName
+                    + "」没有加入本账号标记点。可重试保存同一地点。")
+                .setNegativeButton("关闭", null)
+                .setPositiveButton("重试保存", (d, w) ->
+                    savePlaceMark(outcome.payload, null, null, null))
+                .show();
+        }
+        return true;
     }
 
     private Future<?> loadPhoto(Place place, ImageView view, TextView photoSource) {

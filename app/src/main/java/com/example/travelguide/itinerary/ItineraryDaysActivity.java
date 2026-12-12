@@ -518,7 +518,23 @@ public final class ItineraryDaysActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putInt(STATE_SELECTED_DAY, selectedDay);
-        if (dirty() || pendingEdit != null) {
+        if (original == null && pendingRestore != null) {
+            // This page never loaded the record -- the read failed
+            // transiently (#476), found nothing plannable, or is
+            // still in flight -- so it has no draft of its own to
+            // save. Carry the restored identity, draft and edit
+            // form through unchanged (#495) instead of saving an
+            // empty state that drops the unsaved arrangement: the
+            // next successful load identity-checks BEFORE/ROUTE
+            // against the record before applying DRAFT, exactly as
+            // the first load would have, and nothing is written.
+            for (String key : new String[]{BEFORE, ROUTE, DRAFT, EDIT}) {
+                String value = pendingRestore.getString(key);
+                if (value != null) out.putString(key, value);
+            }
+            if (pendingRestore.containsKey(PICKER_DATE))
+                out.putLong(PICKER_DATE, pendingRestore.getLong(PICKER_DATE));
+        } else if (dirty() || pendingEdit != null) {
             out.putString(BEFORE, original.stored);
             out.putString(ROUTE, original.entry.routeJson);
             if (dirty()) out.putString(DRAFT, draft.json());

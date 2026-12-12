@@ -160,6 +160,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.itinerary.ItineraryDaysLoadHostTest
       - name: Check day editor restores the viewed day on recreation
         run: python3 tests/test_days_selected_day_restore.py
+      - name: Check day draft survives a transient load failure page
+        run: python3 tests/test_days_draft_survives_load_failure.py
       - name: Check day date picker tentative date survives recreation
         run: python3 tests/test_days_date_picker_restore.py
       - name: Check itinerary road geometry registry
@@ -344,6 +346,14 @@ jobs:
         run: python3 tests/test_pin_save_rotation.py
       - name: Check pin import keeps the user panel state
         run: python3 tests/test_pin_import_panel_state.py
+      - name: Check place detail save outcome reaches the list page
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/PlaceSaveMailbox.java \
+            tests/PlaceSaveMailboxHostTest.java
+          java -cp "$classes" com.example.travelguide.places.PlaceSaveMailboxHostTest
+          python3 tests/test_place_save_outcome.py
       - name: Check undrawn saved pins stay visible and redraw
         run: python3 tests/test_travel_pin_draw_partial.py
       - name: Check late road result keeps the user camera
@@ -668,5 +678,23 @@ jobs:
         run: python3 tests/test_days_picker_range.py
       - name: Check history route conflict is not retryable
         run: python3 tests/test_history_route_conflict.py
+      - name: Check places map marker draw failure keeps status and redraw
+        run: python3 tests/test_places_map_marker_draw_failure.py
+      - name: Check picker candidate index is built in one pass
+        run: |
+          json_jar="$(mktemp -d)/json-20240303.jar"
+          curl -fsSL -o "$json_jar" \
+            https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $json_jar" \
+            | sha256sum -c -
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -cp "$json_jar" -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
+            app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
+            tests/ItineraryCandidateIndexHostTest.java
+          java -cp "$classes:$json_jar" \
+            com.example.travelguide.itinerary.ItineraryCandidateIndexHostTest
+          python3 tests/test_picker_candidate_index.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
