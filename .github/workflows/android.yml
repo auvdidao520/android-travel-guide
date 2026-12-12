@@ -85,6 +85,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryVisitProgress.java \
+            app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
             tests/ItineraryDaysHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.ItineraryDaysHostTest
@@ -102,6 +103,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
             app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
             app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanRow.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanTripClient.java \
@@ -122,6 +124,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
             app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
             app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanRow.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanTripClient.java \
@@ -158,6 +161,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
             app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
             app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanRow.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanTripClient.java \
