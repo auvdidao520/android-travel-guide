@@ -35,6 +35,9 @@ class HistoryImportRotation(unittest.TestCase):
         import_copy = import_copy[:import_copy.index('\n    /** Show the retained import outcome')]
         self.assertIn('long transfer = TRANSFER.begin();', import_copy)
         self.assertIn('TRANSFER.settle(transfer);', import_copy)
+        # Bad-file, read-failure and save paths all settle: success
+        # and every failure release the occupation.
+        self.assertEqual(3, import_copy.count('completeImport(pending, transfer'))
         # Settle precedes completing the retained outcome, so the
         # page woken by the outcome already sees the release.
         self.assertLess(import_copy.index('TRANSFER.settle(transfer);'),
