@@ -708,5 +708,7 @@ jobs:
         run: python3 tests/test_pin_import_close_failure.py
       - name: Check history estimate keeps surviving leg query
         run: python3 tests/test_history_estimate_surviving_leg.py
+      - name: Check minSdk 26 startup APIs are desugared
+        run: python3 tests/test_min_sdk_desugaring.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
