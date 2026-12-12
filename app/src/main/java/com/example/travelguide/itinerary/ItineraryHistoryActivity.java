@@ -38,6 +38,7 @@ public final class ItineraryHistoryActivity extends Activity {
     private byte[] pendingExport;
     private LinearLayout list;
     private ScrollView scrollView;
+    /** Day-scheduled trip ids; null when that lookup failed (#225). */
     private Set<Long> scheduled = Collections.emptySet();
 
     @Override protected void onCreate(Bundle state) {
@@ -90,7 +91,14 @@ public final class ItineraryHistoryActivity extends Activity {
                         values = oldestLoaded != null
                             ? store.listLoadedFrom(oldestLoaded) : store.list();
                         total = store.count();
-                        layouts = ItineraryDayStore.savedIds(store);
+                        // The schedule flags only label the cards; their
+                        // failure must not hide a list that read fine.
+                        // Null marks the state unknown (#225).
+                        try {
+                            layouts = ItineraryDayStore.savedIds(store);
+                        } catch (RuntimeException unreadable) {
+                            layouts = null;
+                        }
                         message = "还没有保存过行程。";
                     }
                 }
@@ -235,7 +243,9 @@ public final class ItineraryHistoryActivity extends Activity {
                     v -> startActivity(ItineraryRouteActivity.open(this, item.id)));
                 Button days = action("分天安排",
                     v -> startActivity(ItineraryDaysActivity.open(this, item.id)));
-                if (scheduled.contains(item.id)) {
+                if (scheduled == null) {
+                    edit.setText("地图行程（分天状态未知）");
+                } else if (scheduled.contains(item.id)) {
                     // Day layout freezes route edits (DB trigger); keep a read-only map entry.
                     edit.setText("地图行程（只读）");
                 }
@@ -244,7 +254,7 @@ public final class ItineraryHistoryActivity extends Activity {
             }
             // Every card opens the independent detail page (#46); old text
             // records no longer squeeze into an AlertDialog.
-            boolean dayScheduled = scheduled.contains(item.id);
+            Boolean dayScheduled = scheduled == null ? null : scheduled.contains(item.id);
             card.setOnClickListener(v -> startActivity(
                 ItineraryDetailActivity.open(this, item, legacy, dayScheduled)));
             if (!legacy) {
@@ -288,7 +298,11 @@ public final class ItineraryHistoryActivity extends Activity {
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 page = store.listBefore(cursor);
                 total = store.count();
-                layouts = ItineraryDayStore.savedIds(store);
+                try {
+                    layouts = ItineraryDayStore.savedIds(store);
+                } catch (RuntimeException unreadable) {
+                    layouts = null;
+                }
             } catch (RuntimeException ignored) { /* Keep the page already shown. */ }
             List<DeviceItineraryStore.Entry> older = page;
             int displayTotal = total;
