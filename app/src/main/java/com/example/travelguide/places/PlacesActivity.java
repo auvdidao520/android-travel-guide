@@ -735,18 +735,18 @@ public final class PlacesActivity extends Activity {
                     // with Orientation=6 showed sideways. The
                     // shared helper leaves untagged/unreadable
                     // images as decoded.
-                    bitmap = OrientedBitmap.fromJpeg(bitmap,
+                    Bitmap oriented = OrientedBitmap.fromJpeg(bitmap,
                         new ByteArrayInputStream(photo));
                     if (Thread.currentThread().isInterrupted()) {
-                        bitmap.recycle();
+                        oriented.recycle();
                         return;
                     }
                     runOnUiThread(() -> {
                         if (isDestroyed() || isFinishing()) {
-                            bitmap.recycle();
+                            oriented.recycle();
                             return;
                         }
-                        view.setImageBitmap(bitmap);
+                        view.setImageBitmap(oriented);
                         view.setContentDescription(place.name + "照片");
                         photoSource.setText("照片来源：高德");
                     });
