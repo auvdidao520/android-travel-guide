@@ -12,6 +12,12 @@ with 101 or 104 saved places it reported 100 while the saved list showed
 PlaceStore.list() the saved list renders, coordinates filter included in
 neither, while the notebook pin cap itself stays.
 
+A failed saved-marks read must end the loading state in place: the
+skeleton cards are removed and a retry that re-runs loadSaved() is
+offered, mirroring the search failure branch (issue #194). Showing only
+the failure status left two "正在读取" cards forever, and the selected
+saved tab is disabled, so there was no in-place way to retry.
+
 The notebook map entry (openMap) must build the PlacesMapActivity intent
 through the same factory as the ordinary places entry (#171): without the
 place ids and the real-coordinate flags, routeCandidates() yields nothing
@@ -60,6 +66,18 @@ class SavedPlaceLinks(unittest.TestCase):
         self.assertIn('return db.list().size();', body)
         self.assertNotIn('100', body)
         self.assertNotIn('hasCoordinates', body)
+
+    def test_saved_load_failure_clears_skeletons_and_offers_retry(self):
+        # The catch branch must not only set the status text (#194).
+        load = re.search(r'private void loadSaved\(\).*?\n    }', PLACES, re.S).group(0)
+        self.assertIn('deliver(token, this::savedLoadFailed)', load)
+        self.assertNotIn('status.setText("无法读取本账号标记点。")', load)
+        failed = re.search(r'private void savedLoadFailed\(\).*?\n    }', PLACES, re.S).group(0)
+        # Loading placeholders end, failure is stated, retry re-reads in place.
+        self.assertIn('results.removeAllViews();', failed)
+        self.assertIn('status.setText("无法读取本账号标记点。");', failed)
+        self.assertIn('"重试读取"', failed)
+        self.assertIn('v -> loadSaved()', failed)
 
     def test_preview_workflow_covers_notebook_entry_files(self):
         self.assertIn('places/SavedPlaceLinks.java', WORKFLOW)
