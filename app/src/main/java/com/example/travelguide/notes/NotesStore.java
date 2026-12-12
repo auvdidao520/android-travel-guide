@@ -274,18 +274,21 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
         }
     }
 
-    public void pruneAbandonedPhotos() {
+    /**
+     * Deletes copied photos older than 24h that no saved note
+     * references. {@code keepIds} are photos a restored draft or a
+     * pending save still references (#226): they may be over 24h old
+     * without ever having been written into the note table, and must
+     * not be pruned from under the editor that just restored them.
+     */
+    public void pruneAbandonedPhotos(java.util.Set<String> keepIds) {
         File[] files = directory().listFiles();
         if (files == null) return;
         final long cutoff = System.currentTimeMillis() - ORPHAN_AGE;
         for (File file : files) {
-            String name = file.getName();
-            if (file.lastModified() >= cutoff) continue;
-            String baseName = name.endsWith(".new") || name.endsWith(".bak")
-                    ? name.substring(0, name.length() - 4) : name;
-            if (!baseName.endsWith(".jpg")) continue;
-            String id = baseName.substring(0, baseName.length() - 4);
-            if (validId(id)) deleteUnattachedPhoto(id);
+            String id = OrphanPhotoPrune.candidateId(
+                    file.getName(), file.lastModified(), cutoff, keepIds);
+            if (id != null) deleteUnattachedPhoto(id);
         }
     }
 
