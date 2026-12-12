@@ -172,6 +172,15 @@ public final class ItineraryHistoryActivity extends Activity {
         super.onResume();
         exportGate.resumed();
         refresh();
+        // Another history page for this same library may still be
+        // writing a file (#606): a page created now would adopt
+        // that shared busy state in onCreate, and this older page
+        // returning to the front must adopt it too instead of
+        // opening a second import/export over the write. Only ever
+        // set, never clear, so this page's own local busy states
+        // (preparing export, picker open) survive; the outcome
+        // delivered via attach below releases it when settled.
+        if (!legacy && TRANSFER.inFlight()) importingOrExporting = true;
         // Collect a transfer outcome that settled while this page
         // was recreated or paused (#424); delivered exactly once.
         if (!legacy) TRANSFER.attach(transferListener);
