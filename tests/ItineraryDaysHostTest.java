@@ -29,6 +29,20 @@ public final class ItineraryDaysHostTest {
         var tomorrow = today.plusDays(1);
         var two = original.rename(0, "第一天", today, route).add("第二天", tomorrow, route);
         check(two.days.get(0).name.equals("第一天") && two.days.get(1).date.equals(tomorrow), "append and name dated day");
+        // Issue #656: a day name of only full-width spaces (U+3000,
+        // Chinese IME) is blank exactly like half-width spaces.
+        // trim() misses U+3000, so it saved as an invisible name and
+        // the stored layout then locked the route read-only.
+        rejects(() -> original.rename(0, "\u3000\u3000", null, route));
+        rejects(() -> original.rename(0, " \u3000 ", null, route));
+        rejects(() -> original.add("\u3000", null, route));
+        check(ItineraryDays.parse(
+            "[{\"name\":\"\u3000\u3000\",\"date\":null,\"stops\":[\"B\",\"A\",\"C\"]}]",
+            route) == null,
+            "issue 656: stored full-width-blank day name does not parse back");
+        check(original.rename(0, "\u3000湖边\u3000", null, route)
+                .days.get(0).name.equals("湖边"),
+            "issue 656: full-width padding around a real name is stripped");
         // Issue #334: the date picker must suggest a date the layout can
         // actually save. A middle undated day gets the gap between its
         // dated neighbours, never last-date-plus-one; with no legal gap
