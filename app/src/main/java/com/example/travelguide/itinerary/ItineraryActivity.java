@@ -90,8 +90,16 @@ public final class ItineraryActivity extends Activity {
     // across recreation so a retry dedupes against itself only (#115).
     private String saveOperationId;
 
+    /**
+     * @param pickerSelection host-owned unsubmitted selection (place IDs),
+     *        kept in the host's saved state so rotation does not lose the
+     *        places already checked (#241). The dialog updates it on every
+     *        toggle and clears it on cancel/submit; it never starts a plan
+     *        by itself. May be null for a throwaway selection.
+     */
     public static void chooseFrom(Activity from, List<String> names, List<String> ids,
-            List<String> addresses, List<ItineraryRoute.Stop> coordinateCandidates) {
+            List<String> addresses, List<ItineraryRoute.Stop> coordinateCandidates,
+            ArrayList<String> pickerSelection) {
         // Only places with a usable coordinate stop may be picked: a
         // coordinate-less result stays in the ordinary list but is not
         // offered here, instead of filling a slot and failing at submit
@@ -128,29 +136,47 @@ public final class ItineraryActivity extends Activity {
                 .show();
             return;
         }
-        LinkedHashSet<Integer> chosen = new LinkedHashSet<>();
+        // Restore the unsubmitted checks by place ID (#241) and prune the
+        // host's list to what is actually offered now, so a stale ID from
+        // an earlier list cannot ride along into a later picker.
+        LinkedHashSet<Integer> chosen = new LinkedHashSet<>(
+            PlaceSelection.restoredChosen(originals, pickerSelection));
+        if (pickerSelection != null) {
+            pickerSelection.clear();
+            for (int index : chosen) pickerSelection.add(originals.get(index));
+        }
+        boolean[] checkedRows = new boolean[labels.size()];
+        for (int index : chosen) checkedRows[index] = true;
         AlertDialog dialog = new AlertDialog.Builder(from)
             .setTitle(plannable.excludedNoCoordinate() > 0
                 ? "选择 3 个地点（已隐藏 " + plannable.excludedNoCoordinate() + " 个无坐标地点）"
                 : "选择 3 个地点")
-            .setMultiChoiceItems(labels.toArray(new String[0]), null, (d, index, checked) -> {
+            .setMultiChoiceItems(labels.toArray(new String[0]), checkedRows,
+                    (d, index, checked) -> {
                 AlertDialog shown = (AlertDialog) d;
                 if (!checked) chosen.remove(index);
                 else if (chosen.size() < 3) chosen.add(index);
                 else shown.getListView().setItemChecked(index, false);
+                if (pickerSelection != null) {
+                    pickerSelection.clear();
+                    for (int kept : chosen) pickerSelection.add(originals.get(kept));
+                }
                 shown.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(chosen.size() == 3);
             })
-            .setNegativeButton("取消", null)
+            .setNegativeButton("取消", (d, w) -> {
+                if (pickerSelection != null) pickerSelection.clear();
+            })
             .setPositiveButton("去排行程", (d, w) -> {
                 ArrayList<String> picked = new ArrayList<>(), pickedIds = new ArrayList<>();
                 for (int index : chosen) {
                     picked.add(options.get(index));
                     pickedIds.add(originals.get(index));
                 }
+                if (pickerSelection != null) pickerSelection.clear();
                 from.startActivity(chatIntent(from, picked, pickedIds, coordinateCandidates));
             }).create();
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(chosen.size() == 3);
     }
 
     // Reuse the existing chat page when there is one; the explicit PLACES

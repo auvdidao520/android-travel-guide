@@ -58,6 +58,7 @@ public final class PlacesActivity extends Activity {
     private static final String STATE_COMMITTED_KEYWORD = "places_committed_keyword";
     private static final String STATE_COMMITTED_CATEGORY = "places_committed_category";
     private static final String STATE_SAVED = "places_saved";
+    private static final String STATE_PICKER_SELECTION = "places_picker_selection";
     private Future<?> query;
     private Future<?> photoQuery;
     private boolean saved;
@@ -71,6 +72,9 @@ public final class PlacesActivity extends Activity {
     private static final String SEARCH_PREFS = "place_search";
     private static final String SEARCH_HISTORY = "history";
     private Button[] categoryButtons;
+    // Unsubmitted picker checks (place IDs), saved across recreation so
+    // rotation does not make the user re-check places (#241).
+    private final ArrayList<String> pickerSelection = new ArrayList<>();
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -98,6 +102,11 @@ public final class PlacesActivity extends Activity {
         try { category = PoiSearch.Category.valueOf(pageState.category); }
         catch (IllegalArgumentException ignored) { category = PoiSearch.Category.SIGHT; }
         saved = pageState.saved;
+        if (state != null) {
+            ArrayList<String> restoredSelection =
+                state.getStringArrayList(STATE_PICKER_SELECTION);
+            if (restoredSelection != null) pickerSelection.addAll(restoredSelection);
+        }
         store = new PlaceStore(getApplicationContext(), account);
         LinearLayout page = column();
         TravelUi.inset(this, page);
@@ -206,7 +215,7 @@ public final class PlacesActivity extends Activity {
                 ItineraryRoute.Stop stop = place.routeStop();
                 if (stop != null) stops.add(stop);
             }
-            ItineraryActivity.chooseFrom(this, names, ids, addresses, stops);
+            ItineraryActivity.chooseFrom(this, names, ids, addresses, stops, pickerSelection);
         });
         itinerary.setTextSize(14);
         weight(actions, itinerary);
@@ -248,6 +257,7 @@ public final class PlacesActivity extends Activity {
             out.putString(STATE_COMMITTED_CATEGORY, pageState.committedCategory);
             out.putBoolean(STATE_SAVED, saved);
         }
+        out.putStringArrayList(STATE_PICKER_SELECTION, new ArrayList<>(pickerSelection));
         super.onSaveInstanceState(out);
     }
 
