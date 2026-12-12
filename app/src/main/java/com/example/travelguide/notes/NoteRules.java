@@ -38,6 +38,17 @@ final class NoteRules {
         return existing ? Write.GONE : Write.INSERT;
     }
 
+    /**
+     * A failed note open must not strand the loading skeleton: direct
+     * entry from 「我的」 rejects the list read started just before it,
+     * so when no usable list was ever rendered the list is reloaded
+     * (its own failure branch offers a retry). A rendered list or an
+     * open editor stays as it is (issue #256).
+     */
+    static boolean reloadListAfterOpenFailure(boolean listRendered, boolean editing) {
+        return !listRendered && !editing;
+    }
+
     static boolean accepts(String title, String body, int pictures) {
         return validText(title, MAX_TITLE) && validText(body, MAX_BODY)
                 && pictures >= 0 && pictures <= MAX_PHOTOS

@@ -104,6 +104,36 @@ public final class ItinerarySaveIdentityHostTest {
                 .equals(PlanRow.identityText(unlabelled)));
         cases++;
 
+        // Issue #251: the save/edit controls are rebuilt by every render
+        // (e.g. road rows syncing on return), so their state must come
+        // from the save operation, not from whichever button instance the
+        // completion callback captured. While this fingerprint is being
+        // saved, a fresh render shows 保存中, disabled, with no edit entry;
+        // once saved, a fresh render shows 已保存, disabled, no edit entry.
+        var saving = ItinerarySaveIdentity.control("fp", null, "fp", false, true);
+        equal("保存中…", saving.saveLabel());
+        equal(false, saving.saveEnabled());
+        equal(false, saving.editVisible());
+        var saved = ItinerarySaveIdentity.control("fp", "fp", null, false, true);
+        equal("已保存", saved.saveLabel());
+        equal(false, saved.saveEnabled());
+        equal(false, saved.editVisible());
+        var idle = ItinerarySaveIdentity.control("fp", null, null, false, true);
+        equal("保存行程", idle.saveLabel());
+        equal(true, idle.saveEnabled());
+        equal(true, idle.editVisible());
+        // A different fingerprint being saved/saved does not lock this one;
+        // reconciling after recreation disables save but keeps editing.
+        var other = ItinerarySaveIdentity.control("fp2", "fp", "fp", false, true);
+        equal(true, other.saveEnabled());
+        equal(true, other.editVisible());
+        var reconciling = ItinerarySaveIdentity.control("fp", null, null, true, true);
+        equal(false, reconciling.saveEnabled());
+        equal(true, reconciling.editVisible());
+        var noDraft = ItinerarySaveIdentity.control("fp", null, null, false, false);
+        equal(false, noDraft.editVisible());
+        cases++;
+
         System.out.println("ItinerarySaveIdentityHostTest: " + cases + " cases passed");
     }
 
