@@ -1,0 +1,43 @@
+package com.example.travelguide.accounts;
+
+/**
+ * Regression for issue #216: on the profile page, editing the nickname
+ * without saving and then picking a new avatar silently restored the
+ * old nickname, because the avatar save re-rendered the profile from
+ * the stored record. Re-rendering must keep an unsaved nickname draft
+ * for the same account, without submitting it.
+ */
+public final class NicknameDraftHostTest {
+    private static int cases;
+
+    public static void main(String[] args) {
+        // Avatar saved while a new nickname is still unsaved: the draft
+        // wins over the stored nickname on re-render.
+        check("新昵称".equals(NicknameDraft.resolve(7, "旧昵称", 7, "旧昵称", "新昵称")),
+            "unsaved nickname survives the avatar-save re-render");
+        cases++;
+
+        // Nickname itself saved: stored value and draft agree.
+        check("新昵称".equals(NicknameDraft.resolve(7, "新昵称", 7, "旧昵称", "新昵称")),
+            "saved nickname shows after its own save");
+        cases++;
+
+        // No edit in progress: the stored nickname shows.
+        check("旧昵称".equals(NicknameDraft.resolve(7, "旧昵称", 7, "旧昵称", "旧昵称")),
+            "unedited nickname shows the stored value");
+        check("旧昵称".equals(NicknameDraft.resolve(7, "旧昵称", -1, null, null)),
+            "first profile render shows the stored value");
+        cases++;
+
+        // A draft from another account never leaks into this profile.
+        check("乙昵称".equals(NicknameDraft.resolve(8, "乙昵称", 7, "旧昵称", "新昵称")),
+            "another account's draft is not restored");
+        cases++;
+
+        System.out.println("NicknameDraftHostTest: " + cases + " cases passed");
+    }
+
+    private static void check(boolean ok, String reason) {
+        if (!ok) throw new AssertionError(reason);
+    }
+}
