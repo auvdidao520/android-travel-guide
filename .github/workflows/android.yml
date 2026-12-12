@@ -25,6 +25,8 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/PlannablePlaces.java \
             tests/PlannablePlacesHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.PlannablePlacesHostTest
+      - name: Check picker system-back cancel clears unsubmitted checks
+        run: python3 tests/test_picker_system_cancel.py
       - name: Check notebook map entry keeps place plannable
         run: python3 tests/test_saved_place_links.py
       - name: Check single saved map can supplement planner stops
