@@ -27,6 +27,29 @@ public final class ItineraryDaysHostTest {
         var tomorrow = today.plusDays(1);
         var two = original.rename(0, "第一天", today, route).add("第二天", tomorrow, route);
         check(two.days.get(0).name.equals("第一天") && two.days.get(1).date.equals(tomorrow), "append and name dated day");
+        // Issue #334: the date picker must suggest a date the layout can
+        // actually save. A middle undated day gets the gap between its
+        // dated neighbours, never last-date-plus-one; with no legal gap
+        // the suggestion is null so the UI explains instead of filling
+        // an impossible default. Appending still suggests last + 1.
+        var jan1 = LocalDate.of(2030, 1, 1);
+        var gap = original.rename(0, "第一天", jan1, route)
+            .add("第二天", null, route).add("第三天", jan1.plusDays(2), route);
+        check(jan1.plusDays(1).equals(gap.suggestedDate(1)),
+            "issue 334: middle day suggested inside the neighbour gap");
+        check(gap.rename(1, "第二天", gap.suggestedDate(1), route) != null,
+            "issue 334: suggested middle date is saveable");
+        var tight = original.rename(0, "第一天", jan1, route)
+            .add("第二天", null, route).add("第三天", jan1.plusDays(1), route);
+        check(tight.suggestedDate(1) == null,
+            "issue 334: no legal gap yields no suggestion");
+        check(jan1.plusDays(3).equals(gap.suggestedDate(3)),
+            "issue 334: appended day still suggests last date plus one");
+        var headless = original.add("第二天", jan1.plusDays(2), route);
+        check(jan1.plusDays(1).equals(headless.suggestedDate(0)),
+            "issue 334: undated first day suggested before the next date");
+        check(original.suggestedDate(0) == null,
+            "issue 334: no dated neighbour yields no suggestion");
         var moved = two.move("A", 1, route);
         check(moved.dayOf("A") == 1 && two.dayOf("A") == 0, "immutable move");
         check(moved.days.get(0).stopIds.equals(List.of("B", "C")), "unaffected day keeps its order");
