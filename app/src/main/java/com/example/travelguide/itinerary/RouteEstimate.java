@@ -44,6 +44,23 @@ final class RouteEstimate {
         return Collections.unmodifiableList(legs);
     }
 
+    /**
+     * Timeline leg under each stop, keyed by the stop's id: exactly the
+     * offered legs, so with a day layout a stop shows only its same-day
+     * successor and no cross-day distance or duration appears (#222).
+     * The queried duration for that leg is looked up by the same
+     * from->to pair, so a same-day result lands under its stop.
+     */
+    static java.util.Map<String, Segment> timelineLegs(List<Segment> legs) {
+        java.util.Map<String, Segment> byFrom = new java.util.HashMap<>();
+        if (legs != null) {
+            for (Segment leg : legs) {
+                if (leg != null) byFrom.putIfAbsent(leg.from().id, leg);
+            }
+        }
+        return byFrom;
+    }
+
     record Point(double latitude, double longitude) { }
 
     // Preserved per provider step: not flattened into one synthetic connecting line.
