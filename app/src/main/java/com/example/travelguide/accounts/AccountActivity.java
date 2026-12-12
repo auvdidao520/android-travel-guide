@@ -334,20 +334,52 @@ public final class AccountActivity extends Activity {
                     if (currentAvatar != null) currentAvatar.recycle();
                     return;
                 }
-                if (current != null) {
-                    showProfile(current, currentAvatar, currentAvatarFailed);
-                } else if ((!workFailed && !profileRefreshFailed) || !showingGuest) {
-                    // Keep registration fields when a validation error
-                    // occurs; otherwise reopen the form the user was on,
-                    // including a registration restored after recreation.
-                    captureGuestDraft();
-                    showGuest(guestDraft.registration);
+                // Only an explicit no-session read enters the login
+                // form (#431): a failed session re-read keeps the
+                // current page — profile, guest form, or loading —
+                // with an in-place refresh retry, so a save that
+                // just landed never looks like a logout. Guest
+                // validation errors keep their typed fields too.
+                switch (ProfileCard.pageAfterRefresh(current != null,
+                        profileRefreshFailed, workFailed, showingGuest)) {
+                    case PROFILE:
+                        showProfile(current, currentAvatar, currentAvatarFailed);
+                        break;
+                    case GUEST:
+                        captureGuestDraft();
+                        showGuest(guestDraft.registration);
+                        break;
+                    case KEEP:
+                        if (profileRefreshFailed) showRefreshRetry();
+                        break;
                 }
                 busy = pending > 0;
                 setControlsEnabled(!busy);
                 if (error != null) showToast(error);
             });
         });
+    }
+
+    /**
+     * In-place retry after the session re-read failed (#431): the
+     * current page stays as it is, this button only re-reads. A
+     * successful refresh rebuilds the page (profile or guest) and
+     * the button goes with it; repeated failures replace, never
+     * stack, the button.
+     */
+    private void showRefreshRetry() {
+        View existing = page.findViewWithTag("refreshRetry");
+        if (existing != null) page.removeView(existing);
+        Button retry = new Button(this);
+        retry.setTag("refreshRetry");
+        retry.setText("个人资料刷新失败，点此重试");
+        retry.setTextSize(16);
+        TravelUi.soften(this, retry, TravelUi.PALE_BLUE, TravelUi.BLUE, 24);
+        retry.setMinHeight(dp(52));
+        retry.setOnClickListener(v -> {
+            if (!busy) submit(() -> {}, null);
+        });
+        page.addView(retry, Math.min(1, page.getChildCount()), row());
     }
 
     private void setControlsEnabled(boolean enabled) {
