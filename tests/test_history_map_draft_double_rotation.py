@@ -37,6 +37,21 @@ class HistoryMapDraftDoubleRotation(unittest.TestCase):
         self.assertRegex(save, r'putString\(ORIGINAL,\s*pendingOriginal\)')
         self.assertRegex(save, r'putString\(DRAFT,\s*pendingDraft\)')
 
+    def test_unknown_schedule_holds_draft_for_reread(self):
+        # Issue #614: schedule state unreadable + same record version
+        # must hold the pending pair (not clear it, not claim a
+        # conflict), carry it through another recreation even after
+        # the record itself loaded, and re-read on return so a
+        # recovered schedule state can restore or truly conflict.
+        self.assertIn('HOLD_UNKNOWN', ACT)
+        self.assertNotIn('entry == null && pendingDraft != null', ACT)
+        save = body(r'protected void onSaveInstanceState\(Bundle state\) \{.*?\n    }')
+        self.assertRegex(save, r'else if \(pendingDraft != null\)')
+        resume = body(r'protected void onResume\(\) \{.*?\n    }')
+        self.assertIn('scheduleUnknown', resume)
+        self.assertIn('pendingDraft', resume)
+        self.assertIn('load(null)', resume)
+
     def test_version_mismatch_is_stated_not_silent(self):
         self.assertIn('未保存的修改未恢复', ACT)
 
