@@ -41,6 +41,57 @@ final class ItineraryDays {
         }
     }
 
+    /**
+     * Unconfirmed edit-day dialog input (#357): which day (or -1 for
+     * a new one), the name as typed so far, and the picked date.
+     * Kept apart from the applied draft so recreation can reopen the
+     * same form without applying or saving anything; only the
+     * dialog's confirm turns it into a {@link Day}. A blank name is
+     * a legitimate in-progress state, validated on confirm as before.
+     */
+    static final class DayEditDraft {
+        final int index;
+        final String name;
+        final LocalDate date;
+
+        DayEditDraft(int index, String name, LocalDate date) {
+            if (index < -1 || name == null || name.length() > MAX_NAME
+                    || (date != null && (date.getYear() < 1900 || date.getYear() > 2200)))
+                throw new IllegalArgumentException("Invalid day edit draft");
+            this.index = index;
+            this.name = name;
+            this.date = date;
+        }
+
+        /** index;epochDay-or-empty;nameLength;name -- length-prefixed
+         *  so any typed name round-trips verbatim. */
+        String encode() {
+            return index + ";" + (date == null ? "" : date.toEpochDay())
+                + ";" + name.length() + ";" + name;
+        }
+
+        /** Null for absent/corrupt saved state: reopen nothing. */
+        static DayEditDraft decode(String encoded) {
+            if (encoded == null) return null;
+            try {
+                int first = encoded.indexOf(';');
+                int second = first < 0 ? -1 : encoded.indexOf(';', first + 1);
+                int third = second < 0 ? -1 : encoded.indexOf(';', second + 1);
+                if (third < 0) return null;
+                int index = Integer.parseInt(encoded.substring(0, first));
+                String epoch = encoded.substring(first + 1, second);
+                int length = Integer.parseInt(encoded.substring(second + 1, third));
+                String name = encoded.substring(third + 1);
+                if (name.length() != length) return null;
+                LocalDate date = epoch.isEmpty() ? null
+                    : LocalDate.ofEpochDay(Long.parseLong(epoch));
+                return new DayEditDraft(index, name, date);
+            } catch (RuntimeException corrupt) {
+                return null;
+            }
+        }
+    }
+
     private ItineraryDays(List<Day> days, ItineraryRoute route) {
         if (days.isEmpty() || days.size() > MAX_DAYS) throw new IllegalArgumentException("Day count");
         List<String> expected = new ArrayList<>();

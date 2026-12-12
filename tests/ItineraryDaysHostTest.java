@@ -210,6 +210,31 @@ public final class ItineraryDaysHostTest {
         check(!ItineraryDays.dateLabel(LocalDate.of(2026, 12, 12))
                 .equals(ItineraryDays.dateLabel(LocalDate.of(2027, 12, 12))),
             "issue 265: different years differ");
+        // Issue #357: the unconfirmed edit-day dialog (name + date)
+        // must survive recreation as a draft, without applying it.
+        // It round-trips exactly, including a cleared name and a
+        // not-yet-chosen date, for both an existing day and a new one.
+        var editDraft = new ItineraryDays.DayEditDraft(
+            1, "湖边慢行", LocalDate.of(2030, 1, 2));
+        var editBack = ItineraryDays.DayEditDraft.decode(editDraft.encode());
+        check(editBack != null && editBack.index == 1
+            && editBack.name.equals("湖边慢行")
+            && LocalDate.of(2030, 1, 2).equals(editBack.date),
+            "issue 357: edit draft round-trips name and date");
+        var newDayDraft = new ItineraryDays.DayEditDraft(-1, "", null);
+        var newDayBack = ItineraryDays.DayEditDraft.decode(newDayDraft.encode());
+        check(newDayBack != null && newDayBack.index == -1
+            && newDayBack.name.isEmpty() && newDayBack.date == null,
+            "issue 357: new-day draft keeps blank name and no date");
+        // Corrupt or out-of-range saved drafts restore nothing
+        // instead of reopening a bogus editor.
+        check(ItineraryDays.DayEditDraft.decode(null) == null
+            && ItineraryDays.DayEditDraft.decode("garbage") == null
+            && ItineraryDays.DayEditDraft.decode("-2;;0;") == null
+            && ItineraryDays.DayEditDraft.decode("0;999999999;1;x") == null,
+            "issue 357: corrupt edit draft is dropped");
+        rejects(() -> new ItineraryDays.DayEditDraft(
+            0, "x".repeat(ItineraryDays.MAX_NAME + 1), null));
         System.out.println("PASS_ITINERARY_DAYS " + checks + " assertions");
     }
 }
