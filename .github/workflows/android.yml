@@ -31,6 +31,8 @@ jobs:
         run: python3 tests/test_single_saved_map_planner.py
       - name: Check history pages order by original trip date
         run: python3 tests/test_history_order.py
+      - name: Check pin save offers no fake cancel
+        run: python3 tests/test_pin_save_cancel.py
       - name: Check add-pin draft survives rotation
         run: python3 tests/test_pin_draft_restore.py
       - name: Check history footer counts only older trips
