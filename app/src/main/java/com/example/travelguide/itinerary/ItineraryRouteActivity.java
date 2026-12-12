@@ -71,6 +71,9 @@ public final class ItineraryRouteActivity extends Activity {
     // A saved day layout freezes route_json (DB trigger); the page must enter
     // read-only instead of offering edits that can never be saved (issue #96).
     private boolean readOnly;
+    // The day-layout flag itself could not be read (#426): read-only
+    // fail-closed, but no saved layout may be claimed.
+    private boolean scheduleUnknown;
     private boolean rowsEntered;
     private boolean sheetCollapsed;
     // Only the latest 替换 request may show its picker (#360): tapping
@@ -274,14 +277,20 @@ public final class ItineraryRouteActivity extends Activity {
             ItineraryDays layoutDays = null;
             // Fail closed: if the day-layout check itself fails, do not offer
             // edits the trigger may reject; map/directions/visits still work.
-            boolean scheduled = true;
+            // Null keeps "unknown" distinct from a confirmed layout
+            // (#426): the status must not claim one was saved.
+            Boolean scheduled = null;
             // A read failure before the trip itself is in hand is not a
             // route-less record (#353): its coordinates may be intact.
             boolean readFailed = false;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 found = store.get(id);
                 if (found != null && found.route != null) {
-                    scheduled = ItineraryDayStore.hasSchedule(store, id);
+                    try {
+                        scheduled = ItineraryDayStore.hasSchedule(store, id);
+                    } catch (RuntimeException unreadable) {
+                        scheduled = null;
+                    }
                     try {
                         read = store.visits(id);
                     } catch (RuntimeException visitsUnreadable) {
@@ -293,7 +302,7 @@ public final class ItineraryRouteActivity extends Activity {
                         // unreadable layout hides those (#224).
                         read = null;
                     }
-                    if (scheduled) {
+                    if (Boolean.TRUE.equals(scheduled)) {
                         // The next stop follows the saved day order (#164).
                         // A layout that cannot be read must not fall back
                         // to route order and send the user to a later
@@ -323,7 +332,11 @@ public final class ItineraryRouteActivity extends Activity {
             Set<String> progress = read;
             java.util.List<ItineraryRoute.Stop> schedule = order;
             ItineraryDays days = layoutDays;
-            boolean frozen = scheduled;
+            HistoryRouteLoad.Schedule scheduleState =
+                HistoryRouteLoad.schedule(scheduled);
+            boolean frozen = scheduleState != HistoryRouteLoad.Schedule.UNSCHEDULED;
+            boolean unknownSchedule =
+                scheduleState == HistoryRouteLoad.Schedule.UNKNOWN;
             runOnUiThread(() -> {
                 if (!active()) return;
                 HistoryRouteLoad.Outcome outcome = HistoryRouteLoad.decide(
@@ -339,6 +352,7 @@ public final class ItineraryRouteActivity extends Activity {
                 scheduleOrder = schedule;
                 scheduleDays = days;
                 readOnly = frozen;
+                scheduleUnknown = unknownSchedule;
                 boolean restoredSaved = false;
                 if (!readOnly && state != null && entry.routeJson.equals(state.getString(ORIGINAL))) {
                     ItineraryRoute draft = ItineraryRoute.parse(state.getString(DRAFT));
@@ -362,7 +376,10 @@ public final class ItineraryRouteActivity extends Activity {
     private void render() {
         boolean dirty = dirty();
         status.setText(originalDraft != null ? "未保存。可调整顺序，或从本机收藏替换一站。"
-            : readOnly ? "已保存分天安排，地图行程只读；调整顺序或地点请前往「分天安排」。"
+            : scheduleUnknown ? HistoryRouteLoad.scheduleMessage(
+                HistoryRouteLoad.Schedule.UNKNOWN)
+            : readOnly ? HistoryRouteLoad.scheduleMessage(
+                HistoryRouteLoad.Schedule.SCHEDULED)
             : dirty || entry.routeEdited ? "原始安排时间不会随手动编辑更新。" : "可调整顺序或从本机收藏替换一站。");
         save.setVisibility(readOnly ? View.GONE : View.VISIBLE);
         save.setEnabled(dirty && !saving && !readOnly);
