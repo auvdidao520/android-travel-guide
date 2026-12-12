@@ -40,16 +40,24 @@ final class NoteTransfer {
     }
 
     void importFrom(Uri source) throws IOException {
-        try (InputStream input = app.getContentResolver().openInputStream(source)) {
-            if (input == null) throw new IOException("无法打开游记。");
-            importFrom(input);
-        }
+        InputStream input = app.getContentResolver().openInputStream(source);
+        if (input == null) throw new IOException("无法打开游记。");
+        // Read and close the provider stream completely before
+        // committing (#399): a close() failure after a complete,
+        // validated read is cleanup noise, and must never surface
+        // after saveReceived() as a false "未能导入" that invites a
+        // duplicate retry. A genuine read failure still throws here,
+        // before anything is saved.
+        saveReceived(NoteExchange.readAndClose(input));
     }
 
     void importFrom(InputStream input) throws IOException {
         // Phase one validates the file itself; its failures keep the
-        // plain IOException the UI reports as an invalid file.
-        NoteExchange.Payload data = NoteExchange.read(input);
+        // plain IOException the UI reports as an invalid file (#361).
+        saveReceived(NoteExchange.read(input));
+    }
+
+    private void saveReceived(NoteExchange.Payload data) throws IOException {
         // Phase two writes to this device. Anything failing here --
         // photo staging, the database write -- is a local save
         // failure, not evidence the file is bad (#361). Photo
