@@ -107,7 +107,15 @@ final class AsyncMapDraft {
     }
 
     private static boolean transientNetwork(OvsaClient.Failure failure) {
-        return (failure.status == 0 || failure.status == 200 || failure.status == 202)
-            && (failure.problem == OvsaClient.Problem.UNAVAILABLE || failure.problem == OvsaClient.Problem.TIMED_OUT);
+        if ((failure.status == 0 || failure.status == 200 || failure.status == 202)
+                && (failure.problem == OvsaClient.Problem.UNAVAILABLE
+                    || failure.problem == OvsaClient.Problem.TIMED_OUT)) return true;
+        // An unreadable 202 at the exchange layer (wrong content type,
+        // truncated bytes) is the same still-awaiting ticket (#480):
+        // repoll the original receipt within the deadline, on the
+        // acceptance POST as well as on polls — never resubmit, and
+        // never confuse it with a damaged final 200 draft.
+        return failure.status == 202
+            && failure.problem == OvsaClient.Problem.INVALID_REPLY;
     }
 }
