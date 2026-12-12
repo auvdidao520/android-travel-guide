@@ -82,6 +82,7 @@ public final class TravelNotesActivity extends Activity {
     private PendingNoteSave pendingSave;
     private String pendingExport;
     private boolean busy;
+    private boolean listRendered;
     private int generation;
 
     public static Intent newForPin(Context context, String pinId, String pinLabel) {
@@ -97,7 +98,6 @@ public final class TravelNotesActivity extends Activity {
         ArrayList<String> ids = new ArrayList<>();
         ArrayList<String> labels = new ArrayList<>();
         for (NotesStore.Pin pin : pins) {
-            if (ids.size() >= 100) break;
             ids.add(pin.id);
             labels.add(pin.label);
         }
@@ -202,7 +202,8 @@ public final class TravelNotesActivity extends Activity {
             PendingPhotoImport restored = PendingPhotoImport.restore(
                     savedImport.getString("draftId"),
                     savedImport.getStringArrayList("uris"),
-                    savedImport.getBoolean("overflow"), NotesStore.MAX_PHOTOS);
+                    savedImport.getBoolean("overflow"), NotesStore.MAX_PHOTOS,
+                    savedImport.getInt("slots"));
             if (restored != null && pendingDelete == null && pendingSave == null && draft != null && !draft.imported
                     && restored.belongsTo(draft.id)) {
                 pendingPhotos = restored;
@@ -221,6 +222,7 @@ public final class TravelNotesActivity extends Activity {
             pending.putString("draftId", pendingPhotos.draftId);
             pending.putStringArrayList("uris", new ArrayList<>(pendingPhotos.uris));
             pending.putBoolean("overflow", pendingPhotos.overflow);
+            pending.putInt("slots", pendingPhotos.slots);
             out.putBundle("pendingPhotos", pending);
         }
         if (pendingDelete != null) out.putString("pendingDelete", pendingDelete.noteId);
@@ -249,7 +251,7 @@ public final class TravelNotesActivity extends Activity {
         ArrayList<String> ids = getIntent().getStringArrayListExtra(EXTRA_PIN_IDS);
         ArrayList<String> labels = getIntent().getStringArrayListExtra(EXTRA_PIN_LABELS);
         if (ids == null || labels == null) return;
-        for (int i = 0; i < Math.min(100, Math.min(ids.size(), labels.size())); i++) {
+        for (int i = 0; i < Math.min(ids.size(), labels.size()); i++) {
             NotesStore.Pin pin = pinOrNull(ids.get(i), labels.get(i));
             if (pin != null && knownPins.stream().noneMatch(old -> old.id.equals(pin.id))) knownPins.add(pin);
         }
@@ -258,6 +260,7 @@ public final class TravelNotesActivity extends Activity {
     private void showList() {
         draft = null;
         busy = false;
+        listRendered = false;
         titleField = null;
         bodyField = null;
         final int request = ++generation;
@@ -270,6 +273,7 @@ public final class TravelNotesActivity extends Activity {
                 List<NotesStore.Note> notes = store.list();
                 runOnUiThread(() -> {
                     if (!alive() || generation != request || draft != null) return;
+                    listRendered = true;
                     showListTitle();
                     if (notes.isEmpty()) addEmptyRow();
                     for (NotesStore.Note item : notes) addNoteRow(item);
@@ -278,6 +282,7 @@ public final class TravelNotesActivity extends Activity {
             } catch (RuntimeException e) {
                 runOnUiThread(() -> {
                     if (!alive() || generation != request || draft != null) return;
+                    listRendered = true;
                     showListTitle();
                     add(actionRow("重试", ACCENT, v -> showList()), dp(52), 0);
                     toast("暂时无法读取笔记。");
@@ -399,7 +404,17 @@ public final class TravelNotesActivity extends Activity {
                     }
                 });
             } catch (RuntimeException e) {
-                runOnUiThread(() -> fail(request, "暂时无法打开这条笔记。"));
+                runOnUiThread(() -> {
+                    if (!alive() || generation != request) return;
+                    setBusy(false);
+                    // Direct entry rejected the list read, so only the
+                    // skeleton is showing; reload the list instead of
+                    // stranding it (issue #256). A rendered list or an
+                    // open editor is kept and only the toast shows.
+                    if (NoteRules.reloadListAfterOpenFailure(listRendered, draft != null))
+                        showList();
+                    toast("暂时无法打开这条笔记。");
+                });
             }
         });
     }
@@ -699,6 +714,10 @@ public final class TravelNotesActivity extends Activity {
             int rejected = 0;
             try (NotesStore store = new NotesStore(getApplicationContext())) {
                 for (String uri : pending.uris) {
+                    // Slots are spent by successes only (#217): keep
+                    // trying fallbacks after a read failure, stop as
+                    // soon as the free slots are actually filled.
+                    if (pending.full(added.size())) break;
                     try {
                         added.add(store.importPhoto(Uri.parse(uri)));
                     } catch (IOException | RuntimeException e) {
