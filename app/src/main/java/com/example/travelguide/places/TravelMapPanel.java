@@ -33,6 +33,9 @@ import com.amap.api.maps.model.Marker;
 import com.amap.api.maps.model.BitmapDescriptorFactory;
 import com.amap.api.maps.model.MarkerOptions;
 import com.example.travelguide.R;
+import com.example.travelguide.itinerary.AmapRouteHandoff;
+import com.example.travelguide.itinerary.ItineraryActivity;
+import com.example.travelguide.itinerary.NextStopBar;
 import com.example.travelguide.ui.GlassDetails;
 import com.example.travelguide.ui.TravelUi;
 
@@ -65,6 +68,11 @@ public final class TravelMapPanel extends FrameLayout {
     private final FrameLayout mapSurface;
     private final LinearLayout pinPanel;
     private final View pinSheet;
+    private final View tripBarWrap;
+    private final TextView tripSummary;
+    private final TextView tripChevron;
+    private final LinearLayout tripExpanded;
+    private boolean tripBarExpanded;
     private final View stateWrap;
     private final LinearLayout pinRows;
     private final Button pinToggle;
@@ -135,6 +143,42 @@ public final class TravelMapPanel extends FrameLayout {
         LinearLayout.LayoutParams actions = new LinearLayout.LayoutParams(-1, -2);
         actions.bottomMargin = dp(10);
         dock.addView(mapActions, actions);
+        // Next-stop trip bar (#45): collapsed it summarises the next stop
+        // and its verifiable leg time with a manual navigation entry;
+        // expanded it lists every stop and the edit entry. Hidden until a
+        // draft trip reaches the map; navigation never starts by itself.
+        LinearLayout tripBar = TravelUi.column(host);
+        tripBar.setPadding(dp(16), dp(6), dp(10), dp(6));
+        LinearLayout tripHead = new LinearLayout(host);
+        tripHead.setGravity(Gravity.CENTER_VERTICAL);
+        tripHead.setMinimumHeight(dp(52));
+        tripSummary = TravelUi.text(host, "", 15, TravelUi.INK, true);
+        tripSummary.setMaxLines(1);
+        tripSummary.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tripHead.addView(tripSummary, new LinearLayout.LayoutParams(0, -2, 1));
+        Button tripNavigate = button("导航", v -> navigateNextStop());
+        TravelUi.soften(host, tripNavigate, 0xe60a6e7e, TravelUi.WHITE, 18);
+        tripNavigate.setTextSize(14);
+        tripNavigate.setPadding(dp(16), dp(4), dp(16), dp(4));
+        tripHead.addView(tripNavigate);
+        tripChevron = TravelUi.text(host, "⌄", 18, TravelUi.SECONDARY, false);
+        tripChevron.setGravity(Gravity.CENTER);
+        tripChevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        tripHead.addView(tripChevron, new LinearLayout.LayoutParams(dp(36), dp(48)));
+        tripHead.setClickable(true);
+        tripHead.setFocusable(true);
+        tripHead.setOnClickListener(v -> {
+            tripBarExpanded = !tripBarExpanded;
+            renderTripBar();
+        });
+        tripBar.addView(tripHead);
+        tripExpanded = TravelUi.column(host);
+        tripExpanded.setVisibility(View.GONE);
+        tripBar.addView(tripExpanded);
+        tripBarWrap = glassOverMap(tripBar, 24);
+        LinearLayout.LayoutParams tripBarParams = new LinearLayout.LayoutParams(-1, -2);
+        tripBarParams.bottomMargin = dp(10);
+        dock.addView(tripBarWrap, tripBarParams);
         pinPanel = TravelUi.column(host);
         pinPanel.setPadding(dp(18), dp(10), dp(18), dp(14));
         View handle = new View(host);
@@ -162,6 +206,7 @@ public final class TravelMapPanel extends FrameLayout {
         pinContainer.bottomMargin = dp(10);
         dock.addView(pinSheet, pinContainer);
         togglePins(savedState != null && savedState.getBoolean(PIN_OPEN));
+        renderTripBar();
         state = new Button(host);
         TravelUi.soften(host, state, 0x00ffffff, TravelUi.INK, 26);
         state.setTextSize(15);
@@ -516,8 +561,84 @@ public final class TravelMapPanel extends FrameLayout {
         // camera the user positioned. A new route frames itself.
         tripCamera.tripShown(next == null ? null : next.route());
         com.example.travelguide.itinerary.TripMapPreview.retain(next);
+        renderTripBar();
         queryPendingRoads(next);
         if (resumed) drawTrip();
+    }
+
+    /** Renders the next-stop bar from the current draft, if any (#45). */
+    private void renderTripBar() {
+        NextStopBar bar = nextStopBar();
+        tripBarWrap.setVisibility(bar.visible ? View.VISIBLE : View.GONE);
+        if (!bar.visible) return;
+        tripSummary.setText(bar.summary);
+        tripChevron.setRotation(tripBarExpanded ? 180f : 0f);
+        tripExpanded.removeAllViews();
+        tripExpanded.setVisibility(tripBarExpanded ? View.VISIBLE : View.GONE);
+        if (!tripBarExpanded) return;
+        for (String row : bar.expandedRows()) {
+            TextView stop = TravelUi.text(host, row, 14, TravelUi.INK, false);
+            stop.setPadding(dp(2), dp(5), dp(6), dp(5));
+            stop.setLineSpacing(0, 1.2f);
+            tripExpanded.addView(stop);
+        }
+        Button edit = button("回对话修改行程", v ->
+            host.startActivity(new Intent(host, ItineraryActivity.class)));
+        TravelUi.soften(host, edit, 0x8cd9ecec, TravelUi.BLUE, 16);
+        edit.setTextSize(14);
+        LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(-1, -2);
+        editParams.topMargin = dp(8);
+        editParams.bottomMargin = dp(6);
+        tripExpanded.addView(edit, editParams);
+    }
+
+    private NextStopBar nextStopBar() {
+        if (trip == null || trip.route() == null) return NextStopBar.of(null, null);
+        List<String> names = new ArrayList<>();
+        for (var stop : trip.route().stops()) names.add(stop.name);
+        List<NextStopBar.Leg> legs = new ArrayList<>();
+        for (var leg : trip.legs())
+            legs.add(new NextStopBar.Leg(leg.walking(), leg.roadSeconds()));
+        return NextStopBar.of(names, legs);
+    }
+
+    /** Manual navigation entry: mode choice first, never auto-started. */
+    private void navigateNextStop() {
+        NextStopBar bar = nextStopBar();
+        if (!bar.visible || trip == null || trip.route() == null) return;
+        var stop = trip.route().stops().get(bar.nextIndex);
+        AmapRouteHandoff.Mode[] modes = AmapRouteHandoff.Mode.values();
+        String[] labels = new String[modes.length];
+        for (int i = 0; i < modes.length; i++) labels[i] = modes[i].label;
+        showDialog(new AlertDialog.Builder(host).setTitle("用高德规划到" + stop.name)
+            .setItems(labels, (dialog, picked) -> openDirections(stop, modes[picked]))
+            .setNegativeButton("取消", null));
+    }
+
+    private void openDirections(com.example.travelguide.itinerary.ItineraryRoute.Stop stop,
+                                AmapRouteHandoff.Mode mode) {
+        AmapRouteHandoff.Links links =
+            AmapRouteHandoff.links(stop.longitude, stop.latitude, stop.name, mode);
+        if (links == null || openAmapLink(links.nativeUri, AmapRouteHandoff.AMAP_PACKAGE)) return;
+        showDialog(new AlertDialog.Builder(host).setTitle("无法打开高德地图 App")
+            .setMessage("可以用网页版高德规划到这站的路线。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("打开网页版", (dialog, which) -> {
+                if (!openAmapLink(links.webUri, null))
+                    toast("请安装能打开网页的浏览器，或直接安装高德地图。");
+            }));
+    }
+
+    private boolean openAmapLink(String link, String targetPackage) {
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(link));
+        if (targetPackage != null)
+            intent.setPackage(targetPackage).addCategory(Intent.CATEGORY_DEFAULT);
+        try {
+            host.startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            return false;
+        }
     }
 
     /**
