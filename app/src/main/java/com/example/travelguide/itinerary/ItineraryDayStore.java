@@ -39,6 +39,26 @@ final class ItineraryDayStore {
         return new State(entry, layout, stored, visited(db, id));
     }
 
+    /**
+     * {@link #load} under one SQLite read snapshot, for export (#234):
+     * route, day layout and visit marks must come from a single
+     * committed state, never spliced across a concurrent edit that
+     * commits between the individual SELECTs. A non-exclusive
+     * (deferred) transaction pins the read snapshot without taking
+     * the write lock; if the caller already holds a transaction,
+     * that snapshot governs and load runs inside it directly.
+     */
+    static State loadSnapshot(DeviceItineraryStore store, long id) {
+        SQLiteDatabase db = store.getReadableDatabase();
+        if (db.inTransaction()) return load(store, id);
+        db.beginTransactionNonExclusive();
+        try {
+            State state = load(store, id);
+            db.setTransactionSuccessful();
+            return state;
+        } finally { db.endTransaction(); }
+    }
+
     static Set<Long> savedIds(DeviceItineraryStore store) {
         SQLiteDatabase db = store.getReadableDatabase();
         if (!exists(db, TABLE)) return Collections.emptySet();

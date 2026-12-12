@@ -3,14 +3,14 @@
 One saved place that violates NotesStore.Pin limits (id > 200, label empty or
 > 120) must not make the whole notebook place list disappear: over-long names
 are truncated to 120 and invalid entries are skipped one by one. The pin cap
-must stay aligned with TravelNotesActivity.withSavedPins and the docs (100),
+must not cap the candidate list (issue #263),
 and the preview workflow must trigger on both notebook entry files.
 
 The profile's saved-places total must not reuse that capped candidate list:
 with 101 or 104 saved places it reported 100 while the saved list showed
 101/104 (issue #172). The count must come from the same uncapped
 PlaceStore.list() the saved list renders, coordinates filter included in
-neither, while the notebook pin cap itself stays.
+neither, and the notebook chooser itself must not cap candidates (#263).
 
 A failed saved-marks read must end the loading state in place: the
 skeleton cards are removed and a retry that re-runs loadSaved() is
@@ -42,17 +42,30 @@ class SavedPlaceLinks(unittest.TestCase):
     def test_invalid_place_is_skipped_individually(self):
         body = re.search(r'List<NotesStore\.Pin> forNotebook\(.*?\n    }', LINKS, re.S).group(0)
         self.assertIn('catch (IllegalArgumentException ignored)', body)
-        self.assertIn('new NotesStore.Pin(place.id, pinLabel(place.name))', body)
+        self.assertIn('new NotesStore.Pin(place.id,', body)
 
     def test_long_name_truncated_to_pin_limit(self):
         self.assertIn('label.length() <= 120', LINKS)
         self.assertIn('int end = 120;', LINKS)
         self.assertIn('Character.isHighSurrogate', LINKS)
 
-    def test_pin_cap_aligned_at_100(self):
-        self.assertIn('pins.size() >= 100', LINKS)
-        self.assertIn('ids.size() >= 100', NOTES)
-        self.assertIn('up to 100 pins', DOCS)
+    def test_no_pin_cap_hides_saved_places(self):
+        # Issue #263: the 101st saved place silently vanished from the
+        # notebook chooser. No stage may cap the candidate list at 100.
+        self.assertNotIn('pins.size() >= 100', LINKS)
+        self.assertNotIn('ids.size() >= 100', NOTES)
+        self.assertNotIn('Math.min(100', NOTES)
+        self.assertNotIn('up to 100 pins', DOCS)
+
+    def test_same_name_candidates_carry_address(self):
+        # Issue #264: two branches sharing a name rendered identically in
+        # the chooser, so the wrong address could be linked. Duplicate
+        # names must carry their address (coordinate fallback), while the
+        # saved pin keeps its own id.
+        body = re.search(r'List<NotesStore\.Pin> forNotebook\(.*?\n    }', LINKS, re.S).group(0)
+        self.assertIn('candidateLabel(place,', body)
+        self.assertIn('place.address', LINKS)
+        self.assertIn('place.latitude', LINKS)
 
     def test_profile_saved_count_not_capped_by_notebook_candidates(self):
         refresh = re.search(r'private void refreshCounts\(\).*?\n    }', PROFILE, re.S).group(0)

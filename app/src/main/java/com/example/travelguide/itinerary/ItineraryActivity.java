@@ -85,6 +85,10 @@ public final class ItineraryActivity extends Activity {
     // Fingerprint of an accepted save whose completion has not been observed by
     // this instance; survives recreation so the new instance can reconcile.
     private String pendingSaveFingerprint;
+    // Fingerprint this instance is writing right now; render() derives the
+    // save/edit controls from it, so a re-render mid-write (road rows
+    // syncing on return) cannot resurrect enabled controls (#251).
+    private String savingFingerprint;
     private boolean reconcilingSave;
     // Identity of this plan's save: minted per independent plan, restored
     // across recreation so a retry dedupes against itself only (#115).
@@ -317,12 +321,22 @@ public final class ItineraryActivity extends Activity {
         // conversation exactly as it was. Only an explicit new selection
         // from the map/list replaces the places.
         if (!intent.hasExtra(PLACES)) return;
+        var selection = PlaceSelection.normalize(intent.getStringArrayListExtra(PLACES),
+            intent.getStringArrayListExtra(IDS), 3);
+        // Re-picking exactly the same places (IDs, coordinates, order)
+        // re-enters this conversation; it must not discard the draft,
+        // messages or unsent input (#250). Only a real change below
+        // starts a new draft.
+        if (PlaceSelection.sameSelection(places, originalIds,
+                selectedRoute == null ? null : selectedRoute.toJson(),
+                selection, intent.getStringExtra(SELECTED_ROUTE))) {
+            setIntent(intent);
+            return;
+        }
         cancelPlanWork();
         // The new selection supersedes any unconsumed preview from the old one.
         TripMapPreview.clear();
         setIntent(intent);
-        var selection = PlaceSelection.normalize(intent.getStringArrayListExtra(PLACES),
-            intent.getStringArrayListExtra(IDS), 3);
         places = selection.names();
         originalIds = selection.ids();
         selectedRoute = ItineraryRoute.parse(intent.getStringExtra(SELECTED_ROUTE));
@@ -341,6 +355,7 @@ public final class ItineraryActivity extends Activity {
         error = null;
         savedFingerprint = null;
         pendingSaveFingerprint = null;
+        savingFingerprint = null;
         saveOperationId = null;
         composer.setText("");
         render();
@@ -389,6 +404,7 @@ public final class ItineraryActivity extends Activity {
         taskStage = null;
         savedFingerprint = null;
         pendingSaveFingerprint = null;
+        savingFingerprint = null;
         saveOperationId = java.util.UUID.randomUUID().toString();
         rows = null;
         plannedRoute = null;
@@ -589,7 +605,13 @@ public final class ItineraryActivity extends Activity {
     }
 
     private static String planFailure(OvsaClient.Failure failure, boolean receipt) {
-        if (receipt && failure.status == 404) return "找不到上次回执，无法确认任务结果。未重新发送。";
+        // A missing planning endpoint (#252) is not a missing receipt:
+        // nothing was accepted, so point at the service, not the ticket.
+        if (failure.problem == OvsaClient.Problem.ENDPOINT_NOT_FOUND)
+            return "行程服务没有提供规划接口，请检查服务地址。未重新发送。";
+        if (failure.problem == OvsaClient.Problem.RECEIPT_UNKNOWN
+                || (receipt && failure.status == 404))
+            return "找不到上次回执，无法确认任务结果。未重新发送。";
         switch (failure.problem) {
             case BUSY: return "行程服务正忙，稍后再试。";
             case TIMED_OUT: return receipt ? "等待已超时，任务可能仍在执行。未重新发送。" : "这次规划超时了。";
@@ -713,7 +735,7 @@ public final class ItineraryActivity extends Activity {
         ArrayList<PlanRow> output = new ArrayList<>();
         for (int i = 0; i < plan.stops.size(); i++) {
             OvsaClient.Stop stop = plan.stops.get(i);
-            output.add(PlanRow.stop(stop.arrival + "–" + stop.departure + "   " + names.get(stop.placeId)));
+            output.add(PlanRow.timedStop(stop.arrival + "–" + stop.departure, names.get(stop.placeId)));
             if (i < plan.legs.size()) {
                 OvsaClient.Leg leg = plan.legs.get(i);
                 String mode = leg.mode == OvsaClient.Transport.WALK ? "步行"
@@ -820,7 +842,7 @@ public final class ItineraryActivity extends Activity {
                     new LinearLayout.LayoutParams(dp(2), 0, 1));
                 stop.addView(rail, new LinearLayout.LayoutParams(dp(26), -1));
                 LinearLayout info = column();
-                String time = timePrefix(line);
+                String time = row.time();
                 if (time != null) {
                     TextView badge = label(time, 13, ACCENT, true);
                     badge.setBackground(round(0x99d9ecec, 10));
@@ -829,8 +851,7 @@ public final class ItineraryActivity extends Activity {
                     badgeSpace.bottomMargin = dp(4);
                     info.addView(badge, badgeSpace);
                 }
-                info.addView(label(time == null ? line : line.substring(time.length()).trim(),
-                    15, INK, true));
+                info.addView(label(line, 15, INK, true));
                 LinearLayout.LayoutParams infoSpace = new LinearLayout.LayoutParams(0, -2, 1);
                 infoSpace.leftMargin = dp(10);
                 infoSpace.topMargin = dp(2);
@@ -841,18 +862,17 @@ public final class ItineraryActivity extends Activity {
                 plan.addView(stop, stopSpace);
             }
         }
-        boolean alreadySaved = currentFingerprint().equals(savedFingerprint);
-        Button edit = null;
-        if (draftRevision != null && !alreadySaved) {
-            edit = button("在地图上编辑", true);
+        var control = ItinerarySaveIdentity.control(currentFingerprint(),
+            savedFingerprint, savingFingerprint, reconcilingSave, draftRevision != null);
+        if (control.editVisible()) {
+            Button edit = button("在地图上编辑", true);
             edit.setOnClickListener(v -> startActivityForResult(
                 ItineraryRouteActivity.editDraft(this, plannedRoute, draftRevision), EDIT_DRAFT));
             add(plan, edit, 12);
         }
-        Button save = button(alreadySaved ? "已保存" : "保存行程", true);
-        save.setEnabled(!alreadySaved && !reconcilingSave);
-        Button editControl = edit;
-        save.setOnClickListener(v -> saveCurrent(save, editControl));
+        Button save = button(control.saveLabel(), true);
+        save.setEnabled(control.saveEnabled());
+        save.setOnClickListener(v -> saveCurrent());
         add(plan, save, 8);
         replies.addView(plan, planSpace);
         String planState = "rows:" + lastRequest + ":" + rows.hashCode();
@@ -919,15 +939,6 @@ public final class ItineraryActivity extends Activity {
         return params;
     }
 
-    /** Leading "09:00" / "09:00–10:30" token of a plan row, or null. */
-    private static String timePrefix(String line) {
-        int end = 0;
-        while (end < line.length() && "0123456789:–-".indexOf(line.charAt(end)) >= 0) end++;
-        if (end == 0 || end >= line.length() || line.charAt(end) != ' ') return null;
-        String token = line.substring(0, end);
-        return token.contains(":") ? token : null;
-    }
-
     /** Title of the plan as it currently stands: the (possibly edited) route wins over the original selection. */
     private String currentTitle() {
         return plannedRoute != null ? plannedRoute.title() : String.join(" · ", places);
@@ -983,9 +994,7 @@ public final class ItineraryActivity extends Activity {
         });
     }
 
-    private void saveCurrent(Button entry, Button edit) {
-        entry.setEnabled(false);
-        if (edit != null) edit.setEnabled(false);
+    private void saveCurrent() {
         long generation = requestGeneration;
         String request = lastRequest;
         String title = currentTitle();
@@ -997,6 +1006,8 @@ public final class ItineraryActivity extends Activity {
         if (saveOperationId == null) saveOperationId = java.util.UUID.randomUUID().toString();
         String operationId = saveOperationId;
         pendingSaveFingerprint = fingerprint;
+        savingFingerprint = fingerprint;
+        render();
         historyIo.execute(() -> {
             boolean done = false;
             boolean conflict = false;
@@ -1015,19 +1026,18 @@ public final class ItineraryActivity extends Activity {
             String message = status;
             runOnUiThread(() -> {
                 if (fingerprint.equals(pendingSaveFingerprint)) pendingSaveFingerprint = null;
+                if (fingerprint.equals(savingFingerprint)) savingFingerprint = null;
                 if (isFinishing() || isDestroyed() || generation != requestGeneration) return;
                 if (saved) {
                     savedFingerprint = fingerprint;
-                    entry.setText("已保存");
-                    entry.setEnabled(false);
-                    if (edit != null) edit.setVisibility(View.GONE);
-                } else {
+                } else if (rotateOperation) {
                     // A conflict means this ID already saved other content;
                     // the next explicit tap is a new save operation.
-                    if (rotateOperation) saveOperationId = java.util.UUID.randomUUID().toString();
-                    entry.setEnabled(true);
-                    if (edit != null) edit.setEnabled(true);
+                    saveOperationId = java.util.UUID.randomUUID().toString();
                 }
+                // Re-render instead of updating the buttons captured at tap
+                // time: they may already have been rebuilt (#251).
+                render();
                 Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
             });
         });
