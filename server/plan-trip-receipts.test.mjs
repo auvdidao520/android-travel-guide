@@ -987,3 +987,35 @@ test('quoted Prefer extension values are not list separators (#363)', async (t) 
     await expect(s.status(authorization), 202, waiting);
   }
 });
+
+test('an oversized duplicate reply cannot fail a validated draft awaiting roads (#547)', async (t) => {
+  let releaseRoad;
+  const roadGate = new Promise((resolve) => { releaseRoad = resolve; });
+  const s = await scenario(t, { roadLookup(binding) {
+    return roadGate.then(() => binding.mode === 'walk' ? success(binding) : null);
+  } });
+  const authorization = key();
+  await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.mark(event)).ok, true);
+  const done = await s.complete(event, { proposal: proposedRoute });
+  assert.equal(done.received.ok, true);
+  // The draft is validated and road lookup is in flight. A late
+  // duplicate reply for the same message, rejected by the transport
+  // as oversized, must be refused without failing the receipt.
+  const huge = JSON.stringify(envelope('action', {
+    name: 'message.reply',
+    input: { message_id: event.message.id,
+      content: { type: 'markdown', text: 'x'.repeat(64_001) } },
+  }));
+  const rejected = s.bridge.handleOversizedLine(huge);
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.error, 'request_too_large');
+  await expect(s.status(authorization), 202, waiting);
+  releaseRoad();
+  const { draft } = done;
+  await expect(finished(s, authorization), 200, { draft: { ...draft, legs: [
+    { ...draft.legs[0], status: 'ready', geometry: success({}).geometry, durationSeconds: 420 },
+    { ...draft.legs[1], status: 'unavailable' },
+  ] } });
+});
