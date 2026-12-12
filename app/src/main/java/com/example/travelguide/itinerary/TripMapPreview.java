@@ -233,10 +233,12 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
     }
 
     /**
-     * This trip with one pending leg resolved (empty road = query
-     * unavailable). The duration rides along so the session label and
-     * the drawn road come from the same answer (#162); an unavailable
-     * answer records a negative duration, never an invented time.
+     * This trip with one pending leg resolved. The duration rides along
+     * so the session label and the drawn road come from the same answer
+     * (#162). Geometry and duration are independent (#227): a provider
+     * answer with a confirmed duration but no polyline keeps the
+     * duration and simply draws no line; only a non-positive duration
+     * is unavailable and records a negative value, never invented.
      */
     TripMapPreview withRoad(Leg leg,List<Line> road,long roadSeconds) {
         List<Leg> nextLegs=new ArrayList<>(legs.size());
@@ -244,7 +246,7 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
         for(Leg current:legs){
             if(current.equals(leg)&&current.roadPending()){
                 nextLegs.add(new Leg(current.fromId(),current.toId(),current.walking(),false,
-                    road.isEmpty()||roadSeconds<=0?-1:roadSeconds));
+                    roadSeconds<=0?-1:roadSeconds));
                 resolved=true;
             }else nextLegs.add(current);
         }

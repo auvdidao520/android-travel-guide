@@ -544,6 +544,24 @@ final class TripMapPreviewHostTest {
         check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
                 .contains(PlanRow.transport("建议步行 · 暂无高德路线")),
             "issue 162: failed query is labelled unavailable without a fabricated duration");
+        // Issue #227: provider confirms a duration but returns no
+        // geometry. The session must keep the 7 minutes; the map simply
+        // has no line to draw (never a fabricated road).
+        TripMapPreview.clear();
+        TripMapPreview.publish(taxiDraft);
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(replacedFirst), "issue 227: edit republished");
+        var noGeometryPreview = TripMapPreview.take();
+        check(TripMapPreview.publishRoadResult(noGeometryPreview,
+                noGeometryPreview.pendingRoads().get(0), List.of(), 420),
+            "issue 227: duration without geometry accepted");
+        TripMapPreview.take();
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
+                .contains(PlanRow.transport("建议步行 · 高德约 7 分钟")),
+            "issue 227: confirmed duration shown despite empty geometry");
+        check(TripMapPreview.retained().lines().stream()
+                .noneMatch(line -> line.fromId().equals("garden")),
+            "issue 227: no geometry means no drawn line for the leg");
         TripMapPreview.clear();
 
         // Rows that do not align with the pre-edit route (or are absent) are
