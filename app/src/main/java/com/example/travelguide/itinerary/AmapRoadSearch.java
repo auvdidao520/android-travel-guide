@@ -42,7 +42,7 @@ final class AmapRoadSearch {
             RouteSearchV2 search = new RouteSearchV2(app);
             RouteSearchV2.FromAndTo endpoints =
                 new RouteSearchV2.FromAndTo(point(from), point(to));
-            search.setRouteSearchListener(new Listener(callback, mode));
+            search.setRouteSearchListener(new Listener(callback, mode, from, to));
             if (mode == RouteEstimate.Mode.WALK) {
                 var walk = new RouteSearchV2.WalkRouteQuery(endpoints);
                 walk.setShowFields(RouteSearchV2.ShowFields.COST | RouteSearchV2.ShowFields.POLINE);
@@ -65,24 +65,31 @@ final class AmapRoadSearch {
     private static final class Listener implements RouteSearchV2.OnRouteSearchListener {
         private final WeakReference<Consumer<RouteEstimate.Result>> callback;
         private final RouteEstimate.Mode mode;
+        // Requested endpoints, so candidate selection can judge
+        // whether a polyline actually covers this leg (#594).
+        private final RouteEstimate.Point from;
+        private final RouteEstimate.Point to;
 
-        Listener(Consumer<RouteEstimate.Result> callback, RouteEstimate.Mode mode) {
+        Listener(Consumer<RouteEstimate.Result> callback, RouteEstimate.Mode mode,
+                ItineraryRoute.Stop from, ItineraryRoute.Stop to) {
             this.callback = new WeakReference<>(callback);
             this.mode = mode;
+            this.from = new RouteEstimate.Point(from.latitude, from.longitude);
+            this.to = new RouteEstimate.Point(to.latitude, to.longitude);
         }
 
         @Override public void onWalkRouteSearched(WalkRouteResultV2 result, int code) {
             if (mode != RouteEstimate.Mode.WALK) return;
             deliver(RouteEstimate.providerResult(code == AMapException.CODE_AMAP_SUCCESS,
                 result == null ? null : result.getPaths(), Path::getDuration,
-                path -> RouteEstimate.providerGeometry(path.getSteps(), WalkStep::getPolyline, Listener::point)));
+                path -> RouteEstimate.providerGeometry(path.getSteps(), WalkStep::getPolyline, Listener::point), from, to));
         }
 
         @Override public void onDriveRouteSearched(DriveRouteResultV2 result, int code) {
             if (mode != RouteEstimate.Mode.DRIVE) return;
             deliver(RouteEstimate.providerResult(code == AMapException.CODE_AMAP_SUCCESS,
                 result == null ? null : result.getPaths(), Listener::driveDuration,
-                path -> RouteEstimate.providerGeometry(path.getSteps(), DriveStepV2::getPolyline, Listener::point)));
+                path -> RouteEstimate.providerGeometry(path.getSteps(), DriveStepV2::getPolyline, Listener::point), from, to));
         }
 
         @Override public void onBusRouteSearched(BusRouteResultV2 ignored, int code) { }

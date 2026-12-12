@@ -33,10 +33,10 @@ import com.example.travelguide.ui.TravelUi;
 /** Map pin page in the same language as the home map: glass info card and action bar over the map. */
 public final class PlacesMapActivity extends Activity {
     static final String REAL_COORDINATES = "real_itinerary_coordinates";
-    /** Saved only once the camera holds a view worth restoring (#174). */
+    /** Saved only for a genuine user view, never an auto-frame (#174/#593). */
     private static final String KEY_CAMERA_POSITIONED = "places_map_camera_positioned";
     private MapView mapView;
-    private boolean cameraPositioned;
+    private PlacesMapCamera.Framing framing = new PlacesMapCamera.Framing(false);
     private FrameLayout page;
     private LinearLayout bottomBar;
     private TextView status;
@@ -408,9 +408,10 @@ public final class PlacesMapActivity extends Activity {
         if (mapView != null) return;
         // A non-null state alone is not a restored camera: recreation
         // before the map ever loaded (or after a failed init) saved no
-        // positioned view, so only the saved flag keeps the camera.
-        // The consent path passes null and always cold-starts.
-        cameraPositioned = state != null && state.getBoolean(KEY_CAMERA_POSITIONED, false);
+        // user view, so only the saved flag keeps the camera. The
+        // consent/retry paths pass null and always cold-start.
+        framing = new PlacesMapCamera.Framing(
+            state != null && state.getBoolean(KEY_CAMERA_POSITIONED, false));
         try {
             AmapGate.initMapPrivacy(this);
             mapView = new MapView(this);
@@ -419,6 +420,28 @@ public final class PlacesMapActivity extends Activity {
             if (resumed) mapView.onResume();
             var map = mapView.getMap();
             map.getUiSettings().setLogoBottomMargin(dp(92));
+            // No SDK zoom buttons (the home map hides them too):
+            // pinch/double-tap below are the manual zooms, and both
+            // claim the camera so a marker redraw never yanks a
+            // view the user chose (#593).
+            map.getUiSettings().setZoomControlsEnabled(false);
+            MapView current = mapView;
+            map.setOnMapTouchListener(event -> {
+                if (mapView == current)
+                    framing.touchAction(event.getActionMasked());
+            });
+            map.setAMapGestureListener(new com.amap.api.maps.model.AMapGestureListener() {
+                @Override public void onDoubleTap(float x, float y) {
+                    if (mapView == current) framing.doubleTapZoom();
+                }
+                @Override public void onSingleTap(float x, float y) { }
+                @Override public void onFling(float velocityX, float velocityY) { }
+                @Override public void onScroll(float distanceX, float distanceY) { }
+                @Override public void onLongPress(float x, float y) { }
+                @Override public void onDown(float x, float y) { }
+                @Override public void onUp(float x, float y) { }
+                @Override public void onMapStable() { }
+            });
             if (consentWrap != null) {
                 bottomBar.removeView(consentWrap);
                 consentWrap = null;
@@ -459,8 +482,9 @@ public final class PlacesMapActivity extends Activity {
      * Draw all markers on the loaded base map and settle the status
      * (#565): each marker is guarded, drawn markers stay, a
      * shortfall is named and offers an in-place redraw, and the
-     * status never stays on the loading text. The camera only
-     * moves on a cold start (#174); a camera failure likewise
+     * status never stays on the loading text. The camera frames
+     * the drawn markers unless the user owns the view or a complete
+     * set was already framed (#174/#593); a camera failure likewise
      * offers redraw instead of escaping the callback.
      */
     private void drawMarkersOnMap(AMap map) {
@@ -487,8 +511,7 @@ public final class PlacesMapActivity extends Activity {
         status.setText(PlacesMapCamera.markerStatus(drawn, names.size()));
         boolean cameraFailed = false;
         try {
-            PlacesMapCamera.InitialMove move =
-                PlacesMapCamera.initialMove(cameraPositioned, hasDifferentPoint[0]);
+            PlacesMapCamera.InitialMove move = framing.moveFor(hasDifferentPoint[0]);
             if (move == PlacesMapCamera.InitialMove.ALL_POINTS)
                 map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(), 64));
             else if (move == PlacesMapCamera.InitialMove.SINGLE_POINT && first[0] != null)
@@ -496,9 +519,10 @@ public final class PlacesMapActivity extends Activity {
         } catch (RuntimeException | LinkageError cameraError) {
             cameraFailed = true;
         }
-        // Nothing drawn is not a positioned view: a later redraw may
-        // still draw and must frame then (#347).
-        if (drawn > 0 && !cameraFailed) cameraPositioned = true;
+        // A partial draw frames what drew but claims nothing: the
+        // recovery redraw must frame the full set (#593). Nothing
+        // drawn likewise frames later (#347).
+        framing.framed(drawn, names.size(), cameraFailed);
         if (drawn < names.size() || cameraFailed) addRedrawButton();
         else removeRetryButton();
     }
@@ -541,11 +565,11 @@ public final class PlacesMapActivity extends Activity {
         super.onSaveInstanceState(state);
         if (mapView != null) {
             mapView.onSaveInstanceState(state);
-            // Only a positioned camera (cold-start framing applied, or
-            // a restored view being kept) may suppress the next
-            // instance's initial framing; rotating before the map
-            // loaded must still frame the markers (#174).
-            state.putBoolean(KEY_CAMERA_POSITIONED, cameraPositioned);
+            // Only a genuine user view may suppress the next
+            // instance's framing; an auto-frame reframes the same
+            // set identically, and rotating before the map loaded
+            // (or after a partial draw) must still frame (#174/#593).
+            state.putBoolean(KEY_CAMERA_POSITIONED, framing.userOwned());
         }
     }
     @Override protected void onDestroy() {
