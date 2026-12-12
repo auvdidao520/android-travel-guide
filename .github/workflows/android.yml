@@ -692,6 +692,8 @@ jobs:
         run: python3 tests/test_history_route_conflict.py
       - name: Check places map marker draw failure keeps status and redraw
         run: python3 tests/test_places_map_marker_draw_failure.py
+      - name: Check places map init failure offers retry when consented
+        run: python3 tests/test_places_map_init_failure_retry.py
       - name: Check places map partial draw recovery reframes
         run: python3 tests/test_places_map_partial_frame_recovery.py
       - name: Check picker candidate index is built in one pass
