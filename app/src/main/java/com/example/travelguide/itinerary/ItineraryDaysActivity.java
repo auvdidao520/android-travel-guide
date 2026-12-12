@@ -271,6 +271,8 @@ public final class ItineraryDaysActivity extends Activity {
         editor.addView(name);
         LocalDate[] date = {restoredEdit != null ? restoredEdit.date
             : old == null ? null : old.date};
+        TextView error = TravelUi.text(this, frozen ? "已有已到访站点，日期不能修改。" : "",
+            14, TravelUi.SECONDARY, false);
         pendingEdit = new ItineraryDays.DayEditDraft(
             index, name.getText().toString(), date[0]);
         name.addTextChangedListener(new TextWatcher() {
@@ -285,9 +287,19 @@ public final class ItineraryDaysActivity extends Activity {
         choose.setOnClickListener(v -> {
             LocalDate current = date[0];
             if (current == null) {
-                // Suggest the next following date; nothing is saved until the dialog is confirmed.
-                for (ItineraryDays.Day day : draft.days) if (day.date != null) current = day.date.plusDays(1);
-                if (current == null) current = LocalDate.now();
+                // Suggest only a date this layout can save (#334): a
+                // middle day gets its neighbours' gap, an appended day
+                // last-date-plus-one. With dated neighbours but no gap,
+                // say so instead of pre-filling an impossible default.
+                current = draft.suggestedDate(index < 0 ? draft.days.size() : index);
+                if (current == null) {
+                    boolean dated = draft.days.stream().anyMatch(day -> day.date != null);
+                    if (dated) {
+                        error.setText("前后日期之间没有空档，这一天暂时排不进日期；可先调整相邻日的日期。");
+                        return;
+                    }
+                    current = LocalDate.now();
+                }
             }
             new DatePickerDialog(this, (picker, year, month, day) -> {
                 date[0] = LocalDate.of(year, month + 1, day);
@@ -305,8 +317,6 @@ public final class ItineraryDaysActivity extends Activity {
         });
         clear.setEnabled(!frozen);
         editor.addView(clear);
-        TextView error = TravelUi.text(this, frozen ? "已有已到访站点，日期不能修改。" : "",
-            14, TravelUi.SECONDARY, false);
         editor.addView(error);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(old == null ? "新建一天" : "编辑日程")
             .setView(editor).setPositiveButton("确定", null)
