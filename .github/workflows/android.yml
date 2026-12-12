@@ -260,6 +260,8 @@ jobs:
             tests/PlanTripClientHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.PlanTripClientHostTest
+      - name: Check legacy 202 date Retry-After anchors on response Date
+        run: python3 tests/test_legacy_202_retry_after_date.py
       - name: Check async map draft polling lifetime
         run: |
           json_jar="$(mktemp -d)/json-20240303.jar"
