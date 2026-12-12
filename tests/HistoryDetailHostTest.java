@@ -108,6 +108,33 @@ public final class HistoryDetailHostTest {
         check("headline blank title", "未命名行程",
             HistoryDetail.headline(" ", null));
 
+        // Issue #549: after a history route edit the title/stop chain
+        // follow the new stops but the snapshot is still the original
+        // arrangement; the detail body must say so instead of listing
+        // the replaced stop and its old duration unlabelled.
+        HistoryDetail edited = HistoryDetail.of(
+            "西湖 · 龙井村", "12月3日 09:30", false,
+            "西湖\n建议打车 · 约 17 分钟\n灵隐寺", "",
+            List.of("西湖", "龙井村"), false, true);
+        check("edited chain current", "西湖 → 龙井村", edited.stopChain);
+        if (!edited.body.startsWith("原始安排（不随手动编辑更新）："))
+            throw new AssertionError("edited body label: " + edited.body);
+        cases++;
+        if (!edited.body.contains("灵隐寺") || !edited.body.contains("17 分钟"))
+            throw new AssertionError("original body kept: " + edited.body);
+        cases++;
+        HistoryDetail unedited = HistoryDetail.of(
+            "西湖 · 灵隐寺", "12月3日 09:30", false,
+            "西湖\n建议打车 · 约 17 分钟\n灵隐寺", "",
+            List.of("西湖", "灵隐寺"), false, false);
+        check("unedited body unlabelled",
+            "西湖\n建议打车 · 约 17 分钟\n灵隐寺", unedited.body);
+        HistoryDetail editedEmpty = HistoryDetail.of(
+            "西湖 · 龙井村", "12月3日 09:30", false, "  ", "",
+            List.of("西湖", "龙井村"), false, true);
+        check("edited empty body stated", "（这份行程没有保存正文。）",
+            editedEmpty.body);
+
         // Issue #324: a finished load must not keep saying it is still
         // loading. Failure and missing are distinct terminal states;
         // only the temporary failure offers an in-page retry.
