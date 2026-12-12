@@ -40,6 +40,31 @@ public final class CustomPinSourceHostTest {
         equal("来源：高德地点搜索 · 景点", MapPinCodec.sourceLabel(amap));
         cases++;
 
+        // #219: an imported name with an ordinary newline must not turn a
+        // real coordinate into "no usable coordinate" in the planner. The
+        // name is normalized to one line at import and the stop is usable.
+        String newlineJson = "{\"format\":\"travel-pins-v1\",\"coordinateSystem\":\"GCJ-02\","
+            + "\"pins\":[{\"name\":\"西湖\\n北门\",\"note\":\"\","
+            + "\"latitude\":30.2407,\"longitude\":120.1488}]}";
+        List<Place> newline = MapPinCodec.read(
+            new ByteArrayInputStream(newlineJson.getBytes(StandardCharsets.UTF_8)));
+        equal(1, newline.size());
+        equal("西湖 北门", newline.get(0).name);
+        if (!newline.get(0).hasCoordinates() || newline.get(0).routeStop() == null)
+            throw new AssertionError("newline-named pin must be plannable");
+        equal("西湖 北门", newline.get(0).routeStop().name);
+        equal(120.1488, newline.get(0).routeStop().longitude);
+        cases++;
+
+        // #219: a pin saved before normalization (newline still in the
+        // stored name, e.g. after a JSON round-trip) is rescued the same
+        // way instead of being reported as coordinate-less.
+        Place legacy = Place.fromSaved(newline.get(0).json().put("name", "西湖\r\n北门"));
+        if (legacy.routeStop() == null)
+            throw new AssertionError("legacy newline name must be plannable");
+        equal("西湖 北门", legacy.routeStop().name);
+        cases++;
+
         System.out.println("PASS_CUSTOM_PIN_SOURCE (" + cases + " cases)");
     }
 
