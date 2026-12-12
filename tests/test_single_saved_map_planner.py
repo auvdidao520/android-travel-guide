@@ -26,7 +26,9 @@ class SingleSavedMapPlanner(unittest.TestCase):
         # unchecked place. Pre-checking must be gated on there being
         # no unsubmitted selection yet (empty = first open, or a
         # cancel that cleared it per #401).
-        body = re.search(r'private void openPlanner\(Button trigger\) \{.*?\n    \}\n',
+        # #475 dropped the trigger parameter (the button is a field
+        # now); the #428 gate assertion below is unchanged.
+        body = re.search(r'private void openPlanner\(\) \{.*?\n    \}\n',
                          MAP, re.S).group(0)
         gate = body.find('pickerSelection.isEmpty()')
         add = body.find('pickerSelection.add')
