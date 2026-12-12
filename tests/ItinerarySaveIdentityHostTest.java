@@ -134,6 +134,22 @@ public final class ItinerarySaveIdentityHostTest {
         equal(false, noDraft.editVisible());
         cases++;
 
+        // Issue #457: the legacy text plan shows each stop's real
+        // arrival window, but the saved history snapshot dropped it
+        // (only row text was joined). The history text must keep the
+        // window beside its stop, separate from the leg's travel
+        // time, and invent no window for rows that carry none.
+        var legacy = List.of(
+            PlanRow.timedStop("09:00\u201310:00", "西湖"),
+            PlanRow.transport("建议步行 · 约 7 分钟"),
+            PlanRow.timedStop("10:30\u201311:30", "灵隐寺"));
+        equal("09:00\u201310:00 西湖\n建议步行 · 约 7 分钟\n10:30\u201311:30 灵隐寺",
+            PlanRow.historyText(legacy));
+        var untimed = List.of(PlanRow.stop("西湖"),
+            PlanRow.transport("建议步行 · 约 7 分钟"), PlanRow.stop("灵隐寺"));
+        equal("西湖\n建议步行 · 约 7 分钟\n灵隐寺", PlanRow.historyText(untimed));
+        cases++;
+
         System.out.println("ItinerarySaveIdentityHostTest: " + cases + " cases passed");
     }
 
