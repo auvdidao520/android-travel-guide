@@ -1,10 +1,22 @@
-"""Host regression guard for SavedPlaceLinks.forNotebook fault isolation.
+"""Host regression guard for SavedPlaceLinks fault isolation and map entry.
 
 One saved place that violates NotesStore.Pin limits (id > 200, label empty or
 > 120) must not make the whole notebook place list disappear: over-long names
 are truncated to 120 and invalid entries are skipped one by one. The pin cap
 must stay aligned with TravelNotesActivity.withSavedPins and the docs (100),
 and the preview workflow must trigger on both notebook entry files.
+
+The profile's saved-places total must not reuse that capped candidate list:
+with 101 or 104 saved places it reported 100 while the saved list showed
+101/104 (issue #172). The count must come from the same uncapped
+PlaceStore.list() the saved list renders, coordinates filter included in
+neither, while the notebook pin cap itself stays.
+
+The notebook map entry (openMap) must build the PlacesMapActivity intent
+through the same factory as the ordinary places entry (#171): without the
+place ids and the real-coordinate flags, routeCandidates() yields nothing
+and AI itinerary misreports a coordinate-bearing saved place as having no
+usable coordinate.
 """
 from pathlib import Path
 import re
@@ -15,11 +27,14 @@ LINKS = (ROOT / 'app/src/main/java/com/example/travelguide/places/SavedPlaceLink
 NOTES = (ROOT / 'app/src/main/java/com/example/travelguide/notes/TravelNotesActivity.java').read_text(encoding='utf-8')
 WORKFLOW = (ROOT / '.github/workflows/android-itinerary-preview.yml').read_text(encoding='utf-8')
 DOCS = (ROOT / 'docs/travel-notes.md').read_text(encoding='utf-8')
+PROFILE = (ROOT / 'app/src/main/java/com/example/travelguide/DeviceProfileActivity.java').read_text(encoding='utf-8')
+PLACES = (ROOT / 'app/src/main/java/com/example/travelguide/places/PlacesActivity.java').read_text(encoding='utf-8')
+MAP = (ROOT / 'app/src/main/java/com/example/travelguide/places/PlacesMapActivity.java').read_text(encoding='utf-8')
 
 
 class SavedPlaceLinks(unittest.TestCase):
     def test_invalid_place_is_skipped_individually(self):
-        body = re.search(r'forNotebook.*?\n    }', LINKS, re.S).group(0)
+        body = re.search(r'List<NotesStore\.Pin> forNotebook\(.*?\n    }', LINKS, re.S).group(0)
         self.assertIn('catch (IllegalArgumentException ignored)', body)
         self.assertIn('new NotesStore.Pin(place.id, pinLabel(place.name))', body)
 
@@ -33,9 +48,54 @@ class SavedPlaceLinks(unittest.TestCase):
         self.assertIn('ids.size() >= 100', NOTES)
         self.assertIn('up to 100 pins', DOCS)
 
+    def test_profile_saved_count_not_capped_by_notebook_candidates(self):
+        refresh = re.search(r'private void refreshCounts\(\).*?\n    }', PROFILE, re.S).group(0)
+        self.assertIn('SavedPlaceLinks.savedCount(this)', refresh)
+        self.assertNotIn('forNotebook(this).size()', refresh)
+        # Same uncapped source the saved list renders (store.list()), so
+        # 101/104 saved places count as 101/104, not the 100-pin cap; and
+        # no coordinates filter, which the saved list does not apply either.
+        self.assertIn('List<Place> marks = store.list();', PLACES)
+        body = re.search(r'int savedCount\(.*?\n    }', LINKS, re.S).group(0)
+        self.assertIn('return db.list().size();', body)
+        self.assertNotIn('100', body)
+        self.assertNotIn('hasCoordinates', body)
+
     def test_preview_workflow_covers_notebook_entry_files(self):
         self.assertIn('places/SavedPlaceLinks.java', WORKFLOW)
         self.assertIn('DeviceProfileActivity.java', WORKFLOW)
+
+    def test_notebook_map_entry_shares_places_map_intent_factory(self):
+        # #171: openMap must not hand-roll a partial intent (names/labels/
+        # coordinates only); it delegates to the one shared factory.
+        body = re.search(r'openMap.*?\n    }', LINKS, re.S).group(0)
+        self.assertIn('PlacesMapActivity.intent(app, List.of(place))', body)
+        self.assertNotIn('new Intent(app, PlacesMapActivity.class)', body)
+        self.assertNotIn('putStringArrayListExtra', body)
+
+    def test_places_map_entry_shares_same_intent_factory(self):
+        body = re.search(r'void showMap\(.*?\n    }', PLACES, re.S).group(0)
+        self.assertIn('PlacesMapActivity.intent(this, places)', body)
+        self.assertNotIn('new Intent(this, PlacesMapActivity.class)', body)
+        self.assertNotIn('putStringArrayListExtra', body)
+
+    def test_map_intent_factory_carries_ids_and_real_coordinate_flags(self):
+        body = re.search(r'static Intent intent\(.*?\n    }', MAP, re.S).group(0)
+        # Only coordinate-bearing places are pinned; none left means no map.
+        self.assertIn('if (place == null || !place.hasCoordinates()) continue;', body)
+        self.assertIn('if (names.isEmpty()) return null;', body)
+        # Ids and the plannable-coordinate flag routeCandidates() requires:
+        # a demo/invalid stop stays unplannable, a real saved place does not
+        # turn "coordinate-less" just because it was opened from a note.
+        self.assertIn('ids.add(place.id);', body)
+        self.assertIn('routeCoordinates[i] = real.get(i);', body)
+        self.assertIn('real.add(place.routeStop() != null);', body)
+        self.assertIn('.putStringArrayListExtra("ids", ids)', body)
+        self.assertIn('.putExtra(REAL_COORDINATES, routeCoordinates)', body)
+        self.assertIn('.putStringArrayListExtra("names", names)', body)
+        self.assertIn('.putStringArrayListExtra("labels", labels)', body)
+        self.assertIn('.putExtra("coordinates", points)', body)
+        self.assertIn('.putExtra("configured", AmapGate.hasConfiguredKey(context))', body)
 
 
 if __name__ == '__main__':

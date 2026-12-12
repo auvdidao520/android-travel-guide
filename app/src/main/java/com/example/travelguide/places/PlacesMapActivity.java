@@ -3,6 +3,7 @@ package com.example.travelguide.places;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -20,6 +21,7 @@ import com.amap.api.maps.model.LatLngBounds;
 import com.amap.api.maps.model.BitmapDescriptorFactory;
 import com.amap.api.maps.model.MarkerOptions;
 import java.util.ArrayList;
+import java.util.List;
 
 import com.example.travelguide.itinerary.ItineraryActivity;
 import com.example.travelguide.itinerary.ItineraryRoute;
@@ -29,7 +31,10 @@ import com.example.travelguide.ui.TravelUi;
 /** Map pin page in the same language as the home map: glass info card and action bar over the map. */
 public final class PlacesMapActivity extends Activity {
     static final String REAL_COORDINATES = "real_itinerary_coordinates";
+    /** Saved only once the camera holds a view worth restoring (#174). */
+    private static final String KEY_CAMERA_POSITIONED = "places_map_camera_positioned";
     private MapView mapView;
+    private boolean cameraPositioned;
     private FrameLayout page;
     private LinearLayout bottomBar;
     private TextView status;
@@ -38,6 +43,43 @@ public final class PlacesMapActivity extends Activity {
     private boolean resumed;
     private ArrayList<String> names, labels, ids;
     private double[] coords;
+
+    /**
+     * The one way in: every entry (places list/detail, notebook pin) builds
+     * the same extras, so a saved place keeps its id and plannable-coordinate
+     * flag whichever door it came through (#171). Only coordinate-bearing
+     * places are pinned; returns null when none remain. The flag is
+     * routeStop() != null, so demo/invalid stops stay unplannable.
+     */
+    static Intent intent(Context context, List<Place> places) {
+        ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
+        ArrayList<String> labels = new ArrayList<>();
+        ArrayList<double[]> coordinates = new ArrayList<>();
+        ArrayList<Boolean> real = new ArrayList<>();
+        if (places != null) for (Place place : places) {
+            if (place == null || !place.hasCoordinates()) continue;
+            names.add(place.name);
+            ids.add(place.id);
+            labels.add(place.demo ? "本地示例" : place.address);
+            coordinates.add(new double[]{place.longitude, place.latitude});
+            real.add(place.routeStop() != null);
+        }
+        if (names.isEmpty()) return null;
+        double[] points = new double[names.size() * 2];
+        boolean[] routeCoordinates = new boolean[names.size()];
+        for (int i = 0; i < names.size(); i++) {
+            points[i * 2] = coordinates.get(i)[0];
+            points[i * 2 + 1] = coordinates.get(i)[1];
+            routeCoordinates[i] = real.get(i);
+        }
+        return new Intent(context, PlacesMapActivity.class)
+            .putStringArrayListExtra("names", names)
+            .putStringArrayListExtra("ids", ids)
+            .putStringArrayListExtra("labels", labels)
+            .putExtra("coordinates", points)
+            .putExtra(REAL_COORDINATES, routeCoordinates)
+            .putExtra("configured", AmapGate.hasConfiguredKey(context));
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -192,6 +234,11 @@ public final class PlacesMapActivity extends Activity {
 
     private void initMap(Bundle state) {
         if (mapView != null) return;
+        // A non-null state alone is not a restored camera: recreation
+        // before the map ever loaded (or after a failed init) saved no
+        // positioned view, so only the saved flag keeps the camera.
+        // The consent path passes null and always cold-starts.
+        cameraPositioned = state != null && state.getBoolean(KEY_CAMERA_POSITIONED, false);
         try {
             AmapGate.initMapPrivacy(this);
             mapView = new MapView(this);
@@ -222,10 +269,19 @@ public final class PlacesMapActivity extends Activity {
                         .icon(BitmapDescriptorFactory.fromBitmap(
                             GlassDetails.glassPin(this, null, names.size() == 1))));
                 }
-                if (hasDifferentPoint)
+                // Markers redraw on every load; the camera only moves
+                // on a cold start. After recreation the MapView has
+                // restored the user's centre/zoom and moving again
+                // would discard it (#174). Reading the field (not a
+                // captured flag) also keeps a repeat load callback
+                // from re-framing a view the user already adjusted.
+                PlacesMapCamera.InitialMove move =
+                    PlacesMapCamera.initialMove(cameraPositioned, hasDifferentPoint);
+                if (move == PlacesMapCamera.InitialMove.ALL_POINTS)
                     map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(), 64));
-                else if (first != null)
+                else if (move == PlacesMapCamera.InitialMove.SINGLE_POINT && first != null)
                     map.moveCamera(CameraUpdateFactory.newLatLngZoom(first, 15f));
+                cameraPositioned = true;
             });
         } catch (RuntimeException | LinkageError e) {
             if (mapView != null) {
@@ -251,7 +307,15 @@ public final class PlacesMapActivity extends Activity {
     @Override protected void onResume() { super.onResume(); resumed = true; if (mapView != null) mapView.onResume(); }
     @Override protected void onPause() { resumed = false; if (mapView != null) mapView.onPause(); super.onPause(); }
     @Override protected void onSaveInstanceState(Bundle state) {
-        super.onSaveInstanceState(state); if (mapView != null) mapView.onSaveInstanceState(state);
+        super.onSaveInstanceState(state);
+        if (mapView != null) {
+            mapView.onSaveInstanceState(state);
+            // Only a positioned camera (cold-start framing applied, or
+            // a restored view being kept) may suppress the next
+            // instance's initial framing; rotating before the map
+            // loaded must still frame the markers (#174).
+            state.putBoolean(KEY_CAMERA_POSITIONED, cameraPositioned);
+        }
     }
     @Override protected void onDestroy() { if (mapView != null) mapView.onDestroy(); super.onDestroy(); }
 }

@@ -25,6 +25,8 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/PlannablePlaces.java \
             tests/PlannablePlacesHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.PlannablePlacesHostTest
+      - name: Check notebook map entry keeps place plannable
+        run: python3 tests/test_saved_place_links.py
       - name: Check Amap route URI contract
         run: |
           classes="$(mktemp -d)"
@@ -82,6 +84,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryVisitProgress.java \
             tests/ItineraryDaysHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.ItineraryDaysHostTest
@@ -179,6 +182,13 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacesSearchState.java \
             tests/PlacesSearchStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacesSearchStateHostTest
+      - name: Check closed-detail photos do not block place search
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/PlacesWorkQueues.java \
+            tests/PlacesWorkQueuesHostTest.java
+          java -cp "$classes" com.example.travelguide.places.PlacesWorkQueuesHostTest
       - name: Check failed re-location removes the stale location dot
         run: |
           classes="$(mktemp -d)"
@@ -186,6 +196,32 @@ jobs:
             app/src/main/java/com/example/travelguide/places/LocationMarkerState.java \
             tests/LocationMarkerStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.LocationMarkerStateHostTest
+      - name: Check places map preview keeps restored camera on rotation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/PlacesMapCamera.java \
+            tests/PlacesMapCameraHostTest.java
+          java -cp "$classes" com.example.travelguide.places.PlacesMapCameraHostTest
+      - name: Check custom pins are not labelled as Amap search results
+        run: |
+          # MapPinCodec/Place pull in org.json; reuse the pinned,
+          # checksum-verified JSON-java test JAR from the steps above.
+          json_jar="$(mktemp -d)/json-20240303.jar"
+          curl -fsSL -o "$json_jar" \
+            https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $json_jar" \
+            | sha256sum -c -
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -cp "$json_jar" -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
+            app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
+            app/src/main/java/com/example/travelguide/places/Place.java \
+            app/src/main/java/com/example/travelguide/places/MapPinCodec.java \
+            tests/CustomPinSourceHostTest.java
+          java -cp "$classes:$json_jar" \
+            com.example.travelguide.places.CustomPinSourceHostTest
       - name: Check pending photo import survives editor recreation
         run: |
           classes="$(mktemp -d)"
@@ -201,5 +237,12 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingNoteDelete.java \
             tests/PendingNoteDeleteHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingNoteDeleteHostTest
+      - name: Check save operation identity includes the route
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/ItinerarySaveIdentity.java \
+            tests/ItinerarySaveIdentityHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.ItinerarySaveIdentityHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

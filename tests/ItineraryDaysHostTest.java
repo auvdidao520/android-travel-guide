@@ -68,6 +68,27 @@ public final class ItineraryDaysHostTest {
             "visited stop cannot move into an earlier empty undated day");
         check(!three.move("A", 1, route).keepsVisited(three, Set.of("A")),
             "visited stop cannot move into an earlier empty dated day");
+        // Issue #165: restoring the single day must not merge an undated
+        // visited stop into an earlier, non-empty day. Only a truly empty
+        // day before it may disappear; no visited stop means no restriction.
+        var pair = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+        var lakeside = ItineraryDays.initial(pair).rename(0, "湖边", null, pair)
+            .add("寺庙", null, pair).move("B", 1, pair);
+        var single = ItineraryDays.initial(pair);
+        check(lakeside.days.get(0).stopIds.equals(List.of("A"))
+            && lakeside.days.get(1).stopIds.equals(List.of("B")), "undated two-day layout");
+        check(!single.keepsVisited(lakeside, Set.of("B")),
+            "restore single day cannot merge undated visited stop into earlier day");
+        check(single.keepsVisited(lakeside, Set.of()),
+            "restore single day without visited stops unaffected");
+        var sameName = single.add("第 1 天", null, pair).move("B", 1, pair);
+        check(!single.keepsVisited(sameName, Set.of("B")),
+            "restore single day blocked even when undated days share a name");
+        var emptyFirst = single.add("寺庙", null, pair).move("A", 1, pair).move("B", 1, pair);
+        check(emptyFirst.removeEmpty(0, pair).keepsVisited(emptyFirst, Set.of("B")),
+            "remove truly empty day before undated visited day");
+        check(single.keepsVisited(emptyFirst, Set.of("B")),
+            "restore single day after only an empty day before visited day");
         rejects(() -> moved.removeEmpty(1, route));
         rejects(() -> two.add("错误", today, route));
         rejects(() -> two.add("  ", null, route));
@@ -82,6 +103,33 @@ public final class ItineraryDaysHostTest {
         for (int day = 1; day < ItineraryDays.MAX_DAYS; day++) full = full.add("第"+day+"天", null, route);
         var cap = full;
         rejects(() -> cap.add("多余", null, route));
+
+        // Issue #164: after saving a day layout, the read-only map page
+        // must pick the next stop in schedule order, not original route
+        // order. 西湖 -> 灵隐寺 -> 龙井村 with 灵隐寺 moved to day 2
+        // leaves day 1 as 西湖 -> 龙井村, so marking 西湖 visited makes
+        // 龙井村 next, and only then day 2's 灵隐寺.
+        var west = new ItineraryRoute.Stop("west", "西湖", 120.15, 30.25);
+        var lingyin = new ItineraryRoute.Stop("lingyin", "灵隐寺", 120.10, 30.24);
+        var longjing = new ItineraryRoute.Stop("longjing", "龙井村", 120.10, 30.22);
+        var trip = ItineraryRoute.ordered(List.of(west, lingyin, longjing),
+            List.of("west", "lingyin", "longjing"));
+        var scheduled = ItineraryDays.initial(trip).add("第 2 天", null, trip)
+            .move("lingyin", 1, trip);
+        check(scheduled.orderedStops(trip).equals(List.of(west, longjing, lingyin)),
+            "issue 164: schedule order flattens day 1 then day 2");
+        var afterWest = new ItineraryVisitProgress(scheduled.orderedStops(trip), Set.of("west"));
+        check(afterWest.visited == 1 && afterWest.next == longjing,
+            "issue 164: next stop is day 1's remaining 龙井村, not day 2's 灵隐寺");
+        var afterDayOne = new ItineraryVisitProgress(scheduled.orderedStops(trip),
+            Set.of("west", "longjing"));
+        check(afterDayOne.visited == 2 && afterDayOne.next == lingyin,
+            "issue 164: day 2's stop is next only after day 1 is done");
+        // No day layout: the original route order still decides.
+        var unscheduled = new ItineraryVisitProgress(
+            ItineraryDays.initial(trip).orderedStops(trip), Set.of("west"));
+        check(unscheduled.next == lingyin,
+            "issue 164: unscheduled trip keeps original next stop");
         System.out.println("PASS_ITINERARY_DAYS " + checks + " assertions");
     }
 }
