@@ -84,6 +84,9 @@ public final class TravelMapPanel extends FrameLayout {
     private boolean locateOnResume;
     private final Button importButton;
     private final TextView pinStatus;
+    // Pin-load state apart from base-map readiness, so the map
+    // finishing loading cannot overwrite a pin-read failure (#245).
+    private final TravelPinStatus pinStatusState = new TravelPinStatus();
     private final PlaceStore pinStore;
     private final ExecutorService pinIo = Executors.newSingleThreadExecutor();
     private final Map<String, Marker> markers = new HashMap<>();
@@ -188,7 +191,12 @@ public final class TravelMapPanel extends FrameLayout {
         handleParams.gravity = Gravity.CENTER_HORIZONTAL;
         handleParams.bottomMargin = dp(12);
         pinPanel.addView(handle, handleParams);
-        pinStatus = TravelUi.text(host, "正在读取本机标记点…", 13, TravelUi.SECONDARY, false);
+        pinStatus = TravelUi.text(host, pinStatusState.text(), 13, TravelUi.SECONDARY, false);
+        // A failed pin read stays visible and tapping it retries the
+        // read in place (#245); updatePinStatus arms this only then.
+        pinStatus.setOnClickListener(v -> {
+            if (pinStatusState.retryable()) refreshPins();
+        });
         pinPanel.addView(pinStatus);
         importButton = button("导入标记 JSON", v -> choosePinFile());
         TravelUi.soften(host, importButton, 0xe60a6e7e, TravelUi.WHITE, 18);
@@ -320,6 +328,10 @@ public final class TravelMapPanel extends FrameLayout {
                     locateControl.setVisibility(View.VISIBLE);
                     removeCallbacks(loadTimeout);
                     stateWrap.setVisibility(View.GONE);
+                    // Base-map readiness only picks the hint a
+                    // successful pin load shows; it must not replace
+                    // a pin-read failure with the normal hint (#245).
+                    pinStatusState.mapReady();
                     updatePinStatus();
                     renderMarkers();
                     drawTrip();
@@ -543,24 +555,33 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void updatePinStatus() {
-        pinStatus.setText(ready ? "长按地图可添加标记，也可导入 JSON。"
-                : "原生地图可用后才能长按添加；现在仍能导入和查看已保存标记。");
+        pinStatus.setText(pinStatusState.text());
+        boolean retryable = pinStatusState.retryable();
+        pinStatus.setClickable(retryable);
+        pinStatus.setFocusable(retryable);
     }
 
     private void refreshPins() {
         if (!active()) return;
+        pinStatusState.loadStarted();
+        updatePinStatus();
         pinIo.execute(() -> {
             try {
                 List<Place> stored = pinStore.list();
                 host.runOnUiThread(() -> { if (active()) showPins(stored); });
             } catch (Exception error) {
-                host.runOnUiThread(() -> { if (active()) pinStatus.setText("读取本机标记点失败。"); });
+                host.runOnUiThread(() -> {
+                    if (!active()) return;
+                    pinStatusState.loadFailed();
+                    updatePinStatus();
+                });
             }
         });
     }
 
     private void showPins(List<Place> stored) {
         pins = stored;
+        pinStatusState.loadSucceeded();
         updateToggle();
         updatePinStatus();
         pinRows.removeAllViews();

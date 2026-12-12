@@ -237,6 +237,13 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacesMapCamera.java \
             tests/PlacesMapCameraHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacesMapCameraHostTest
+      - name: Check map load keeps pin-read failure visible
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/TravelPinStatus.java \
+            tests/TravelPinStatusHostTest.java
+          java -cp "$classes" com.example.travelguide.places.TravelPinStatusHostTest
       - name: Check late road result keeps the user camera
         run: |
           classes="$(mktemp -d)"
