@@ -52,4 +52,17 @@ final class PlacesMapCamera {
     static boolean isCurrentLoad(int callbackGeneration, int currentGeneration) {
         return callbackGeneration > 0 && callbackGeneration == currentGeneration;
     }
+
+    /**
+     * Header line after the markers are drawn (#347). The AMap SDK's
+     * addMarker swallows its own failures and returns null, so the
+     * count handed in is not the count on the map: report what was
+     * actually drawn and name any shortfall instead of claiming
+     * every place is shown.
+     */
+    static String markerStatus(int drawn, int total) {
+        if (drawn >= total) return "高德地图标记 · " + total + " 个点";
+        return "高德地图标记 · 已显示 " + drawn + "/" + total
+                + " 个点，" + (total - drawn) + " 个未能画出";
+    }
 }
