@@ -586,7 +586,12 @@ final class PlanTripClientHostTest {
                 reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
             } else {
                 gets.incrementAndGet();
-                reply(exchange, terminal, "{\"error\":\"terminal\"}");
+                // A recognised Connector terminal code (#397): an
+                // unrecognised code would be a gateway's generic JSON
+                // and would be retried instead of ending the wait.
+                reply(exchange, terminal, terminal == 410
+                    ? "{\"error\":\"trip_receipt_cancelled\"}"
+                    : "{\"error\":\"plan_trip_failed\"}");
             }
         });
         try {
