@@ -248,7 +248,7 @@ final class PlanTripClient {
                     JSONTokener tok=new JSONTokener(OvsaClient.readResponse(in,c,deadline,READ_MS));
                     Object value=tok.nextValue();
                     if(!(value instanceof JSONObject json)||tok.nextClean()!=0) throw new JSONException("Not a JSON receipt");
-                    if(code==200) return json;
+                    if(code==200) return new Reply(json,0);
                     OvsaClient.fields(json,"state");
                     if(!"awaiting_reply".equals(json.opt("state"))) throw new JSONException("Unknown waiting state");
                     String stage=c.getHeaderField("X-Travel-Native-Task");
