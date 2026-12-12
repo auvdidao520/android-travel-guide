@@ -786,5 +786,7 @@ jobs:
         run: python3 tests/test_itinerary_selection_restore_together.py
       - name: Check text planner accepts multi-line saved name
         run: python3 tests/test_text_planner_multiline_name.py
+      - name: Check history adoption reads busy and token consistently
+        run: python3 tests/test_history_adoption_consistent_read.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
