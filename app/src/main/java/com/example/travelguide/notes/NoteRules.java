@@ -49,10 +49,26 @@ final class NoteRules {
         return !listRendered && !editing;
     }
 
+    /**
+     * Blank means no visible content: full-width spaces (U+3000 from
+     * a Chinese IME) count exactly like half-width spaces. trim()
+     * misses U+3000, which let a title of two full-width spaces save
+     * as a blank card and pass import validation (issue #477);
+     * strip() removes it.
+     */
+    static boolean blank(String value) {
+        return value == null || value.strip().isEmpty();
+    }
+
+    /** Stored form: padding dropped, full-width padding included. */
+    static String cleaned(String value) {
+        return value == null ? "" : value.strip();
+    }
+
     static boolean accepts(String title, String body, int pictures) {
         return validText(title, MAX_TITLE) && validText(body, MAX_BODY)
                 && pictures >= 0 && pictures <= MAX_PHOTOS
-                && (!title.trim().isEmpty() || !body.trim().isEmpty() || pictures > 0);
+                && (!blank(title) || !blank(body) || pictures > 0);
     }
 
     static boolean validText(String value, int limit) {
