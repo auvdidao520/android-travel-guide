@@ -27,6 +27,29 @@ public final class ItineraryDaysHostTest {
         var tomorrow = today.plusDays(1);
         var two = original.rename(0, "第一天", today, route).add("第二天", tomorrow, route);
         check(two.days.get(0).name.equals("第一天") && two.days.get(1).date.equals(tomorrow), "append and name dated day");
+        // Issue #334: the date picker must suggest a date the layout can
+        // actually save. A middle undated day gets the gap between its
+        // dated neighbours, never last-date-plus-one; with no legal gap
+        // the suggestion is null so the UI explains instead of filling
+        // an impossible default. Appending still suggests last + 1.
+        var jan1 = LocalDate.of(2030, 1, 1);
+        var gap = original.rename(0, "第一天", jan1, route)
+            .add("第二天", null, route).add("第三天", jan1.plusDays(2), route);
+        check(jan1.plusDays(1).equals(gap.suggestedDate(1)),
+            "issue 334: middle day suggested inside the neighbour gap");
+        check(gap.rename(1, "第二天", gap.suggestedDate(1), route) != null,
+            "issue 334: suggested middle date is saveable");
+        var tight = original.rename(0, "第一天", jan1, route)
+            .add("第二天", null, route).add("第三天", jan1.plusDays(1), route);
+        check(tight.suggestedDate(1) == null,
+            "issue 334: no legal gap yields no suggestion");
+        check(jan1.plusDays(3).equals(gap.suggestedDate(3)),
+            "issue 334: appended day still suggests last date plus one");
+        var headless = original.add("第二天", jan1.plusDays(2), route);
+        check(jan1.plusDays(1).equals(headless.suggestedDate(0)),
+            "issue 334: undated first day suggested before the next date");
+        check(original.suggestedDate(0) == null,
+            "issue 334: no dated neighbour yields no suggestion");
         var moved = two.move("A", 1, route);
         check(moved.dayOf("A") == 1 && two.dayOf("A") == 0, "immutable move");
         check(moved.days.get(0).stopIds.equals(List.of("B", "C")), "unaffected day keeps its order");
@@ -210,6 +233,58 @@ public final class ItineraryDaysHostTest {
         check(!ItineraryDays.dateLabel(LocalDate.of(2026, 12, 12))
                 .equals(ItineraryDays.dateLabel(LocalDate.of(2027, 12, 12))),
             "issue 265: different years differ");
+        // Issue #357: the unconfirmed edit-day dialog (name + date)
+        // must survive recreation as a draft, without applying it.
+        // It round-trips exactly, including a cleared name and a
+        // not-yet-chosen date, for both an existing day and a new one.
+        var editDraft = new ItineraryDays.DayEditDraft(
+            1, "湖边慢行", LocalDate.of(2030, 1, 2));
+        var editBack = ItineraryDays.DayEditDraft.decode(editDraft.encode());
+        check(editBack != null && editBack.index == 1
+            && editBack.name.equals("湖边慢行")
+            && LocalDate.of(2030, 1, 2).equals(editBack.date),
+            "issue 357: edit draft round-trips name and date");
+        var newDayDraft = new ItineraryDays.DayEditDraft(-1, "", null);
+        var newDayBack = ItineraryDays.DayEditDraft.decode(newDayDraft.encode());
+        check(newDayBack != null && newDayBack.index == -1
+            && newDayBack.name.isEmpty() && newDayBack.date == null,
+            "issue 357: new-day draft keeps blank name and no date");
+        // Corrupt or out-of-range saved drafts restore nothing
+        // instead of reopening a bogus editor.
+        check(ItineraryDays.DayEditDraft.decode(null) == null
+            && ItineraryDays.DayEditDraft.decode("garbage") == null
+            && ItineraryDays.DayEditDraft.decode("-2;;0;") == null
+            && ItineraryDays.DayEditDraft.decode("0;999999999;1;x") == null,
+            "issue 357: corrupt edit draft is dropped");
+        rejects(() -> new ItineraryDays.DayEditDraft(
+            0, "x".repeat(ItineraryDays.MAX_NAME + 1), null));
+        // Issue #356: map pins (and the timeline nodes beside them)
+        // must not number stops by the original route once a day
+        // layout is saved: with lingyin moved to day 2, day 1 runs
+        // west -> longjing, so longjing is day 1's second stop, not
+        // "stop 3" behind a next-day stop. Labels say day-within-day.
+        var labels = ItineraryDays.stopLabels(trip, scheduled, false);
+        check("1-1".equals(labels.get("west"))
+            && "1-2".equals(labels.get("longjing"))
+            && "2-1".equals(labels.get("lingyin")),
+            "issue 356: labels follow the saved day layout, not route order");
+        // No layout, or a single day, keeps plain sequential numbers.
+        var plainLabels = ItineraryDays.stopLabels(trip, null, false);
+        check("1".equals(plainLabels.get("west"))
+            && "2".equals(plainLabels.get("lingyin"))
+            && "3".equals(plainLabels.get("longjing")),
+            "issue 356: unscheduled labels stay sequential");
+        var oneDayLabels = ItineraryDays.stopLabels(
+            trip, ItineraryDays.initial(trip), false);
+        check(oneDayLabels.equals(plainLabels),
+            "issue 356: single-day labels stay sequential");
+        // A layout that exists but could not be read must not fall
+        // back to route-order numbers either: position is unknown.
+        var unknownLabels = ItineraryDays.stopLabels(trip, null, true);
+        check("?".equals(unknownLabels.get("west"))
+            && "?".equals(unknownLabels.get("lingyin"))
+            && "?".equals(unknownLabels.get("longjing")),
+            "issue 356: unreadable layout claims no stop number");
         System.out.println("PASS_ITINERARY_DAYS " + checks + " assertions");
     }
 }

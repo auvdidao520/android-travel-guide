@@ -65,6 +65,33 @@ public final class CustomPinSourceHostTest {
         equal("西湖 北门", legacy.routeStop().name);
         cases++;
 
+        // #327: a pin imported before #219 kept the newline in its
+        // stored name and in the id hash; re-importing the same file
+        // after the upgrade produces the cleaned name and a different
+        // id, yet it is the same marker and must dedupe against the
+        // existing record instead of saving a second copy.
+        Place preUpgrade = new Place("pin:legacy-id", MapPinCodec.CATEGORY,
+            "西湖\n北门", "", "", "地图标记", "", "", "", "",
+            120.1488, 30.2407, false);
+        equal(true, MapPinCodec.sameMarker(preUpgrade, newline.get(0)));
+        equal(true, MapPinCodec.sameMarker(newline.get(0), preUpgrade));
+        cases++;
+        // A pin saved after #219 (cleaned name/id) also dedupes
+        // against the same re-import, and a hand-added copy too.
+        equal(true, MapPinCodec.sameMarker(newline.get(0),
+            MapPinCodec.point("西湖  北门", "", 30.2407, 120.1488)));
+        cases++;
+        // Different note, coordinates or name is a different marker;
+        // an Amap POI is never the same marker as a local pin.
+        equal(false, MapPinCodec.sameMarker(preUpgrade,
+            MapPinCodec.point("西湖 北门", "别的备注", 30.2407, 120.1488)));
+        equal(false, MapPinCodec.sameMarker(preUpgrade,
+            MapPinCodec.point("西湖 北门", "", 30.2408, 120.1488)));
+        equal(false, MapPinCodec.sameMarker(preUpgrade,
+            MapPinCodec.point("灵隐寺", "", 30.2407, 120.1488)));
+        equal(false, MapPinCodec.sameMarker(preUpgrade, amap));
+        cases++;
+
         System.out.println("PASS_CUSTOM_PIN_SOURCE (" + cases + " cases)");
     }
 

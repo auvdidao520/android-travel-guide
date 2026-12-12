@@ -30,6 +30,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.example.travelguide.places.SavedPlaceLinks;
 import com.example.travelguide.ui.GlassDetails;
 import com.example.travelguide.ui.TravelUi;
 
@@ -56,6 +57,7 @@ public final class TravelNotesActivity extends Activity {
     public static final String EXTRA_PIN_LABEL = "com.example.travelguide.notes.PIN_LABEL";
     private static final String EXTRA_PIN_IDS = "com.example.travelguide.notes.PIN_IDS";
     private static final String EXTRA_PIN_LABELS = "com.example.travelguide.notes.PIN_LABELS";
+    private static final String EXTRA_PINS_LOAD_FAILED = "com.example.travelguide.notes.PINS_LOAD_FAILED";
     private static final int CHOOSE_PHOTOS = 808;
     private static final int IMPORT_NOTE = 809;
     private static final int EXPORT_NOTE = 810;
@@ -68,6 +70,9 @@ public final class TravelNotesActivity extends Activity {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
 
     private final ArrayList<NotesStore.Pin> knownPins = new ArrayList<>();
+    // The caller's saved-places read failed (#333): distinct from a
+    // successful read with zero candidates, which hides the entry.
+    private boolean pinsLoadFailed;
     private LinearLayout frame;
     private LinearLayout toolbar;
     private LinearLayout content;
@@ -84,6 +89,8 @@ public final class TravelNotesActivity extends Activity {
     private String pendingExport;
     private PendingExport preparingExport;
     private boolean busy;
+    // At most one full-photo preview loading or showing (#344).
+    private final PhotoPreviewGate photoPreview = new PhotoPreviewGate();
     private boolean listRendered;
     private int generation;
 
@@ -105,6 +112,15 @@ public final class TravelNotesActivity extends Activity {
         }
         return intent.putStringArrayListExtra(EXTRA_PIN_IDS, ids)
                 .putStringArrayListExtra(EXTRA_PIN_LABELS, labels);
+    }
+
+    /**
+     * The saved-places read failed before opening (#333). The note
+     * still opens; the editor keeps its 关联地点 entry as a retry
+     * instead of presenting the failure as an empty candidate list.
+     */
+    public static Intent withSavedPinsFailed(Intent intent) {
+        return intent.putExtra(EXTRA_PINS_LOAD_FAILED, true);
     }
 
     @Override public void onCreate(Bundle savedState) {
@@ -295,6 +311,7 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void unpackPins() {
+        pinsLoadFailed = getIntent().getBooleanExtra(EXTRA_PINS_LOAD_FAILED, false);
         ArrayList<String> ids = getIntent().getStringArrayListExtra(EXTRA_PIN_IDS);
         ArrayList<String> labels = getIntent().getStringArrayListExtra(EXTRA_PIN_LABELS);
         if (ids == null || labels == null) return;
@@ -505,9 +522,13 @@ public final class TravelNotesActivity extends Activity {
         editor.addView(bodyField, new LinearLayout.LayoutParams(-1, -2));
         add(editor, -2, 14);
 
-        if (!knownPins.isEmpty() || current.pin != null) {
-            String title = current.pin == null ? "关联地点" : "地点： " + current.pin.label;
-            TextView chip = action(title, ACCENT, v -> choosePin());
+        if (!knownPins.isEmpty() || current.pin != null || pinsLoadFailed) {
+            // A failed candidate read keeps the entry as a retry (#333);
+            // an already-linked place still opens the chooser.
+            boolean retry = pinsLoadFailed && knownPins.isEmpty() && current.pin == null;
+            String title = retry ? "关联地点（收藏读取失败，点按重试）"
+                : current.pin == null ? "关联地点" : "地点： " + current.pin.label;
+            TextView chip = action(title, ACCENT, v -> { if (retry) retryPins(); else choosePin(); });
             chip.setBackground(tappable(PALE_BLUE, 16));
             chip.setMaxLines(2);
             chip.setEllipsize(TextUtils.TruncateAt.END);
@@ -593,6 +614,31 @@ public final class TravelNotesActivity extends Activity {
                 .putExtra(EXTRA_PIN_ID, pin.id)
                 .putExtra(EXTRA_PIN_LABEL, pin.label));
         finish();
+    }
+
+    /** Re-read the saved places in place after a failed open (#333). */
+    private void retryPins() {
+        if (busy || draft == null) return;
+        syncFields();
+        IO.execute(() -> {
+            List<NotesStore.Pin> pins = null;
+            try { pins = SavedPlaceLinks.forNotebook(this); }
+            catch (Exception failed) { /* entry stays, named below */ }
+            List<NotesStore.Pin> loaded = pins;
+            runOnUiThread(() -> {
+                if (!alive() || draft == null) return;
+                if (loaded == null) {
+                    toast("收藏读取失败，请稍后重试。");
+                    return;
+                }
+                knownPins.clear();
+                knownPins.addAll(loaded);
+                pinsLoadFailed = false;
+                syncFields();
+                drawEditor();
+                if (knownPins.isEmpty()) toast("收藏里还没有带坐标的地点。");
+            });
+        });
     }
 
     private void choosePin() {
@@ -788,27 +834,36 @@ public final class TravelNotesActivity extends Activity {
             int rejected = 0;
             int duplicateCount = 0;
             try (NotesStore store = new NotesStore(getApplicationContext())) {
+                // Content fingerprints already in the draft, so a
+                // re-picked source file is recognised by its copy
+                // (#220); kept copies join the set as they land.
+                java.util.HashSet<String> presentPrints = new java.util.HashSet<>();
+                for (String id : alreadyInDraft) {
+                    String print = store.photoFingerprint(id);
+                    if (print != null && !print.trim().isEmpty()) presentPrints.add(print);
+                }
                 for (String uri : pending.uris) {
-                    // Slots are spent by successes only (#217): keep
-                    // trying fallbacks after a read failure, stop as
-                    // soon as the free slots are actually filled.
+                    // Slots are spent only by photos that will actually
+                    // attach: keep trying fallbacks after a read
+                    // failure (#217) and after a duplicate (#352),
+                    // stop as soon as the free slots are filled.
                     if (pending.full(added.size())) break;
+                    String copy;
                     try {
-                        added.add(store.importPhoto(Uri.parse(uri)));
+                        copy = store.importPhoto(Uri.parse(uri));
                     } catch (IOException | RuntimeException e) {
                         rejected++;
+                        continue;
                     }
+                    String print = store.photoFingerprint(copy);
+                    if (PendingPhotoImport.alreadyPresent(presentPrints, print)) {
+                        duplicateCount++;
+                        store.cleanupPhotos(java.util.Collections.singletonList(copy));
+                        continue;
+                    }
+                    if (print != null && !print.trim().isEmpty()) presentPrints.add(print);
+                    added.add(copy);
                 }
-                ArrayList<String> draftPrints = new ArrayList<>();
-                for (String id : alreadyInDraft) draftPrints.add(store.photoFingerprint(id));
-                ArrayList<String> addedPrints = new ArrayList<>();
-                for (String id : added) addedPrints.add(store.photoFingerprint(id));
-                PendingPhotoImport.ContentDedup dedup =
-                        PendingPhotoImport.dropAlreadyInDraft(draftPrints, added, addedPrints);
-                duplicateCount = dedup.duplicates.size();
-                store.cleanupPhotos(dedup.duplicates);
-                added.clear();
-                added.addAll(dedup.kept);
             } catch (RuntimeException e) {
                 rejected++;
             }
@@ -896,17 +951,21 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void openPhoto(String photoId) {
-        if (busy) return;
+        // A second tap while the first load is in flight (or its dialog
+        // is showing) must not queue a second identical preview (#344).
+        if (busy || !photoPreview.tryBegin(photoId)) return;
         final int request = generation;
         IO.execute(() -> {
             try (NotesStore store = new NotesStore(getApplicationContext())) {
                 Bitmap bitmap = store.loadPreview(photoId, 1440);
                 runOnUiThread(() -> {
                     if (!alive() || generation != request) {
+                        photoPreview.finish(photoId);
                         if (bitmap != null) bitmap.recycle();
                         return;
                     }
                     if (bitmap == null) {
+                        photoPreview.finish(photoId);
                         toast("找不到此照片。");
                         return;
                     }
@@ -915,10 +974,16 @@ public final class TravelNotesActivity extends Activity {
                     full.setScaleType(ImageView.ScaleType.FIT_CENTER);
                     full.setContentDescription("笔记照片");
                     full.setImageBitmap(bitmap);
-                    new AlertDialog.Builder(this).setView(full).setPositiveButton("关闭", null).show();
+                    AlertDialog preview = new AlertDialog.Builder(this).setView(full)
+                            .setPositiveButton("关闭", null).create();
+                    // Closing once returns to the note; the same photo
+                    // can then be opened again.
+                    preview.setOnDismissListener(dialog -> photoPreview.finish(photoId));
+                    preview.show();
                 });
             } catch (RuntimeException e) {
                 runOnUiThread(() -> {
+                    photoPreview.finish(photoId);
                     if (alive() && generation == request) toast("暂时无法打开照片。");
                 });
             }

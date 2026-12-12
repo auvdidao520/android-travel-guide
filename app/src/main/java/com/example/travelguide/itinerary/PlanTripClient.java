@@ -53,8 +53,15 @@ final class PlanTripClient {
                 if (!stopNotes.get(i).isEmpty()) result.add(PlanRow.tip("提示：" + stopNotes.get(i)));
                 if (i < legs.size()) {
                     Leg leg = legs.get(i);
+                    // A delivered draft is terminal: an original leg in
+                    // "pending" state has no query queued behind it
+                    // (TripMapPreview.pendingRoads() is empty for
+                    // original legs), so it is honestly unqueried, not
+                    // forever 待查询 (#330). Only an edit-changed leg
+                    // with a fresh query in flight earns 待查询, via
+                    // PlanRow.withRoadResults (#162).
                     result.add(PlanRow.transport(leg.road != null ? "建议" + leg.label() + " · 高德约 " + RouteEstimate.duration(leg.road)
-                        : "建议" + leg.label() + (leg.state.equals("pending") ? " · 路线待查询" : " · 暂无高德路线")));
+                        : "建议" + leg.label() + (leg.state.equals("pending") ? " · 路线未查询" : " · 暂无高德路线")));
                 }
             }
             for (String note : notes) result.add(PlanRow.tip("提示：" + note));
@@ -69,9 +76,12 @@ final class PlanTripClient {
      *
      * <p>Returns true when the server confirmed acceptance (202). An
      * explicit HTTP rejection surfaces at once as {@link OvsaClient.Failure}
-     * and its receipt must never be polled. Any other outcome -- the
+     * and its receipt must never be polled. A bare gateway 502/503/504
+     * with no explicit {@code {"error":...}} body is not such a rejection
+     * (#341): the gateway may have forwarded the POST and the backend may
+     * hold the receipt, so it is uncertain like any other outcome -- the
      * accepted 202 body stalled past the read timeout, the connection
-     * dropped, the reply was truncated -- is uncertain: the submission may
+     * dropped, the reply was truncated. The submission may
      * already be accepted, so false is returned and the caller must ask the
      * original receipt directly instead of reporting a timeout or resending
      * the POST (#124). Acceptance is never assumed: if the receipt does not
@@ -93,6 +103,21 @@ final class PlanTripClient {
             call(submit,authorization,request,deadline,progress);
             return true;
         } catch (OvsaClient.Failure explicitRejection) {
+            // A bare gateway 502/503/504 (no explicit {"error":...}
+            // body) does not prove the backend refused: it may have
+            // accepted and kept the receipt while the reply path failed
+            // (#341). Treat it as uncertain -- poll the original
+            // receipt, never resend -- unless the budget is spent. An
+            // explicit error body, and definite statuses like 400,
+            // stay terminal below.
+            if (!explicitRejection.explicitError
+                    && (explicitRejection.status == 502
+                        || explicitRejection.status == 503
+                        || explicitRejection.status == 504)) {
+                if (System.nanoTime() >= deadline)
+                    throw new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT,0);
+                return false;
+            }
             // The server answered with a definite HTTP status: report it
             // at once, never poll a receipt it refused (#124). A 404 here
             // means the planning endpoint itself is missing -- no ticket
@@ -178,11 +203,12 @@ final class PlanTripClient {
             // a stopped trip must not read as a damaged reply (#126).
             if(code!=202 && (body!=null || code!=200)) {
                 OvsaClient.Failure failure=OvsaClient.failure(c,code,deadline,READ_MS);
-                // Only the status GET gets this grace: the ticket is
-                // already accepted, and a bare gateway 502/503/504 with
-                // no terminal error body is not its outcome (#151). The
-                // submission POST keeps #124's rule -- a received status
-                // is a definite answer there.
+                // Only the status GET gets this grace here: the ticket
+                // is already accepted, and a bare gateway 502/503/504
+                // with no terminal error body is not its outcome (#151).
+                // On the submission POST the same bare gateway status
+                // is handled in submit() as an uncertain outcome that
+                // polls the original receipt (#341).
                 if(body==null && !failure.explicitError
                         && (code==502 || code==503 || code==504))
                     throw new GatewayTransient(code,retryAfterMs(c));

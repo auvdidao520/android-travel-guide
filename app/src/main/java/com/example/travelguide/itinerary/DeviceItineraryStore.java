@@ -228,6 +228,21 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         }
     }
 
+    /**
+     * Trips older than {@code cursor} (the oldest trip already shown):
+     * exactly what 「加载更早行程」 can still reach. Counting the whole
+     * table and subtracting the shown rows mislabels a trip saved
+     * meanwhile — newer than everything shown — as an older remainder
+     * that paging can never reach (#336).
+     */
+    int countOlderThan(Entry cursor) {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM trips WHERE " + OLDER_THAN_CURSOR,
+                cursorArgs(cursor))) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
+    }
+
     Entry get(long id) {
         try (Cursor c = getReadableDatabase().query("trips", FIELDS, "id = ?",
                 new String[]{Long.toString(id)}, null, null, null, "1")) {
@@ -303,7 +318,9 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         }
     }
 
-    private Entry read(Cursor c) {
+    /** Row reader shared with the one-statement export snapshot (#349);
+     *  the first eight columns must stay in {@link #FIELDS} order. */
+    static Entry read(Cursor c) {
         boolean demo = c.getInt(4) == 1;
         return new Entry(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), demo, c.getLong(5),
             demo ? null : c.getString(6), c.getInt(7) == 1);
@@ -348,6 +365,13 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
 
         public Entry(String title, String preferences, String snapshot, boolean demo, long createdAt) {
             this(0, title, preferences, snapshot, demo, createdAt, null, false);
+        }
+
+        /** Legacy account row as a history card; id is only its paging
+         *  cursor (#351) — detail/export stay on the legacy extras. */
+        Entry(long id, String title, String preferences, String snapshot, boolean demo,
+              long createdAt) {
+            this(id, title, preferences, snapshot, demo, createdAt, null, false);
         }
 
         private Entry(long id, String title, String preferences, String snapshot, boolean demo, long createdAt,

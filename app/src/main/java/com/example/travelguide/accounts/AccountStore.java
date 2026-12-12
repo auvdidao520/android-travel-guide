@@ -111,15 +111,69 @@ public final class AccountStore extends SQLiteOpenHelper {
         }
     }
 
+    // Every legacy history read is scoped to the active account, so
+    // paging can never cross into another account's rows (#351).
+    private static final String LEGACY_SELECT = "SELECT id, title, preferences, snapshot, is_demo, created_at FROM itinerary_history WHERE account_id=(SELECT account_id FROM active_session WHERE slot=1)";
+
+    /** Newest page of the active account's legacy trips. */
     public List<ItineraryEntry> listItineraries() {
-        List<ItineraryEntry> items = new ArrayList<>();
+        return legacyPage(LEGACY_SELECT + " ORDER BY id DESC LIMIT "
+                + ItineraryEntry.HISTORY_LIMIT, null);
+    }
+
+    /**
+     * The page of legacy trips older than {@code beforeId} (the oldest
+     * trip already shown), newest first. Cursor (not offset) paging,
+     * so the 61st trip stays reachable however many newer ones exist
+     * (#351); guest history is a different database and unaffected.
+     */
+    public List<ItineraryEntry> listItinerariesBefore(long beforeId) {
+        return legacyPage(LEGACY_SELECT + " AND id<? ORDER BY id DESC LIMIT "
+                + ItineraryEntry.HISTORY_LIMIT,
+                new String[]{Long.toString(beforeId)});
+    }
+
+    /**
+     * Every legacy trip from {@code oldestId} (the oldest already
+     * loaded) up to the newest: the interval the history page has
+     * expanded to, re-read whole on refresh/recreation (#351).
+     */
+    public List<ItineraryEntry> listItinerariesFrom(long oldestId) {
+        return legacyPage(LEGACY_SELECT + " AND id>=? ORDER BY id DESC",
+                new String[]{Long.toString(oldestId)});
+    }
+
+    /** Exact legacy trip count of the active account, however many pages. */
+    public int countItineraries() {
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT title, preferences, snapshot, is_demo, created_at FROM itinerary_history"
+                "SELECT COUNT(*) FROM itinerary_history"
+                + " WHERE account_id=(SELECT account_id FROM active_session WHERE slot=1)",
+                null)) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
+    }
+
+    /**
+     * Legacy trips older than {@code beforeId} (the oldest already
+     * shown): exactly what 「加载更早行程」 can still reach, so a newer
+     * save meanwhile is never reported as an older remainder (#336).
+     */
+    public int countItinerariesBefore(long beforeId) {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM itinerary_history"
                 + " WHERE account_id=(SELECT account_id FROM active_session WHERE slot=1)"
-                + " ORDER BY id DESC LIMIT " + ItineraryEntry.HISTORY_LIMIT, null)) {
+                + " AND id<?",
+                new String[]{Long.toString(beforeId)})) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
+    }
+
+    private List<ItineraryEntry> legacyPage(String sql, String[] args) {
+        List<ItineraryEntry> items = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(sql, args)) {
             while (c.moveToNext())
-                items.add(new ItineraryEntry(c.getString(0), c.getString(1), c.getString(2),
-                    c.getInt(3) == 1, c.getLong(4)));
+                items.add(new ItineraryEntry(c.getLong(0), c.getString(1), c.getString(2),
+                    c.getString(3), c.getInt(4) == 1, c.getLong(5)));
         }
         return items;
     }
