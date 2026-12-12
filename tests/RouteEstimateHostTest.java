@@ -54,11 +54,11 @@ final class RouteEstimateHostTest {
         check(!estimates.finish(retry, DRIVE, seconds(100)) && estimates.finish(reordered, DRIVE, seconds(3911))
             && estimates.display().contains("1 小时 5 分钟"), "new route scoped and long durations readable");
 
-        check(RouteEstimate.providerResult(false, List.of(500L), Long::longValue, ignored -> List.of()).seconds() == 0,
+        check(RouteEstimate.providerResult(false, List.of(500L), Long::longValue, ignored -> List.of(), new RouteEstimate.Point(30.10, 120.10), new RouteEstimate.Point(30.20, 120.20)).seconds() == 0,
             "duration only from successful SDK response");
-        check(RouteEstimate.providerResult(true, null, Long::longValue, ignored -> List.of()).seconds() == 0, "missing routes unavailable");
+        check(RouteEstimate.providerResult(true, null, Long::longValue, ignored -> List.of(), new RouteEstimate.Point(30.10, 120.10), new RouteEstimate.Point(30.20, 120.20)).seconds() == 0, "missing routes unavailable");
         check(RouteEstimate.providerResult(true, Arrays.asList(null, -90L, 0L), Long::longValue,
-            ignored -> List.of()).seconds() == 0,
+            ignored -> List.of(), new RouteEstimate.Point(30.10, 120.10), new RouteEstimate.Point(30.20, 120.20)).seconds() == 0,
             "null and nonpositive routes unavailable");
         var one = new RouteEstimate.Point(30.10, 120.10);
         var two = new RouteEstimate.Point(30.20, 120.20);
@@ -66,7 +66,7 @@ final class RouteEstimateHostTest {
         var four = new RouteEstimate.Point(30.30, 120.30);
         var invalid = new RouteEstimate.Point(30.30, Double.NaN);
         var selected = RouteEstimate.providerResult(true, Arrays.asList(null, -90L, 600L, 42L), Long::longValue,
-            n -> n == 600L ? List.of(List.of(one, two)) : List.of(List.of(three, four)));
+            n -> n == 600L ? List.of(List.of(one, two)) : List.of(List.of(three, four)), one, two);
         check(selected.seconds() == 600 && selected.lines().equals(List.of(List.of(one, two))),
             "time and geometry use same first valid provider path");
         // Issue #398: first candidate has a duration but no polyline,
@@ -75,21 +75,21 @@ final class RouteEstimateHostTest {
         // geometry are never spliced across candidates.
         var completeLater = RouteEstimate.providerResult(true, List.of(420L, 480L),
             Long::longValue,
-            n -> n == 480L ? List.of(List.of(one, two)) : List.of());
+            n -> n == 480L ? List.of(List.of(one, two)) : List.of(), one, two);
         check(completeLater.seconds() == 480
                 && completeLater.lines().equals(List.of(List.of(one, two))),
             "issue 398: complete later candidate beats duration-only first");
         // All candidates duration-only: keep the first credible
         // duration, invent no line.
         var durationOnly = RouteEstimate.providerResult(true, List.of(420L, 480L),
-            Long::longValue, ignored -> List.of());
+            Long::longValue, ignored -> List.of(), one, two);
         check(durationOnly.seconds() == 420 && durationOnly.lines().isEmpty(),
             "issue 398: duration-only candidates keep first duration, no line");
         // A complete candidate with no usable duration does not beat a
         // duration-only one.
         var noDurationComplete = RouteEstimate.providerResult(true, List.of(0L, 420L),
             Long::longValue,
-            n -> n == 0L ? List.of(List.of(one, two)) : List.of());
+            n -> n == 0L ? List.of(List.of(one, two)) : List.of(), one, two);
         check(noDurationComplete.seconds() == 420 && noDurationComplete.lines().isEmpty(),
             "issue 398: geometry without duration is not a usable candidate");
         // Issue #471: a candidate whose last step has no polyline is
@@ -102,7 +102,7 @@ final class RouteEstimateHostTest {
                 n == 80L
                     ? Arrays.asList(List.of(one, two), List.of())
                     : Arrays.asList(List.of(one, two), List.of(two, three)),
-                Function.identity(), Function.identity()));
+                Function.identity(), Function.identity()), one, three);
         check(truncatedFirst.seconds() == 180
                 && truncatedFirst.lines().equals(List.of(List.of(one, two), List.of(two, three))),
             "issue 471: complete later candidate beats truncated first");
@@ -114,9 +114,53 @@ final class RouteEstimateHostTest {
                 n == 80L
                     ? Arrays.asList(List.of(one, two), List.of())
                     : Arrays.asList(List.of(), List.of(two, three)),
-                Function.identity(), Function.identity()));
+                Function.identity(), Function.identity()), one, three);
         check(incompleteOnly.seconds() == 80 && incompleteOnly.lines().isEmpty(),
             "issue 471: incomplete-only candidates keep duration, no partial line");
+
+        // Issue #594: every step of the first candidate has a valid
+        // polyline, but the line ends near the origin, kilometres
+        // short of the destination, while a later candidate in the
+        // same SDK response reaches it. The truncated line is not a
+        // complete route: the complete candidate wins with its own
+        // duration and geometry, in either order.
+        var nearStart = new RouteEstimate.Point(30.11, 120.11);
+        var shortLine = List.of(List.of(one, nearStart));
+        var completeLine = List.of(List.of(one, two, four));
+        var recovered = RouteEstimate.providerResult(true, List.of(4600L, 2100L),
+            Long::longValue,
+            n -> n == 4600L ? shortLine : completeLine, one, four);
+        check(recovered.seconds() == 2100 && recovered.lines().equals(completeLine),
+            "issue 594: complete later candidate beats endpoint-truncated first");
+        var completeFirst = RouteEstimate.providerResult(true, List.of(2100L, 4600L),
+            Long::longValue,
+            n -> n == 2100L ? completeLine : shortLine, one, four);
+        check(completeFirst.seconds() == 2100 && completeFirst.lines().equals(completeLine),
+            "issue 594: complete first candidate still wins");
+        // A line that only covers the destination end is truncated
+        // at the origin the same way.
+        var farStartLine = List.of(List.of(three, four));
+        var farStart = RouteEstimate.providerResult(true, List.of(4600L, 2100L),
+            Long::longValue,
+            n -> n == 4600L ? farStartLine : completeLine, one, four);
+        check(farStart.seconds() == 2100 && farStart.lines().equals(completeLine),
+            "issue 594: origin-truncated first candidate does not win");
+        // Only truncated candidates: keep the first credible
+        // duration like #471, draw no partial line.
+        var shortOnly = RouteEstimate.providerResult(true, List.of(4600L),
+            Long::longValue, n -> shortLine, one, four);
+        check(shortOnly.seconds() == 4600 && shortOnly.lines().isEmpty(),
+            "issue 594: truncated-only candidate keeps duration, no partial line");
+        // Reasonable road-snap offset at both ends (about 0.5 km)
+        // is still the same road, matching the Node lookup (#562).
+        var snappedLine = List.of(List.of(
+            new RouteEstimate.Point(30.105, 120.10),
+            new RouteEstimate.Point(30.295, 120.30)));
+        var snapped = RouteEstimate.providerResult(true, List.of(420L),
+            Long::longValue, n -> snappedLine, one, four);
+        check(snapped.seconds() == 420 && snapped.lines().equals(snappedLine),
+            "issue 594: road-snap offset within tolerance still draws");
+
         var source = new ArrayList<>(Arrays.asList(one, one, two));
         var geometry = RouteEstimate.providerGeometry(Arrays.asList(source, List.of(four, one)),
             Function.identity(), Function.identity());

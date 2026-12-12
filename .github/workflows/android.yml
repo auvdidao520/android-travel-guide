@@ -59,6 +59,8 @@ jobs:
         run: python3 tests/test_history_older_count_unknown.py
       - name: Check history count failure keeps loaded trips
         run: python3 tests/test_history_count_failure_keeps_list.py
+      - name: Check history refresh failure keeps expanded range
+        run: python3 tests/test_history_refresh_failure_keeps_expanded.py
       - name: Check async wait keeps retry text after process death
         run: python3 tests/test_async_retry_draft.py
       - name: Check edit-trip returns to existing chat
@@ -210,6 +212,8 @@ jobs:
             tests/RouteEstimateHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.RouteEstimateHostTest
+      - name: Check Android route candidates cover requested endpoints
+        run: python3 tests/test_android_route_endpoint_coverage.py
       - name: Check trip map preview handoff
         run: |
           # TripMapPreview/PlanTripClient pull in org.json; reuse the pinned,
@@ -657,6 +661,8 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryPendingExport.java \
             tests/HistoryPendingExportHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryPendingExportHostTest
+      - name: Check export preparation rotation keeps busy flag
+        run: python3 tests/test_history_export_prepare_rotation_busy.py
       - name: Check history import outcome survives recreation
         run: |
           python3 tests/test_history_import_rotation.py
@@ -698,6 +704,10 @@ jobs:
         run: python3 tests/test_history_route_conflict.py
       - name: Check places map marker draw failure keeps status and redraw
         run: python3 tests/test_places_map_marker_draw_failure.py
+      - name: Check places map init failure offers retry when consented
+        run: python3 tests/test_places_map_init_failure_retry.py
+      - name: Check places map partial draw recovery reframes
+        run: python3 tests/test_places_map_partial_frame_recovery.py
       - name: Check picker candidate index is built in one pass
         run: |
           json_jar="$(mktemp -d)/json-20240303.jar"

@@ -36,6 +36,61 @@ final class PlacesMapCamera {
     }
 
     /**
+     * Who owns the camera across draws (#593). A partial first draw
+     * auto-frames only the markers that drew; that must not claim
+     * the camera, or the successful redraw draws every marker yet
+     * leaves the lens on the partial view. Only a complete
+     * auto-frame, a manual move, or a restored genuine user view
+     * suppresses reframing. Auto-framing alone is never saved as a
+     * user view: after recreation the same set reframes identically
+     * and a partial recreation can still recover.
+     */
+    static final class Framing {
+        private boolean userOwned;
+        private boolean framedAll;
+
+        /** @param restoredUserView saved flag: the restored camera
+         *     is the user's own view, not an auto-frame (#174) */
+        Framing(boolean restoredUserView) {
+            userOwned = restoredUserView;
+        }
+
+        InitialMove moveFor(boolean hasDifferentPoint) {
+            return initialMove(userOwned || framedAll, hasDifferentPoint);
+        }
+
+        /** Record one draw's framing outcome. */
+        void framed(int drawn, int total, boolean cameraFailed) {
+            framedAll = drawn > 0 && drawn >= total && !cameraFailed;
+        }
+
+        // MotionEvent masked-action values, mirrored pure-Java like
+        // TripCameraState (#244): drag (MOVE) and a second finger
+        // landing for pinch/rotate (POINTER_DOWN) claim the camera;
+        // a plain tap does not.
+        private static final int ACTION_MOVE = 2;
+        private static final int ACTION_POINTER_DOWN = 5;
+
+        /** @return whether this touch claimed the camera */
+        boolean touchAction(int maskedAction) {
+            if (maskedAction != ACTION_MOVE && maskedAction != ACTION_POINTER_DOWN)
+                return false;
+            userOwned = true;
+            return true;
+        }
+
+        /** Double-tap zooms: the user owns the camera now. */
+        void doubleTapZoom() {
+            userOwned = true;
+        }
+
+        /** Saved across recreation; only a genuine user view. */
+        boolean userOwned() {
+            return userOwned;
+        }
+    }
+
+    /**
      * Finite wait for the SDK's map-loaded callback (#348), matching
      * the home map's load wait: past this the preview says the base
      * map is unavailable and offers an in-place retry instead of
