@@ -252,7 +252,7 @@ public final class PlacesActivity extends Activity {
         // the boxes above show the draft, recreation re-runs the
         // committed query without recording it in recent searches again.
         if (pageState.saved) loadSaved();
-        else if (state != null) searchCommitted();
+        else if (state != null) searchCommitted(false);
         else search();
     }
 
@@ -286,7 +286,12 @@ public final class PlacesActivity extends Activity {
                 }).setNegativeButton("不同意", null)
                 .setPositiveButton("同意并搜索", (d, w) -> {
                     AmapGate.grantConsent(this);
-                    searchCommitted();
+                    // This dispatch is the committed query's first
+                    // real submission — it was blocked, not sent,
+                    // before consent — so it earns its recent-search
+                    // entry here (#429). runSearch still records
+                    // only after key/consent/city checks pass (#332).
+                    searchCommitted(true);
                 }).show();
     }
 
@@ -338,11 +343,17 @@ public final class PlacesActivity extends Activity {
      * to recent searches. Category selection always searches
      * immediately, so it is never a draft; align the selected tab with
      * the committed category.
+     *
+     * <p>{@code recordHistory} is true only for the consent dispatch
+     * (#429): that query was committed but never sent while consent
+     * was missing, so sending it now is its first submission and it
+     * belongs in recent searches. Recreation and retry re-send an
+     * already-dispatched query and must not record it again.
      */
-    private void searchCommitted() {
+    private void searchCommitted(boolean recordHistory) {
         try { category = PoiSearch.Category.valueOf(pageState.committedCategory); }
         catch (IllegalArgumentException ignored) { /* keep the restored tab */ }
-        runSearch(pageState.committedCity, pageState.committedKeyword, category, false);
+        runSearch(pageState.committedCity, pageState.committedKeyword, category, recordHistory);
     }
 
     private void runSearch(String wantedCity, String words,
@@ -394,7 +405,7 @@ public final class PlacesActivity extends Activity {
         results.removeAllViews();
         status.setText(reason);
         results.addView(GlassDetails.emptyCard(this, "", "本次没有拿到地点结果。",
-                "重试搜索", v -> searchCommitted()), cardParams());
+                "重试搜索", v -> searchCommitted(false)), cardParams());
     }
 
     private int newRevision() {
@@ -513,7 +524,7 @@ public final class PlacesActivity extends Activity {
         TextView source = text(MapPinCodec.sourceLabel(place), 13, true);
         source.setTextColor(TravelUi.SECONDARY);
         detail.addView(source);
-        if (!place.photo.isEmpty()) {
+        if (!place.photos.isEmpty()) {
             ImageView image = new ImageView(this);
             // Not yet the place's photo: only a decoded bitmap earns
             // that description and the 高德 source line (#243).
@@ -584,10 +595,12 @@ public final class PlacesActivity extends Activity {
 
     private Future<?> loadPhoto(Place place, ImageView view, TextView photoSource) {
         if (isFinishing() || isDestroyed()) return null;
-        // Every failure outcome (404, non-image, oversize, undecodable,
-        // I/O error) removes the blank frame and the source claim and
-        // says the photo is unavailable, instead of leaving an empty
-        // image still described as the place's photo (#243).
+        // Candidates are tried in order under the same source,
+        // timeout, and size limits (#454): a dead first photo falls
+        // through to the next compliant one the search carried.
+        // Only when every candidate fails (404, non-image, oversize,
+        // undecodable, I/O error) is the blank frame and source
+        // claim dropped and the photo called unavailable (#243).
         Runnable unavailable = () -> runOnUiThread(() -> {
             if (isDestroyed() || isFinishing()) return;
             view.setImageBitmap(null);
@@ -597,58 +610,67 @@ public final class PlacesActivity extends Activity {
             photoSource.setText("照片暂不可用");
         });
         return work.submitPhoto(() -> {
-            HttpsURLConnection connection = null;
-            try {
-                connection = (HttpsURLConnection) new URL(place.photo).openConnection();
-                connection.setConnectTimeout(4000);
-                connection.setReadTimeout(4000);
-                connection.setInstanceFollowRedirects(false);
-                if (PlacePhotoOutcome.ofResponse(connection.getResponseCode(),
-                        connection.getContentType()) != PlacePhotoOutcome.LOADABLE) {
-                    unavailable.run();
-                    return;
-                }
-                byte[] photo;
-                try (InputStream stream = connection.getInputStream();
-                        ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                    byte[] buf = new byte[4096];
-                    for (int n; (n = stream.read(buf)) != -1;) {
-                        if (out.size() + n > PlacePhotoOutcome.MAX_BYTES) {
-                            unavailable.run();
+            for (String candidate : place.photos) {
+                // Closing the detail cancels this task: stop instead
+                // of downloading further candidates nobody will see.
+                if (Thread.currentThread().isInterrupted()) return;
+                HttpsURLConnection connection = null;
+                try {
+                    connection = (HttpsURLConnection) new URL(candidate).openConnection();
+                    connection.setConnectTimeout(4000);
+                    connection.setReadTimeout(4000);
+                    connection.setInstanceFollowRedirects(false);
+                    if (PlacePhotoOutcome.ofResponse(connection.getResponseCode(),
+                            connection.getContentType()) != PlacePhotoOutcome.LOADABLE)
+                        continue;
+                    byte[] photo;
+                    try (InputStream stream = connection.getInputStream();
+                            ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                        byte[] buf = new byte[4096];
+                        boolean oversize = false;
+                        for (int n; (n = stream.read(buf)) != -1;) {
+                            if (out.size() + n > PlacePhotoOutcome.MAX_BYTES) {
+                                oversize = true;
+                                break;
+                            }
+                            out.write(buf, 0, n);
+                        }
+                        if (oversize) continue;
+                        photo = out.toByteArray();
+                    }
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inJustDecodeBounds = true;
+                    BitmapFactory.decodeByteArray(photo, 0, photo.length, opts);
+                    if (PlacePhotoOutcome.ofDecoded(photo.length,
+                            opts.outWidth > 0 && opts.outHeight > 0)
+                            != PlacePhotoOutcome.SHOW)
+                        continue;
+                    opts.inJustDecodeBounds = false;
+                    opts.inSampleSize = 1;
+                    while (Math.max(opts.outWidth, opts.outHeight) / opts.inSampleSize > 800) opts.inSampleSize *= 2;
+                    Bitmap bitmap = BitmapFactory.decodeByteArray(photo, 0, photo.length, opts);
+                    if (bitmap == null) continue;
+                    if (Thread.currentThread().isInterrupted()) {
+                        bitmap.recycle();
+                        return;
+                    }
+                    runOnUiThread(() -> {
+                        if (isDestroyed() || isFinishing()) {
+                            bitmap.recycle();
                             return;
                         }
-                        out.write(buf, 0, n);
-                    }
-                    photo = out.toByteArray();
-                }
-                BitmapFactory.Options opts = new BitmapFactory.Options();
-                opts.inJustDecodeBounds = true;
-                BitmapFactory.decodeByteArray(photo, 0, photo.length, opts);
-                if (PlacePhotoOutcome.ofDecoded(photo.length,
-                        opts.outWidth > 0 && opts.outHeight > 0)
-                        != PlacePhotoOutcome.SHOW) {
-                    unavailable.run();
+                        view.setImageBitmap(bitmap);
+                        view.setContentDescription(place.name + "照片");
+                        photoSource.setText("照片来源：高德");
+                    });
                     return;
+                } catch (Exception ignored) {
+                    // This candidate failed; try the next one.
+                } finally {
+                    if (connection != null) connection.disconnect();
                 }
-                opts.inJustDecodeBounds = false;
-                opts.inSampleSize = 1;
-                while (Math.max(opts.outWidth, opts.outHeight) / opts.inSampleSize > 800) opts.inSampleSize *= 2;
-                Bitmap bitmap = BitmapFactory.decodeByteArray(photo, 0, photo.length, opts);
-                if (bitmap == null) {
-                    unavailable.run();
-                    return;
-                }
-                runOnUiThread(() -> {
-                    if (isDestroyed() || isFinishing()) return;
-                    view.setImageBitmap(bitmap);
-                    view.setContentDescription(place.name + "照片");
-                    photoSource.setText("照片来源：高德");
-                });
-            } catch (Exception ignored) {
-                unavailable.run();
-            } finally {
-                if (connection != null) connection.disconnect();
             }
+            if (!Thread.currentThread().isInterrupted()) unavailable.run();
         });
     }
 

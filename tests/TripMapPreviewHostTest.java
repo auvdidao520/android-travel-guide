@@ -523,7 +523,7 @@ final class TripMapPreviewHostTest {
         TripMapPreview.retain(TripMapPreview.take());
         check(TripMapPreview.publishEdited(replacedFirst, "rev"), "issue 162: edit published");
         var editedPreview = TripMapPreview.take();
-        check(PlanRow.withRoadResults(replacedFirst, afterReplace, editedPreview).equals(List.of(
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, editedPreview, "rev").equals(List.of(
                 PlanRow.stop("杭州植物园"),
                 PlanRow.transport("建议步行 · 路线待查询"),
                 PlanRow.stop("灵隐寺"),
@@ -537,7 +537,7 @@ final class TripMapPreviewHostTest {
                 editedPreview.pendingRoads().get(0), List.of(lineGarden), 420),
             "issue 162: queried road with duration accepted");
         TripMapPreview.take();
-        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained(), "rev")
                 .equals(List.of(
                     PlanRow.stop("杭州植物园"),
                     PlanRow.transport("建议步行 · 高德约 7 分钟"),
@@ -546,7 +546,7 @@ final class TripMapPreviewHostTest {
                     PlanRow.stop("龙井村"))),
             "issue 162: session rows gain the new leg mode and real duration");
         check(PlanRow.withRoadResults(westRoute, taxiDraft.rows(),
-                TripMapPreview.retained()) == null,
+                TripMapPreview.retained(), "rev") == null,
             "issue 162: a stale draft's rows are not synced from the edited preview");
 
         // Same edit, query finds no road: explicit unavailable, no time.
@@ -559,7 +559,7 @@ final class TripMapPreviewHostTest {
                 failedPreview.pendingRoads().get(0), List.of(), 0),
             "issue 162: unavailable road result accepted");
         TripMapPreview.take();
-        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained(), "rev")
                 .contains(PlanRow.transport("建议步行 · 暂无高德路线")),
             "issue 162: failed query is labelled unavailable without a fabricated duration");
         // Issue #227: provider confirms a duration but returns no
@@ -574,13 +574,34 @@ final class TripMapPreviewHostTest {
                 noGeometryPreview.pendingRoads().get(0), List.of(), 420),
             "issue 227: duration without geometry accepted");
         TripMapPreview.take();
-        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained(), "rev")
                 .contains(PlanRow.transport("建议步行 · 高德约 7 分钟")),
             "issue 227: confirmed duration shown despite empty geometry");
         check(TripMapPreview.retained().lines().stream()
                 .noneMatch(line -> line.fromId().equals("garden")),
             "issue 227: no geometry means no drawn line for the leg");
         TripMapPreview.clear();
+
+        // Issue #422: two drafts over the very same stops/coords are
+        // still different plans. Session A walked (~5 min); draft B,
+        // shown on the map meanwhile, taxis (~14 min). Restoring A
+        // without any edit must not rewrite A's labels from B's
+        // retained preview: only the same draft revision may sync.
+        var walkRowsA = List.of(
+            PlanRow.stop("西湖"), PlanRow.transport("建议步行 · 高德约 5 分钟"),
+            PlanRow.stop("灵隐寺"), PlanRow.transport("建议步行 · 高德约 5 分钟"),
+            PlanRow.stop("龙井村"));
+        var previewB = new TripMapPreview(westRoute, List.of(), List.of(
+            new TripMapPreview.Leg("west", "lingyin", false, false, 840),
+            new TripMapPreview.Leg("lingyin", "longjing", false, false, 840)), "rev-b");
+        check(PlanRow.withRoadResults(westRoute, walkRowsA, previewB, "rev-a") == null,
+            "issue 422: another draft revision over identical stops syncs nothing");
+        check(PlanRow.withRoadResults(westRoute, walkRowsA, previewB, null) == null,
+            "issue 422: an unconfirmed session revision syncs nothing");
+        var syncedB = PlanRow.withRoadResults(westRoute, walkRowsA, previewB, "rev-b");
+        check(syncedB != null && syncedB.contains(
+                PlanRow.transport("建议打车 · 高德约 14 分钟")),
+            "issue 422: the same draft revision still syncs its road labels");
 
         // Rows that do not align with the pre-edit route (or are absent) are
         // never trusted to attribute a label to a leg: names only.
@@ -757,6 +778,64 @@ final class TripMapPreviewHostTest {
                 List.of(lineBA), 600),
             "issue 329: current draft result settles its leg");
         TripMapPreview.take();
+        TripMapPreview.clear();
+
+        // Issue #441: a pending leg removed by one edit and re-added by
+        // the next is a new query, not the old one. The first a->b
+        // query is still in flight when a->c->b deletes the leg; when
+        // a->b->c brings it back (same endpoints, same mode) it must
+        // claim afresh, and the old query's timeout must not settle
+        // the re-added leg. A leg that survives every edit keeps its
+        // single claim (#329 above).
+        var bac441 = ItineraryRoute.ordered(List.of(stopB, stopA, stopC),
+            List.of("b", "a", "c"));
+        var draft441 = new PlanTripClient.Draft("rev-441", bac441,
+            List.of("", "", ""),
+            List.of(new PlanTripClient.Leg("walk", "ready", roadABFor328()),
+                    new PlanTripClient.Leg("taxi", "ready", roadBCFor328())),
+            List.of());
+        TripMapPreview.publish(draft441);
+        TripMapPreview.retain(TripMapPreview.take());
+        var abc441 = bac441.move(0, 1);
+        check(TripMapPreview.publishEdited(abc441, "rev-441"),
+            "issue 441: edit to a->b->c published");
+        var first441 = TripMapPreview.take();
+        var pendingAB441 = new TripMapPreview.Leg("a", "b", true, true);
+        check(first441.pendingRoads().contains(pendingAB441)
+            && TripMapPreview.claimRoadQuery(first441, pendingAB441),
+            "issue 441: first a->b query claimed");
+        check(!TripMapPreview.claimRoadQuery(first441, pendingAB441),
+            "issue 441: same leg not queried twice while it survives");
+        var acb441 = abc441.move(1, 2);
+        check(TripMapPreview.publishEdited(acb441, "rev-441"),
+            "issue 441: edit to a->c->b removes a->b");
+        var removed441 = TripMapPreview.take();
+        check(ids(removed441).equals(List.of("a", "c", "b"))
+            && !removed441.pendingRoads().contains(pendingAB441),
+            "issue 441: a->b gone in the middle edit");
+        var abc441Again = acb441.move(2, 1);
+        check(TripMapPreview.publishEdited(abc441Again, "rev-441"),
+            "issue 441: edit back to a->b->c published");
+        var reAdded441 = TripMapPreview.take();
+        check(reAdded441.pendingRoads().contains(pendingAB441)
+            && TripMapPreview.claimRoadQuery(reAdded441, pendingAB441),
+            "issue 441: re-added a->b claims a fresh query");
+        check(!TripMapPreview.publishRoadResult(first441, pendingAB441,
+                List.of(), 0)
+            && TripMapPreview.take() == null
+            && TripMapPreview.retained() == reAdded441
+            && reAdded441.pendingRoads().contains(pendingAB441),
+            "issue 441: old timeout cannot settle the re-added leg");
+        var lineAB441 = new TripMapPreview.Line("a", "b", true,
+            List.of(new TripMapPreview.Point(30.25, 120.15),
+                    new TripMapPreview.Point(30.22, 120.10)));
+        check(TripMapPreview.publishRoadResult(reAdded441, pendingAB441,
+                List.of(lineAB441), 600),
+            "issue 441: fresh query settles the re-added leg");
+        var settled441 = TripMapPreview.take();
+        check(settled441 != null && settled441.lines().equals(List.of(lineAB441))
+            && !settled441.pendingRoads().contains(pendingAB441),
+            "issue 441: re-added leg drawn from its own query");
         TripMapPreview.clear();
 
         System.out.println("PASS_TRIP_MAP_PREVIEW " + assertions + " assertions");
