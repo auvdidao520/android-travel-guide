@@ -49,11 +49,11 @@ public final class HistoryRouteLoadHostTest {
             HistoryRouteLoad.schedule(Boolean.FALSE));
         check("unknown state", HistoryRouteLoad.Schedule.UNKNOWN,
             HistoryRouteLoad.schedule(null));
-        String unknown = HistoryRouteLoad.scheduleMessage(
+        String unknownScheduleMsg = HistoryRouteLoad.scheduleMessage(
             HistoryRouteLoad.Schedule.UNKNOWN);
-        if (!unknown.contains("分天状态暂无法读取") || !unknown.contains("重试")
-                || unknown.contains("已保存分天"))
-            throw new AssertionError("unknown schedule message: " + unknown);
+        if (!unknownScheduleMsg.contains("分天状态暂无法读取") || !unknownScheduleMsg.contains("重试")
+                || unknownScheduleMsg.contains("已保存分天"))
+            throw new AssertionError("unknown schedule message: " + unknownScheduleMsg);
         cases++;
         check("scheduled message unchanged",
             "已保存分天安排，地图行程只读；调整顺序或地点请前往「分天安排」。",
@@ -72,11 +72,11 @@ public final class HistoryRouteLoadHostTest {
             HistoryRouteLoad.schedule(Boolean.FALSE));
         check("unknown state", HistoryRouteLoad.Schedule.UNKNOWN,
             HistoryRouteLoad.schedule(null));
-        String unknown = HistoryRouteLoad.scheduleMessage(
+        String unknownScheduleMsg = HistoryRouteLoad.scheduleMessage(
             HistoryRouteLoad.Schedule.UNKNOWN);
-        if (!unknown.contains("分天状态暂无法读取") || !unknown.contains("重试")
-                || unknown.contains("已保存分天"))
-            throw new AssertionError("unknown schedule message: " + unknown);
+        if (!unknownScheduleMsg.contains("分天状态暂无法读取") || !unknownScheduleMsg.contains("重试")
+                || unknownScheduleMsg.contains("已保存分天"))
+            throw new AssertionError("unknown schedule message: " + unknownScheduleMsg);
         cases++;
         check("scheduled message unchanged",
             "已保存分天安排，地图行程只读；调整顺序或地点请前往「分天安排」。",
