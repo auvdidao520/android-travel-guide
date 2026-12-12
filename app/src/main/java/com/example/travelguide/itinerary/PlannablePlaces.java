@@ -46,7 +46,11 @@ final class PlannablePlaces {
         LinkedHashSet<String> excluded = new LinkedHashSet<>();
         if (names != null) for (int i = 0; i < names.size(); i++) {
             String name = names.get(i);
-            if (name == null || name.trim().isEmpty()) continue;
+            // Blank under the planner's Unicode trim (#445), not just
+            // ASCII: a full-width-space-only name is never offered.
+            if (name == null || name.replaceAll(
+                    "[\\s\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+",
+                    "").isEmpty()) continue;
             String id = paired ? ids.get(i) : null;
             if (id != null && plannableIds != null && plannableIds.contains(id)) {
                 keptNames.add(name);
@@ -55,8 +59,8 @@ final class PlannablePlaces {
             } else {
                 // No aligned ID or no coordinate stop for it: this place
                 // cannot be planned, so it is not offered at all.
-                excluded.add(id != null && !id.trim().isEmpty()
-                    ? "id:" + id : "name:" + name.trim());
+                excluded.add(id != null && !id.strip().isEmpty()
+                    ? "id:" + id : "name:" + name.strip());
             }
         }
         return new Filtered(keptNames, keptIds, keptAddresses, excluded.size());

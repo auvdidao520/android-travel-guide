@@ -25,6 +25,12 @@ final class MapPinCodec {
     static final String CATEGORY = "自定义标记";
     private static final String ID_PREFIX = "pin:";
     private static final String FORMAT = "travel-pins-v1";
+    // Whitespace the planner backend's Unicode trim treats as blank
+    // (#445): Java trim/\\s stop at ASCII, so a name of only
+    // full-width spaces (U+3000) used to pass here and then sink the
+    // whole trip at submit. Same set as JS trim, plus controls.
+    private static final String BLANK_RUN =
+        "[\\s\\p{Cc}\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+";
 
     private MapPinCodec() {}
 
@@ -67,12 +73,12 @@ final class MapPinCodec {
         if (!isLocalMarker(a) || !isLocalMarker(b)) return false;
         if (!a.hasCoordinates() || !b.hasCoordinates()) return false;
         return oneLine(a.name).equals(oneLine(b.name))
-            && a.description.trim().equals(b.description.trim())
+            && a.description.strip().equals(b.description.strip())
             && a.latitude == b.latitude && a.longitude == b.longitude;
     }
 
     private static String oneLine(String name) {
-        return name == null ? "" : name.replaceAll("[\\s\\p{Cc}]+", " ").trim();
+        return name == null ? "" : name.replaceAll(BLANK_RUN, " ").strip();
     }
 
     /**
@@ -140,16 +146,18 @@ final class MapPinCodec {
     }
 
     private static String clean(String data, int max, boolean empty, String fieldName) {
-        if (data == null || data.length() > max || (!empty && data.trim().isEmpty()))
+        if (data == null || data.length() > max)
             throw new IllegalArgumentException(fieldName + "须使用 " + (empty ? "0" : "1") + "–" + max + " 字以内");
-        String trimmed = data.trim();
+        String trimmed = data.strip();
         // A marker name is one line everywhere downstream: the planner's
         // POI name rule rejects control characters, so a name imported
         // with an ordinary newline used to keep its real coordinates yet
         // be reported as coordinate-less (#219). Collapse whitespace and
         // control runs in the name to single spaces at import; the note
         // keeps its line breaks.
-        if (!empty) trimmed = trimmed.replaceAll("[\\s\\p{Cc}]+", " ").trim();
+        if (!empty) trimmed = trimmed.replaceAll(BLANK_RUN, " ").strip();
+        if (!empty && trimmed.isEmpty())
+            throw new IllegalArgumentException(fieldName + "须使用 1–" + max + " 字以内");
         for (int i = 0; i < trimmed.length(); i++) {
             char ch = trimmed.charAt(i);
             if (ch == '\0' || (Character.isHighSurrogate(ch) && (i + 1 >= trimmed.length()

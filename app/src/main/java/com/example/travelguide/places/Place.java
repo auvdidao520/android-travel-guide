@@ -49,8 +49,13 @@ final class Place {
         // Rescue names saved before import normalization (#219): a stored
         // newline must not make a real coordinate read as missing. The
         // stop carries the one-line form; coordinates are untouched.
+        // Same blank rule as the planner backend (#445): full-width
+        // and other Unicode spaces count as blank, so a stored
+        // blank-only name yields no stop instead of sinking the trip.
         String routeName = name == null ? null
-            : name.replaceAll("[\\s\\p{Cc}]+", " ").trim();
+            : name.replaceAll(
+                "[\\s\\p{Cc}\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+",
+                " ").strip();
         if (routeName == null || routeName.isEmpty()) return null;
         try { return new ItineraryRoute.Stop(id, routeName, longitude, latitude); }
         catch (IllegalArgumentException invalid) { return null; }
