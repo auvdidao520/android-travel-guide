@@ -16,6 +16,13 @@ final class AsyncMapDraft {
     private final long deadline = System.nanoTime() + WAIT_NS;
     private boolean started;
     private MapDraftWire.Step initial;
+    // Latest step this receipt produced and the instant its wait
+    // hint (or a transient failure's backoff) expires. A recreated
+    // owner resumes from here instead of re-applying the submit
+    // step's already-consumed hint, which near the total deadline
+    // timed out without ever polling a ready receipt (#654).
+    private MapDraftWire.Step latestStep;
+    private long nextPollAtNanos;
     private OvsaClient.Failure submitFailure;
     private volatile MapDraftWire.NativeTask nativeTask;
 
@@ -45,12 +52,16 @@ final class AsyncMapDraft {
             if (step != null) {
                 retryMs = 2_000;
                 report.accept(observe(step.nativeTask));
-                pause(step.waitMs);
             }
+            // Wait only what is left of the latest hint: a hint
+            // already waited out before recreation expires in the
+            // past, so the resumed owner polls at once (#654).
+            pauseUntilNextPoll();
             if (!active.getAsBoolean()) return null;
             checkTime();
             try {
                 step = client.checkDraftReceipt(selected, receipt, budgetMs());
+                recordStep(step);
             } catch (OvsaClient.Failure error) {
                 if (!transientNetwork(error) && !rateLimitedPoll(error))
                     throw error;
@@ -58,8 +69,10 @@ final class AsyncMapDraft {
                 // A rate-limited status query waits the advertised
                 // delay (#631); pause() still caps it at what is
                 // left of the original deadline. Without a usable
-                // hint the usual backoff paces the re-poll.
-                pause(error.retryAfterMs > 0 ? error.retryAfterMs : retryMs);
+                // hint the usual backoff paces the re-poll. The
+                // expiry is recorded, so recreation during this
+                // wait resumes with only the remainder (#654).
+                scheduleWait(error.retryAfterMs > 0 ? error.retryAfterMs : retryMs);
                 retryMs = Math.min(8_000, retryMs * 2);
                 step = null;
             }
@@ -81,13 +94,49 @@ final class AsyncMapDraft {
         if (!active.getAsBoolean()) return null;
         if (!started) {
             started = true;
-            try { initial = client.beginDraftReceipt(selected, goal, receipt, budgetMs()); }
-            catch (OvsaClient.Failure failure) {
+            try {
+                initial = client.beginDraftReceipt(selected, goal, receipt, budgetMs());
+                recordStepLocked(initial);
+            } catch (OvsaClient.Failure failure) {
                 if (!uncertainSubmit(failure)) submitFailure = failure;
             }
         }
         if (submitFailure != null) throw submitFailure;
-        return initial;
+        // Resuming owners get the latest step, never the submit
+        // step again: its hint was consumed by the first owner
+        // (#654). Null means the next poll is paced only by the
+        // recorded backoff expiry.
+        return latestStep;
+    }
+
+    /** Record a poll result and when its wait hint expires. */
+    private synchronized void recordStep(MapDraftWire.Step step) {
+        recordStepLocked(step);
+    }
+
+    private void recordStepLocked(MapDraftWire.Step step) {
+        latestStep = step;
+        if (step != null && step.reply == null)
+            nextPollAtNanos = System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(step.waitMs);
+    }
+
+    /** Record a transient failure's backoff expiry; no step stands. */
+    private synchronized void scheduleWait(int millis) {
+        latestStep = null;
+        nextPollAtNanos = System.nanoTime()
+            + TimeUnit.MILLISECONDS.toNanos(millis);
+    }
+
+    /** Sleep only the unexpired remainder of the recorded wait. */
+    private void pauseUntilNextPoll()
+            throws InterruptedException, OvsaClient.Failure {
+        long pollAt;
+        synchronized (this) { pollAt = nextPollAtNanos; }
+        long remainingNs = pollAt - System.nanoTime();
+        if (remainingNs <= 0) return;
+        long remainingMs = (remainingNs + 999_999L) / 1_000_000L;
+        pause((int) Math.min(remainingMs, Integer.MAX_VALUE));
     }
 
     /**

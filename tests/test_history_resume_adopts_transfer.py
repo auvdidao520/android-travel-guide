@@ -25,13 +25,16 @@ class HistoryResumeAdoptsTransfer(unittest.TestCase):
     def test_resume_adopts_shared_in_flight_write(self):
         on_resume = ACTIVITY[ACTIVITY.index('protected void onResume('):
                              ACTIVITY.index('protected void onPause(')]
-        self.assertIn(
-            'if (!legacy && TRANSFER.inFlight()) importingOrExporting = true;',
-            on_resume,
-            'a returning old page must see another page\'s write (#606)')
+        # Busy and token from one consistent read (#653); a
+        # non-zero active token is the shared in-flight write.
+        self.assertIn('long active = TRANSFER.activeToken();', on_resume)
+        self.assertIn('if (active != 0) {', on_resume)
+        self.assertIn('importingOrExporting = true;', on_resume,
+                      'a returning old page must see another '
+                      'page\'s write (#606)')
         # Adoption precedes attach: a held outcome delivered by
         # attach (write already settled) must still release the flag.
-        self.assertLess(on_resume.index('TRANSFER.inFlight()'),
+        self.assertLess(on_resume.index('TRANSFER.activeToken()'),
                         on_resume.index('TRANSFER.attach('))
 
     def test_entries_still_check_busy_and_outcome_releases(self):

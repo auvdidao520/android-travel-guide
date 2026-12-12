@@ -34,7 +34,8 @@ def method(source, name):
 class HistoryAdoptedTransferRelease(unittest.TestCase):
     def test_adoption_records_the_transfer_token(self):
         self.assertIn('private long adoptedTransfer;', ACTIVITY)
-        self.assertIn('adoptedTransfer = TRANSFER.activeToken();', ACTIVITY)
+        self.assertIn('long active = TRANSFER.activeToken();', ACTIVITY)
+        self.assertIn('adoptedTransfer = active;', ACTIVITY)
         self.assertIn('synchronized long activeToken()', MAILBOX)
 
     def test_settle_notifies_the_waiting_page(self):
@@ -70,7 +71,7 @@ class HistoryAdoptedTransferRelease(unittest.TestCase):
                       'a page paused while the import settled '
                       'releases the stale copy on return')
         # Adoption still precedes attach (#606 contract).
-        self.assertLess(on_resume.index('TRANSFER.inFlight()'),
+        self.assertLess(on_resume.index('TRANSFER.activeToken()'),
                         on_resume.index('TRANSFER.attach('))
 
     def test_import_still_runs_once_through_its_own_outcome(self):
