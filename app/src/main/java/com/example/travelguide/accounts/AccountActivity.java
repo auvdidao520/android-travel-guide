@@ -77,6 +77,19 @@ public final class AccountActivity extends Activity {
     private boolean avatarSaveStartedHere;
     private final Runnable avatarSaveWakeup =
         () -> runOnUiThread(this::deliverAvatarSave);
+    // A guest sign-in/registration still running (or finished but
+    // not yet shown) across recreation (#602): retained in-process
+    // so the recreated page receives the one submitted operation's
+    // outcome and refreshes to the real session instead of staying
+    // on the form while already signed in. The password is never
+    // retained and the operation is never re-submitted; if the
+    // process dies first, the recreated page's session re-read
+    // settles the state (account and session write atomically).
+    private static PendingGuestAuth retainedGuestAuth;
+    private PendingGuestAuth attachedGuestAuth;
+    private boolean guestAuthStartedHere;
+    private final Runnable guestAuthWakeup =
+        () -> runOnUiThread(this::deliverGuestAuth);
 
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
@@ -116,6 +129,11 @@ public final class AccountActivity extends Activity {
         page.addView(GlassDetails.skeletonCard(this, "正在加载账号"), row());
         enterPage("loading");
         submit(() -> {}, null);
+        if (retainedGuestAuth != null && retainedGuestAuth.isActive()) {
+            attachedGuestAuth = retainedGuestAuth;
+            guestAuthStartedHere = false;
+            attachedGuestAuth.attach(guestAuthWakeup);
+        }
         if (retainedAvatarSave != null && retainedAvatarSave.isActive()) {
             attachedAvatarSave = retainedAvatarSave;
             avatarSaveStartedHere = false;
@@ -128,6 +146,23 @@ public final class AccountActivity extends Activity {
             retainedAvatarSave = null;
             showToast("头像保存结果未能确认，请查看当前头像，避免重复选择。");
         }
+    }
+
+    /** Show the retained guest-auth outcome exactly once (#602). */
+    private void deliverGuestAuth() {
+        PendingGuestAuth pending = attachedGuestAuth;
+        if (pending == null || isDestroyed() || isFinishing()) return;
+        if (!pending.tryConsume()) return;
+        if (retainedGuestAuth == pending) retainedGuestAuth = null;
+        String message = pending.message();
+        if (message != null) showToast(message);
+        // The instance that submitted re-renders from its own
+        // callback; a recreated page may have read the session
+        // before the write landed and be showing the form, so on
+        // success refresh once more to the real session. A failure
+        // keeps the form already on screen, with the result above.
+        if (pending.succeeded() && !guestAuthStartedHere)
+            enqueue(() -> {}, null);
     }
 
     /** Show the retained avatar-save outcome exactly once (#485). */
@@ -180,6 +215,13 @@ public final class AccountActivity extends Activity {
         if (attachedAvatarSave != null) attachedAvatarSave.detach(avatarSaveWakeup);
         if (isFinishing() && retainedAvatarSave == attachedAvatarSave)
             retainedAvatarSave = null;
+        // Same for the guest-auth outcome (#602): it stays retained
+        // for the recreated instance; leaving for good drops it, so
+        // a stale notice cannot pop up on the next visit (whose own
+        // session re-read shows the real state either way).
+        if (attachedGuestAuth != null) attachedGuestAuth.detach(guestAuthWakeup);
+        if (isFinishing() && retainedGuestAuth == attachedGuestAuth)
+            retainedGuestAuth = null;
         io.execute(store::close);
         io.shutdown();
         super.onDestroy();
@@ -209,13 +251,27 @@ public final class AccountActivity extends Activity {
 
         addButton(registration ? "注册并登录" : "登录", true, v -> {
             if (busy) return;
+            // An operation submitted before recreation may still be
+            // running; a second submit would race its write (and a
+            // duplicate registration) while its outcome is pending.
+            if (retainedGuestAuth != null && retainedGuestAuth.isActive()) {
+                showToast("正在处理，请稍候。");
+                return;
+            }
             String userInput = username.getText().toString();
             Editable passwordText = password.getText();
             char[] passwordInput = new char[passwordText.length()];
             passwordText.getChars(0, passwordText.length(), passwordInput, 0);
             final String nickInput = nickname == null ? null : nickname.getText().toString();
             passwordText.clear();
-            submit(() -> {
+            // Retain the outcome (#602) so rotation during the write
+            // cannot strand the recreated page on this form.
+            PendingGuestAuth pending = new PendingGuestAuth();
+            retainedGuestAuth = pending;
+            attachedGuestAuth = pending;
+            guestAuthStartedHere = true;
+            pending.attach(guestAuthWakeup);
+            enqueue(() -> {
                 try {
                     if (registration) {
                         store.register(userInput, passwordInput, nickInput);
@@ -225,10 +281,14 @@ public final class AccountActivity extends Activity {
                 } finally {
                     Arrays.fill(passwordInput, '\0');
                 }
-            }, null);
+            }, null, null, pending);
         });
         addButton(registration ? "返回登录" : "还没有账号？注册", false, v -> {
             if (busy) return;
+            if (retainedGuestAuth != null && retainedGuestAuth.isActive()) {
+                showToast("正在处理，请稍候。");
+                return;
+            }
             captureGuestDraft();
             showGuest(!registration);
         });
@@ -352,11 +412,17 @@ public final class AccountActivity extends Activity {
     private int pending;
 
     private void enqueue(Work work, String successMessage) {
-        enqueue(work, successMessage, null);
+        enqueue(work, successMessage, null, null);
     }
 
     private void enqueue(Work work, String successMessage,
                          PendingAvatarSave avatarSave) {
+        enqueue(work, successMessage, avatarSave, null);
+    }
+
+    private void enqueue(Work work, String successMessage,
+                         PendingAvatarSave avatarSave,
+                         PendingGuestAuth guestAuth) {
         pending++;
         busy = true;
         setControlsEnabled(false);
@@ -403,6 +469,8 @@ public final class AccountActivity extends Activity {
             // (#485): whichever instance is alive shows it once,
             // even if this instance was destroyed by rotation.
             if (avatarSave != null) avatarSave.complete(!workFailed, error);
+            // Same retained delivery for guest auth (#602).
+            if (guestAuth != null) guestAuth.complete(!workFailed, error);
             runOnUiThread(() -> {
                 pending--;
                 if (isDestroyed() || isFinishing()) {
@@ -430,7 +498,8 @@ public final class AccountActivity extends Activity {
                 }
                 busy = pending > 0;
                 setControlsEnabled(!busy);
-                if (error != null && avatarSave == null) showToast(error);
+                if (error != null && avatarSave == null && guestAuth == null)
+                    showToast(error);
             });
         });
     }

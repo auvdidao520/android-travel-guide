@@ -515,6 +515,15 @@ jobs:
           java -cp "$classes" com.example.travelguide.accounts.PendingAvatarSaveHostTest
       - name: Check avatar save notice wiring across recreation
         run: python3 tests/test_avatar_save_rotation.py
+      - name: Check guest auth outcome survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/accounts/PendingGuestAuth.java \
+            tests/PendingGuestAuthHostTest.java
+          java -cp "$classes" com.example.travelguide.accounts.PendingGuestAuthHostTest
+      - name: Check guest auth wiring across recreation
+        run: python3 tests/test_guest_auth_rotation.py
       - name: Check guest form draft survives recreation
         run: |
           classes="$(mktemp -d)"
