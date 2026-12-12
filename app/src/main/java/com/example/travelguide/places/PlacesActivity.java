@@ -252,7 +252,7 @@ public final class PlacesActivity extends Activity {
         // the boxes above show the draft, recreation re-runs the
         // committed query without recording it in recent searches again.
         if (pageState.saved) loadSaved();
-        else if (state != null) searchCommitted();
+        else if (state != null) searchCommitted(false);
         else search();
     }
 
@@ -286,7 +286,12 @@ public final class PlacesActivity extends Activity {
                 }).setNegativeButton("不同意", null)
                 .setPositiveButton("同意并搜索", (d, w) -> {
                     AmapGate.grantConsent(this);
-                    searchCommitted();
+                    // This dispatch is the committed query's first
+                    // real submission — it was blocked, not sent,
+                    // before consent — so it earns its recent-search
+                    // entry here (#429). runSearch still records
+                    // only after key/consent/city checks pass (#332).
+                    searchCommitted(true);
                 }).show();
     }
 
@@ -338,11 +343,17 @@ public final class PlacesActivity extends Activity {
      * to recent searches. Category selection always searches
      * immediately, so it is never a draft; align the selected tab with
      * the committed category.
+     *
+     * <p>{@code recordHistory} is true only for the consent dispatch
+     * (#429): that query was committed but never sent while consent
+     * was missing, so sending it now is its first submission and it
+     * belongs in recent searches. Recreation and retry re-send an
+     * already-dispatched query and must not record it again.
      */
-    private void searchCommitted() {
+    private void searchCommitted(boolean recordHistory) {
         try { category = PoiSearch.Category.valueOf(pageState.committedCategory); }
         catch (IllegalArgumentException ignored) { /* keep the restored tab */ }
-        runSearch(pageState.committedCity, pageState.committedKeyword, category, false);
+        runSearch(pageState.committedCity, pageState.committedKeyword, category, recordHistory);
     }
 
     private void runSearch(String wantedCity, String words,
@@ -394,7 +405,7 @@ public final class PlacesActivity extends Activity {
         results.removeAllViews();
         status.setText(reason);
         results.addView(GlassDetails.emptyCard(this, "", "本次没有拿到地点结果。",
-                "重试搜索", v -> searchCommitted()), cardParams());
+                "重试搜索", v -> searchCommitted(false)), cardParams());
     }
 
     private int newRevision() {
