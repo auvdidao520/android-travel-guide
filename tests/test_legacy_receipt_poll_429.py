@@ -23,10 +23,8 @@ CLIENT = (ROOT / 'app/src/main/java/com/example/travelguide/itinerary/'
 
 def method(source, name):
     start = source.index(name)
-    nxt = source.find('\n    private ', start + 1)
-    nxt2 = source.find('\n    static ', start + 1)
-    ends = [n for n in (nxt, nxt2) if n != -1]
-    return source[start:min(ends) if ends else len(source)]
+    end = source.index('\n    }', start)
+    return source[start:end]
 
 
 class LegacyReceiptPoll429(unittest.TestCase):
