@@ -444,6 +444,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.accounts.NicknameDraftHostTest
       - name: Check unsaved nickname draft rides in saved state
         run: python3 tests/test_nickname_draft_restore.py
+      - name: Check pin retry outcome survives note editor recreation
+        run: python3 tests/test_note_pin_retry_restore.py
       - name: Check pending note open survives recreation
         run: |
           classes="$(mktemp -d)"
