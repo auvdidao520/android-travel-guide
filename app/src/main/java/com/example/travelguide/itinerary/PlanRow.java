@@ -20,6 +20,25 @@ record PlanRow(Kind kind, String text) {
     boolean numbered() { return kind == Kind.STOP; }
 
     /**
+     * Row text that identifies the plan for save-state purposes (#192).
+     * Transport rows are excluded: their label is re-derived whenever a
+     * road result lands (路线待查询 -> 高德约 7 分钟, or a label appears
+     * for a leg that had none), and that display update must not flip
+     * 已保存 back to 保存行程 or make the same save look like a new
+     * trip. Stops and tips keep their text — a stop legally named like
+     * a transport label (#113) is still a stop here, by kind.
+     */
+    static String identityText(List<PlanRow> rows) {
+        StringBuilder text = new StringBuilder();
+        for (PlanRow row : rows) {
+            if (row.kind() == Kind.TRANSPORT) continue;
+            if (text.length() > 0) text.append('\n');
+            text.append(row.text());
+        }
+        return text.toString();
+    }
+
+    /**
      * Rows for an applied in-session edit (#148). A transport label is
      * carried over only for a leg the edit never touched -- still adjacent,
      * same direction, both endpoint coordinates unchanged -- exactly the
