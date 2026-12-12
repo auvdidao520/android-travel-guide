@@ -3,6 +3,7 @@ package com.example.travelguide.places;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -20,6 +21,7 @@ import com.amap.api.maps.model.LatLngBounds;
 import com.amap.api.maps.model.BitmapDescriptorFactory;
 import com.amap.api.maps.model.MarkerOptions;
 import java.util.ArrayList;
+import java.util.List;
 
 import com.example.travelguide.itinerary.ItineraryActivity;
 import com.example.travelguide.itinerary.ItineraryRoute;
@@ -41,6 +43,43 @@ public final class PlacesMapActivity extends Activity {
     private boolean resumed;
     private ArrayList<String> names, labels, ids;
     private double[] coords;
+
+    /**
+     * The one way in: every entry (places list/detail, notebook pin) builds
+     * the same extras, so a saved place keeps its id and plannable-coordinate
+     * flag whichever door it came through (#171). Only coordinate-bearing
+     * places are pinned; returns null when none remain. The flag is
+     * routeStop() != null, so demo/invalid stops stay unplannable.
+     */
+    static Intent intent(Context context, List<Place> places) {
+        ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
+        ArrayList<String> labels = new ArrayList<>();
+        ArrayList<double[]> coordinates = new ArrayList<>();
+        ArrayList<Boolean> real = new ArrayList<>();
+        if (places != null) for (Place place : places) {
+            if (place == null || !place.hasCoordinates()) continue;
+            names.add(place.name);
+            ids.add(place.id);
+            labels.add(place.demo ? "本地示例" : place.address);
+            coordinates.add(new double[]{place.longitude, place.latitude});
+            real.add(place.routeStop() != null);
+        }
+        if (names.isEmpty()) return null;
+        double[] points = new double[names.size() * 2];
+        boolean[] routeCoordinates = new boolean[names.size()];
+        for (int i = 0; i < names.size(); i++) {
+            points[i * 2] = coordinates.get(i)[0];
+            points[i * 2 + 1] = coordinates.get(i)[1];
+            routeCoordinates[i] = real.get(i);
+        }
+        return new Intent(context, PlacesMapActivity.class)
+            .putStringArrayListExtra("names", names)
+            .putStringArrayListExtra("ids", ids)
+            .putStringArrayListExtra("labels", labels)
+            .putExtra("coordinates", points)
+            .putExtra(REAL_COORDINATES, routeCoordinates)
+            .putExtra("configured", AmapGate.hasConfiguredKey(context));
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
