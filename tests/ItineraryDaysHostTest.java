@@ -160,7 +160,7 @@ public final class ItineraryDaysHostTest {
         // leg must reach the canvas, while the cross-day original legs
         // must not.
         var scheduledRoads = new ItineraryRoads();
-        scheduledRoads.show(trip);
+        scheduledRoads.show(sameDay);
         var sameDayWalk = new RouteEstimate.Result(420, List.of(List.of(
             new RouteEstimate.Point(30.1, 120.1), new RouteEstimate.Point(30.3, 120.3))));
         check(scheduledRoads.receive(sameDay.get(0), RouteEstimate.Mode.WALK, sameDayWalk)

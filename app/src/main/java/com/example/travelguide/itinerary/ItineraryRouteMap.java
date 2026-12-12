@@ -39,6 +39,7 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     private RouteEstimate.Mode mode = RouteEstimate.Mode.WALK;
     private TextureMapView mapView;
     private ItineraryRoute route;
+    private List<RouteEstimate.Segment> shownSegments = List.of();
     private boolean resumed, ready, closed;
     private final Runnable timeout = () -> {
         if (!ready && !closed) stateText("地图尚未加载，可先编辑下方站点。");
@@ -126,10 +127,19 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         }
     }
 
-    void show(ItineraryRoute next) {
-        if (closed || next == null || route == next) return;
+    /**
+     * Segments are the exact legs the road query offers (same-day
+     * neighbours with a saved layout); the map registers those, never
+     * the original route adjacency, or valid same-day geometry would
+     * be discarded on arrival (#210). Re-rendering the same route and
+     * legs is a no-op so results never refit the camera.
+     */
+    void show(ItineraryRoute next, List<RouteEstimate.Segment> segments) {
+        if (closed || next == null) return;
+        if (route == next && shownSegments.equals(segments)) return;
         route = next;
-        roads.show(next);
+        shownSegments = List.copyOf(segments);
+        roads.show(segments);
         modeControls.setVisibility(roads.legCount() > 0 ? View.VISIBLE : View.GONE);
         roadStatus.setVisibility(modeControls.getVisibility());
         if (mapView == null) startMap();

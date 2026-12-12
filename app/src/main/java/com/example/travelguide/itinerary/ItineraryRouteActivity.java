@@ -389,11 +389,14 @@ public final class ItineraryRouteActivity extends Activity {
             itemSpace.topMargin = dp(i == 0 ? 16 : 0);
             rows.addView(item, itemSpace);
         }
-        map.show(route);
-        // Read-only with an unreadable layout offers no leg at all
-        // instead of falling back to cross-day original pairs (#195).
-        estimate.show(route, readOnly && scheduleDays == null
-            ? java.util.List.of() : RouteEstimate.segments(route, scheduleDays), !saving);
+        // One leg list for both the query panel and the map: same-day
+        // neighbours with a saved layout, and no leg at all when the
+        // layout is unreadable instead of falling back to cross-day
+        // original pairs (#195, #210).
+        java.util.List<RouteEstimate.Segment> roadLegs = readOnly && scheduleDays == null
+            ? java.util.List.of() : RouteEstimate.segments(route, scheduleDays);
+        map.show(route, roadLegs);
+        estimate.show(route, roadLegs, !saving);
         if (!rowsEntered) {
             rowsEntered = true;
             TravelUi.enterStagger(rows);

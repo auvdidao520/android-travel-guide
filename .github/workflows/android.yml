@@ -92,6 +92,25 @@ jobs:
             tests/ItineraryDaysHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.ItineraryDaysHostTest
+      - name: Check itinerary road geometry registry
+        run: |
+          # Same pinned, checksum-verified JSON-java test JAR as above.
+          json_jar="$(mktemp -d)/json-20240303.jar"
+          curl -fsSL -o "$json_jar" \
+            https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $json_jar" \
+            | sha256sum -c -
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -cp "$json_jar" -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
+            app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
+            app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryRoads.java \
+            tests/ItineraryRoadsHostTest.java
+          java -cp "$classes:$json_jar" \
+            com.example.travelguide.itinerary.ItineraryRoadsHostTest
       - name: Check trip map preview handoff
         run: |
           # TripMapPreview/PlanTripClient pull in org.json; reuse the pinned,
