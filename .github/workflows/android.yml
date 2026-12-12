@@ -613,5 +613,7 @@ jobs:
           java -cp "$classes" com.example.travelguide.places.PinLabelsHostTest
       - name: Check late notebook launch waits for profile page
         run: python3 tests/test_profile_notes_deferred.py
+      - name: Check day date picker covers the model year range
+        run: python3 tests/test_days_picker_range.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
