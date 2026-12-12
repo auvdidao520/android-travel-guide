@@ -1,5 +1,6 @@
 package com.example.travelguide.itinerary;
 
+import java.util.Calendar;
 import java.util.List;
 
 /**
@@ -111,6 +112,24 @@ public final class HistoryDetail {
         if (stopNames == null || stopNames.isEmpty()) return "";
         String chain = String.join(" → ", stopNames);
         return chain.equals(headline(title, stopNames)) ? "" : chain;
+    }
+
+    /**
+     * Date pattern for list/preview labels (#671): trips on the same
+     * month, day and time in different years rendered identically,
+     * yet each card directly opens/exports its own record. Outside
+     * the current year the label carries the full year (as the notes
+     * list already does); inside it the caller's shorter pattern
+     * stands. The record id and timestamp are untouched.
+     */
+    public static String datePattern(long createdAt, long now,
+                                     String sameYearPattern) {
+        Calendar then = Calendar.getInstance();
+        then.setTimeInMillis(createdAt);
+        Calendar current = Calendar.getInstance();
+        current.setTimeInMillis(now);
+        return then.get(Calendar.YEAR) == current.get(Calendar.YEAR)
+            ? sameYearPattern : "yyyy年M月d日 HH:mm";
     }
 
     public static HistoryDetail of(String title, String dateLabel, boolean demo,
