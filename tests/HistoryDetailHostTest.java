@@ -135,6 +135,51 @@ public final class HistoryDetailHostTest {
         check("edited empty body stated", "（这份行程没有保存正文。）",
             editedEmpty.body);
 
+        // Issue #687: with a saved day layout the detail stop chain
+        // must follow the schedule, not the original route order:
+        // 灵隐寺 moved to day 2 must not sit between day 1's 西湖
+        // and 龙井村. The stored title and snapshot stay untouched;
+        // an untitled trip's headline follows schedule order too,
+        // and a scheduled trip whose layout cannot be read labels
+        // its chain as the original order instead of implying it
+        // is the current arrangement.
+        HistoryDetail grouped = HistoryDetail.of(
+            "杭州三站", "12月3日 09:30", false, "原始正文", "",
+            List.of("西湖", "灵隐寺", "龙井村"), true, false,
+            List.of("第 1 天", "第 2 天"),
+            List.of(List.of("西湖", "龙井村"), List.of("灵隐寺")));
+        check("grouped chain by day",
+            "第 1 天：西湖 → 龙井村\n第 2 天：灵隐寺", grouped.stopChain);
+        check("grouped title kept", "杭州三站", grouped.title);
+        check("grouped body untouched", "原始正文", grouped.body);
+        HistoryDetail groupedUntitled = HistoryDetail.of(
+            " ", "12月3日 09:30", false, "正文", "",
+            List.of("西湖", "灵隐寺", "龙井村"), true, false,
+            List.of("第 1 天", "第 2 天"),
+            List.of(List.of("西湖", "龙井村"), List.of("灵隐寺")));
+        check("grouped untitled headline schedule order",
+            "西湖 → 龙井村 → 灵隐寺", groupedUntitled.title);
+        check("grouped untitled chain shown",
+            "第 1 天：西湖 → 龙井村\n第 2 天：灵隐寺",
+            groupedUntitled.stopChain);
+        HistoryDetail groupedEmptyDay = HistoryDetail.of(
+            "杭州三站", "12月3日 09:30", false, "正文", "",
+            List.of("西湖"), true, false,
+            List.of("第 1 天", "第 2 天"),
+            List.of(List.of("西湖"), List.of()));
+        check("grouped empty day stated",
+            "第 1 天：西湖\n第 2 天：（无站点）", groupedEmptyDay.stopChain);
+        HistoryDetail scheduledNoLayout = HistoryDetail.of(
+            "杭州三站", "12月3日 09:30", false, "正文", "",
+            List.of("西湖", "灵隐寺", "龙井村"), true, false,
+            List.of(), List.of());
+        check("scheduled unreadable chain original",
+            "西湖 → 灵隐寺 → 龙井村", scheduledNoLayout.stopChain);
+        if (!scheduledNoLayout.caption.contains("站点为原始顺序"))
+            throw new AssertionError(
+                "scheduled unreadable caption: " + scheduledNoLayout.caption);
+        cases++;
+
         // Issue #324: a finished load must not keep saying it is still
         // loading. Failure and missing are distinct terminal states;
         // only the temporary failure offers an in-page retry.
