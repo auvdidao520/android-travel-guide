@@ -600,6 +600,14 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryPendingExport.java \
             tests/HistoryPendingExportHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryPendingExportHostTest
+      - name: Check history import outcome survives recreation
+        run: |
+          python3 tests/test_history_import_rotation.py
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/HistoryPendingImport.java \
+            tests/HistoryPendingImportHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.HistoryPendingImportHostTest
       - name: Check history visible record survives recreation
         run: |
           classes="$(mktemp -d)"
