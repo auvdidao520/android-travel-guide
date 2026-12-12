@@ -197,6 +197,7 @@ final class PlanTripClientHostTest {
         truncated202WaitingBodyRecoversOnOriginalReceipt(false);
         truncated202WaitingBodyRecoversOnOriginalReceipt(true);
         truncated200DraftBodyIsTerminal();
+        latin1Terminal200IsInvalidReplyNotTransient();
         terminalStatusIsNotRetried(410);
         terminalStatusIsNotRetried(502);
         // Issue #126: terminal 502s are classified by the server's error
@@ -1047,6 +1048,48 @@ final class PlanTripClientHostTest {
                 "stage stays started after the draft, stage=" + request.stage());
         } finally {
             releaseStaleGet.countDown();
+            server.stop(0);
+        }
+    }
+
+
+    /** Issue #619: the status GET already answered a terminal 200, but
+     *  its body carries non-ASCII text transcoded to Latin-1 while
+     *  labelled UTF-8. That is a damaged reply like a structurally
+     *  broken draft, not a transient network fault: poll must surface
+     *  INVALID_REPLY at once instead of letting AsyncPlanTrip repoll
+     *  the finished receipt until the whole-request deadline. A
+     *  Latin-1 waiting 202 body stays awaiting (#168). */
+    private static void latin1Terminal200IsInvalidReplyNotTransient() throws Exception {
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] body = (gets.incrementAndGet() == 1
+                ? roadDraft().replace("\"notes\":[]", "\"notes\":[\"caf\u00e9\"]")
+                : "{\"state\":\"awaiting_reply\",\"note\":\"caf\u00e9\"}")
+                .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+            exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+            exchange.sendResponseHeaders(gets.get() == 1 ? 200 : 202, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        try {
+            var client = new PlanTripClient(endpoint(server), true);
+            long deadline = System.nanoTime() + 60_000_000_000L;
+            OvsaClient.Failure failure = null;
+            try {
+                client.poll(twoStops(), "Bearer test", deadline, stage -> { });
+            } catch (OvsaClient.Failure caught) {
+                failure = caught;
+            }
+            check(failure != null && failure.problem == OvsaClient.Problem.INVALID_REPLY
+                    && failure.status == 200,
+                "issue 619: Latin-1 terminal 200 is INVALID_REPLY, got "
+                    + (failure == null ? "no failure" : failure.problem + "/" + failure.status));
+            check(gets.get() == 1, "issue 619: terminal 200 polled once, got " + gets.get());
+            check(client.poll(twoStops(), "Bearer test", deadline, stage -> { }).draft() == null,
+                "issue 619: unreadable waiting 202 stays awaiting (#168)");
+        } finally {
             server.stop(0);
         }
     }
