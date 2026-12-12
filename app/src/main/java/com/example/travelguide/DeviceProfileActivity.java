@@ -440,7 +440,9 @@ public final class DeviceProfileActivity extends Activity {
                 for (NotesStore.Note note : all) {
                     if (rows.size() >= ProfilePreview.RECENT_LIMIT) break;
                     rows.add(ProfilePreview.note(note.id, note.title, note.body,
-                        note.pin == null ? null : note.pin.label,
+                        // Received notes keep their place as text only
+                        // (receivedPlace), never as a local pin (#262).
+                        note.pin == null ? note.receivedPlace : note.pin.label,
                         DateFormat.format("M月d日", note.updatedAt).toString(),
                         note.imported));
                     String id = note.id;
