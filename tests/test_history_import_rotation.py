@@ -1,0 +1,43 @@
+"""Issue #450: importing a history trip and rotating while the file
+is read swallowed the result -- finishTransfer only notified the
+destroyed instance. The outcome must be retained (HistoryPendingImport,
+mirroring the note import #400), saved-state must mark the pending
+import, and the recreated page must receive it exactly once without
+re-running the import. Source wiring check; the delivery rules are
+host-tested in HistoryPendingImportHostTest.
+"""
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+ACTIVITY = (ROOT / 'app/src/main/java/com/example/travelguide/itinerary/'
+            'ItineraryHistoryActivity.java').read_text(encoding='utf-8')
+
+
+class HistoryImportRotation(unittest.TestCase):
+    def test_outcome_is_retained_not_sent_to_destroyed_instance(self):
+        self.assertIn('HistoryPendingImport', ACTIVITY)
+        self.assertIn('retainedHistoryImport', ACTIVITY)
+        import_copy = ACTIVITY[ACTIVITY.index('private void importCopy('):]
+        import_copy = import_copy[:import_copy.index('\n    private void writeExport(')]
+        self.assertIn('.complete(', import_copy,
+                      'import records its outcome in the retained holder')
+        self.assertNotIn('finishTransfer(status, imported)', import_copy,
+                         'import outcome no longer goes only to the old instance')
+
+    def test_pending_import_rides_in_saved_state(self):
+        self.assertIn('PENDING_HISTORY_IMPORT', ACTIVITY)
+        save = ACTIVITY[ACTIVITY.index('protected void onSaveInstanceState('):]
+        self.assertIn('PENDING_HISTORY_IMPORT', save,
+                      'recreation knows an import outcome is still owed')
+
+    def test_recreated_page_receives_and_detaches(self):
+        self.assertIn('deliverHistoryImportOutcome', ACTIVITY)
+        self.assertIn('.detach(', ACTIVITY,
+                      'destroyed instance stops receiving wakeups')
+        self.assertIn('导入结果未能确认', ACTIVITY,
+                      'process death says unconfirmed instead of guessing')
+
+
+if __name__ == '__main__':
+    unittest.main()
