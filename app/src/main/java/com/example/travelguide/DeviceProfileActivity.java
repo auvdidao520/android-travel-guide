@@ -396,7 +396,7 @@ public final class DeviceProfileActivity extends Activity {
                     if (rows.size() >= ProfilePreview.RECENT_LIMIT) break;
                     rows.add(ProfilePreview.history(entry.id, entry.title,
                         DateFormat.format("M月d日 HH:mm", entry.createdAt).toString(),
-                        entry.demo, entry.snapshot, entry.preferences));
+                        entry.demo, entry.snapshot, entry.preferences, entry.routeEdited()));
                     long id = entry.id;
                     boolean hasRoute = entry.hasRoute();
                     historyDirect.put(Long.toString(id), new Direct("打开行程", () -> {

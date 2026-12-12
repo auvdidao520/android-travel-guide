@@ -310,6 +310,9 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         /** Whether this trip opens as an editable map itinerary. */
         public boolean hasRoute() { return route != null; }
 
+        /** Whether the route was edited after saving; the snapshot stays original. */
+        public boolean routeEdited() { return routeEdited; }
+
         ItineraryExchange.Trip forExchange() throws ItineraryExchange.BadFile {
             return forExchange(Set.of());
         }
