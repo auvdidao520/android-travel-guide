@@ -34,10 +34,16 @@ public final class ItineraryHistoryActivity extends Activity {
     private static final String PENDING_EXPORT = "history_pending_export";
     private static final String LOADED_OLDEST_ID = "history_loaded_oldest_id";
     private static final String LOADED_OLDEST_CREATED_AT = "history_loaded_oldest_created_at";
+    private static final String HELD_EXPORT = "history_held_export";
+    private static final String HELD_EXPORT_FAILED = "history_held_export_failed";
     private boolean legacy, importingOrExporting, loadingOlder;
     private List<DeviceItineraryStore.Entry> shown;
     private int shownTotal = -1;
     private byte[] pendingExport;
+    // A prepared export (or its failure) waiting for this page to come
+    // back to the front before the picker/notice may show (#242).
+    private final HistoryExportGate exportGate = new HistoryExportGate();
+    private boolean heldExportFailed;
     private LinearLayout list;
     private ScrollView scrollView;
     private Set<Long> scheduled = Collections.emptySet();
@@ -54,6 +60,11 @@ public final class ItineraryHistoryActivity extends Activity {
             pendingExport = state.getByteArray(PENDING_EXPORT);
             restoredOldestId = state.getLong(LOADED_OLDEST_ID, -1);
             restoredOldestCreatedAt = state.getLong(LOADED_OLDEST_CREATED_AT);
+            heldExportFailed = state.getBoolean(HELD_EXPORT_FAILED);
+            // A handoff held when the process died is still owed on
+            // resume; without this the restored payload would block
+            // every later import/export with no picker ever showing.
+            if (state.getBoolean(HELD_EXPORT)) exportGate.prepared();
         }
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
@@ -72,7 +83,22 @@ public final class ItineraryHistoryActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        exportGate.resumed();
         refresh();
+        // Back on the history page: a picker/notice held while another
+        // trip was open may show now, exactly once (#242).
+        if (exportGate.consumeHeldOnResume()) {
+            if (pendingExport != null) launchExportPicker();
+            else if (heldExportFailed) {
+                heldExportFailed = false;
+                notifyUser("不能导出此行程，原记录未更改。");
+            }
+        }
+    }
+
+    @Override protected void onPause() {
+        exportGate.paused();
+        super.onPause();
     }
 
     private void refresh() {
@@ -219,8 +245,16 @@ public final class ItineraryHistoryActivity extends Activity {
             card.addView(content);
             LinearLayout headline = new LinearLayout(this);
             headline.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            // Stored titles join stops with " · "; show them as a stop chain.
-            headline.addView(TravelUi.text(this, item.title.replace(" · ", " → "),
+            // Arrows go between structured stops only (#240): a stop
+            // name containing " · " keeps it, and a title without stop
+            // data is shown as stored.
+            java.util.List<String> stopNames = null;
+            if (item.route != null) {
+                stopNames = new ArrayList<>();
+                for (ItineraryRoute.Stop stop : item.route.stops()) stopNames.add(stop.name);
+            }
+            headline.addView(TravelUi.text(this,
+                HistoryDetail.headline(item.title, stopNames),
                 17, TravelUi.INK, true), new LinearLayout.LayoutParams(0, -2, 1));
             android.widget.TextView chevron = TravelUi.text(this, "›", 22, TravelUi.SECONDARY, false);
             chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -394,20 +428,31 @@ public final class ItineraryHistoryActivity extends Activity {
             runOnUiThread(() -> {
                 if (!active()) return;
                 importingOrExporting = false;
+                // The user may have opened another trip while this was
+                // preparing: hold the picker (or the failure notice)
+                // until the history page is in front again instead of
+                // dropping it over the new page (#242).
+                boolean launchNow =
+                    exportGate.prepared() == HistoryExportGate.Decision.LAUNCH;
                 if (prepared == null) {
-                    notifyUser("不能导出此行程，原记录未更改。");
+                    if (launchNow) notifyUser("不能导出此行程，原记录未更改。");
+                    else heldExportFailed = true;
                     return;
                 }
                 pendingExport = prepared;
-                Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("application/json").putExtra(Intent.EXTRA_TITLE, "旅行行程.json");
-                try { startActivityForResult(picker, PICK_EXPORT); }
-                catch (ActivityNotFoundException | SecurityException unavailable) {
-                    pendingExport = null;
-                    notifyUser("无法打开系统文件选择器。");
-                }
+                if (launchNow) launchExportPicker();
             });
         });
+    }
+
+    private void launchExportPicker() {
+        Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/json").putExtra(Intent.EXTRA_TITLE, "旅行行程.json");
+        try { startActivityForResult(picker, PICK_EXPORT); }
+        catch (ActivityNotFoundException | SecurityException unavailable) {
+            pendingExport = null;
+            notifyUser("无法打开系统文件选择器。");
+        }
     }
 
     @Override protected void onActivityResult(int request, int outcome, Intent result) {
@@ -487,6 +532,10 @@ public final class ItineraryHistoryActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         if (pendingExport != null) state.putByteArray(PENDING_EXPORT, pendingExport);
+        // Held = prepared but not yet launched; a picker already
+        // showing is not held, its result clears the payload instead.
+        state.putBoolean(HELD_EXPORT, exportGate.held());
+        state.putBoolean(HELD_EXPORT_FAILED, heldExportFailed);
         if (!legacy) {
             // Keep the expanded range across recreation (#239): save the
             // oldest loaded trip as the boundary; before the first

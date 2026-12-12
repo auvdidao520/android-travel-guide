@@ -22,6 +22,7 @@ import com.example.travelguide.accounts.AccountActivity;
 import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.accounts.ProfileCard;
 import com.example.travelguide.itinerary.DeviceItineraryStore;
+import com.example.travelguide.itinerary.ItineraryDetailActivity;
 import com.example.travelguide.itinerary.ItineraryHistoryActivity;
 import com.example.travelguide.itinerary.ItineraryRouteActivity;
 import com.example.travelguide.notes.NotesStore;
@@ -412,12 +413,15 @@ public final class DeviceProfileActivity extends Activity {
                     if (rows.size() >= ProfilePreview.RECENT_LIMIT) break;
                     rows.add(ProfilePreview.history(entry.id, entry.title,
                         DateFormat.format("M月d日 HH:mm", entry.createdAt).toString(),
-                        entry.demo, entry.snapshot, entry.preferences));
+                        entry.demo, entry.snapshot, entry.preferences, entry.routeEdited()));
                     long id = entry.id;
                     boolean hasRoute = entry.hasRoute();
+                    DeviceItineraryStore.Entry selected = entry;
                     historyDirect.put(Long.toString(id), new Direct("打开行程", () -> {
                         if (hasRoute) startActivity(ItineraryRouteActivity.open(this, id));
-                        else open(ItineraryHistoryActivity.class, null);
+                        // Route-less records open their own detail page;
+                        // the list would drop the selection (#267).
+                        else startActivity(ItineraryDetailActivity.open(this, selected, false, false));
                     }));
                 }
                 historySection = ProfilePreview.Section.of(rows, false);
@@ -429,11 +433,14 @@ public final class DeviceProfileActivity extends Activity {
             ProfilePreview.Section savedSection;
             Map<String, Direct> savedDirect = new HashMap<>();
             try {
-                // Exact total; forNotebook() drops coordinate-less places (#172).
-                places = Integer.toString(SavedPlaceLinks.savedCount(this));
+                // Exact total and newest previews from one snapshot
+                // read, so they cannot straddle a concurrent save
+                // (#172, #260).
+                SavedPlaceLinks.SavedSnapshot snapshot =
+                    SavedPlaceLinks.savedSnapshot(this, ProfilePreview.RECENT_LIMIT);
+                places = Integer.toString(snapshot.total);
                 List<ProfilePreview.Row> rows = new ArrayList<>();
-                for (SavedPlaceLinks.SavedPreview place
-                        : SavedPlaceLinks.recentSaved(this, ProfilePreview.RECENT_LIMIT)) {
+                for (SavedPlaceLinks.SavedPreview place : snapshot.recent) {
                     rows.add(ProfilePreview.saved(place.id, place.name, place.category,
                         place.address, place.description));
                     String id = place.id;

@@ -152,7 +152,7 @@ public final class ItineraryDaysActivity extends Activity {
         LinearLayout dayHead = new LinearLayout(this);
         dayHead.setGravity(android.view.Gravity.CENTER_VERTICAL);
         dayHead.addView(TravelUi.text(this,
-            day.name + (day.date == null ? "" : " · " + chineseDate(day.date)),
+            day.name + (day.date == null ? "" : " · " + ItineraryDays.dateLabel(day.date)),
             17, TravelUi.INK, true), new LinearLayout.LayoutParams(0, -2, 1));
         Button edit = control("编辑名称和日期", v -> editDay(index));
         edit.setTextSize(13);
@@ -233,10 +233,6 @@ public final class ItineraryDaysActivity extends Activity {
         content.addView(card, params);
     }
 
-    private static String chineseDate(LocalDate date) {
-        return date.getMonthValue() + "月" + date.getDayOfMonth() + "日";
-    }
-
     private void editDay(int index) {
         ItineraryDays.Day old = index < 0 ? null : draft.days.get(index);
         boolean frozen = old != null && old.stopIds.stream().anyMatch(original.visited::contains);
@@ -249,7 +245,7 @@ public final class ItineraryDaysActivity extends Activity {
         name.setText(old == null ? "第 " + (draft.days.size() + 1) + " 天" : old.name);
         editor.addView(name);
         LocalDate[] date = {old == null ? null : old.date};
-        Button choose = button(date[0] == null ? "选择日期（可选）" : chineseDate(date[0]), null);
+        Button choose = button(date[0] == null ? "选择日期（可选）" : ItineraryDays.dateLabel(date[0]), null);
         choose.setEnabled(!frozen);
         choose.setOnClickListener(v -> {
             LocalDate current = date[0];
@@ -260,7 +256,7 @@ public final class ItineraryDaysActivity extends Activity {
             }
             new DatePickerDialog(this, (picker, year, month, day) -> {
                 date[0] = LocalDate.of(year, month + 1, day);
-                choose.setText(chineseDate(date[0]));
+                choose.setText(ItineraryDays.dateLabel(date[0]));
             }, current.getYear(), current.getMonthValue() - 1, current.getDayOfMonth()).show();
         });
         editor.addView(choose);
@@ -294,7 +290,7 @@ public final class ItineraryDaysActivity extends Activity {
         List<Integer> targets = new ArrayList<>();
         for (int i = 0; i < draft.days.size(); i++) if (i != source) {
             ItineraryDays.Day target = draft.days.get(i);
-            labels.add((i + 1) + ". " + target.name + (target.date == null ? "" : " · " + chineseDate(target.date)));
+            labels.add((i + 1) + ". " + target.name + (target.date == null ? "" : " · " + ItineraryDays.dateLabel(target.date)));
             targets.add(i);
         }
         new AlertDialog.Builder(this).setTitle("移动 " + stop.name)

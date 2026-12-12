@@ -6,7 +6,10 @@ are truncated to 120 and invalid entries are skipped one by one. The pin cap
 must not cap the candidate list (issue #263),
 and the preview workflow must trigger on both notebook entry files.
 
-The profile's saved-places total must not reuse that capped candidate list:
+The profile's saved-places total and recent previews come from one
+snapshot read (issue #260: two reads could straddle a concurrent save
+and show a total of 2 above 3 previews), and that total must not reuse
+the capped candidate list:
 with 101 or 104 saved places it reported 100 while the saved list showed
 101/104 (issue #172). The count must come from the same uncapped
 PlaceStore.list() the saved list renders, coordinates filter included in
@@ -69,23 +72,24 @@ class SavedPlaceLinks(unittest.TestCase):
 
     def test_profile_saved_count_not_capped_by_notebook_candidates(self):
         refresh = re.search(r'private void refreshCounts\(\).*?\n    }', PROFILE, re.S).group(0)
-        self.assertIn('SavedPlaceLinks.savedCount(this)', refresh)
+        self.assertIn('SavedPlaceLinks.savedSnapshot(this, ProfilePreview.RECENT_LIMIT)', refresh)
         self.assertNotIn('forNotebook(this).size()', refresh)
         # Same uncapped source the saved list renders (store.list()), so
         # 101/104 saved places count as 101/104, not the 100-pin cap; and
         # no coordinates filter, which the saved list does not apply either.
         self.assertIn('List<Place> marks = store.list();', PLACES)
-        body = re.search(r'int savedCount\(.*?\n    }', LINKS, re.S).group(0)
-        self.assertIn('return db.list().size();', body)
+        body = re.search(r'SavedSnapshot savedSnapshot\(.*?\n    }', LINKS, re.S).group(0)
+        self.assertIn('List<Place> all = db.list();', body)
+        self.assertIn('all.size()', body)
         self.assertNotIn('100', body)
         self.assertNotIn('hasCoordinates', body)
 
     def test_saved_load_failure_clears_skeletons_and_offers_retry(self):
         # The catch branch must not only set the status text (#194).
         load = re.search(r'private void loadSaved\(\).*?\n    }', PLACES, re.S).group(0)
-        self.assertIn('deliver(token, this::savedLoadFailed)', load)
+        self.assertIn('deliver(token, () -> savedLoadFailed(token))', load)
         self.assertNotIn('status.setText("无法读取本账号标记点。")', load)
-        failed = re.search(r'private void savedLoadFailed\(\).*?\n    }', PLACES, re.S).group(0)
+        failed = re.search(r'private void savedLoadFailed\(int token\).*?\n    }', PLACES, re.S).group(0)
         # Loading placeholders end, failure is stated, retry re-reads in place.
         self.assertIn('results.removeAllViews();', failed)
         self.assertIn('status.setText("无法读取本账号标记点。");', failed)
@@ -127,6 +131,20 @@ class SavedPlaceLinks(unittest.TestCase):
         self.assertIn('.putStringArrayListExtra("labels", labels)', body)
         self.assertIn('.putExtra("coordinates", points)', body)
         self.assertIn('.putExtra("configured", AmapGate.hasConfiguredKey(context))', body)
+
+    def test_profile_saved_total_and_recent_share_one_snapshot(self):
+        # Issue #260: the total and the recent previews were two
+        # separate reads, so a save landing between them showed a
+        # total of 2 above 3 previews. One snapshot call must derive
+        # both from a single store list.
+        refresh = re.search(r'private void refreshCounts\(\).*?\n    }', PROFILE, re.S).group(0)
+        self.assertIn('SavedPlaceLinks.savedSnapshot(this, ProfilePreview.RECENT_LIMIT)', refresh)
+        self.assertNotIn('SavedPlaceLinks.savedCount(this)', refresh)
+        self.assertNotIn('SavedPlaceLinks.recentSaved(this', refresh)
+        body = re.search(r'SavedSnapshot savedSnapshot\(.*?\n    }', LINKS, re.S).group(0)
+        self.assertEqual(1, body.count('new PlaceStore('))
+        self.assertEqual(1, body.count('db.list()'))
+        self.assertIn('all.size()', body)
 
 
 if __name__ == '__main__':

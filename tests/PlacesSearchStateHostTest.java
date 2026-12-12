@@ -186,6 +186,31 @@ public final class PlacesSearchStateHostTest {
         equal(false, gate.accepts(afterDestroy));
         cases++;
 
+        // Issue #246: planner entry follows the loading state.
+        PlacesSearchState loading = PlacesSearchState.initial("SIGHT", false);
+        equal(true, loading.plannerEntryEnabled());
+        int pending = loading.beginQuery();
+        equal(false, loading.plannerEntryEnabled());
+        // A superseded query settling does not settle the current one.
+        int current = loading.beginQuery();
+        loading.finishQuery(pending);
+        equal(false, loading.plannerEntryEnabled());
+        // Settling the current query (even with zero results, which is
+        // the only case that may say 没有可选地点) re-enables the entry.
+        loading.finishQuery(current);
+        equal(true, loading.plannerEntryEnabled());
+        cases++;
+
+        // A terminal state reached without a query response (no key,
+        // no consent, empty city) settles the entry too, so it cannot
+        // stay disabled forever.
+        PlacesSearchState terminal = PlacesSearchState.initial("SIGHT", false);
+        int blocked = terminal.beginQuery();
+        equal(false, terminal.plannerEntryEnabled());
+        terminal.finishQuery(blocked);
+        equal(true, terminal.plannerEntryEnabled());
+        cases++;
+
         System.out.println("PASS_PLACES_SEARCH_STATE (" + cases + " cases)");
     }
 
