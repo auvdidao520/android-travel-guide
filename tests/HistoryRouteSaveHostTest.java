@@ -37,7 +37,27 @@ public final class HistoryRouteSaveHostTest {
         equal(HistoryRouteSave.Decision.CONFLICT,
             HistoryRouteSave.decide(false, null, oldRoute, newRoute));
 
+        // Issue #444: a real conflict (baseline A, stored B, proposed C,
+        // all different) must not be reported as retryable -- retrying
+        // with baseline A can never write. The message must say the
+        // route changed elsewhere, the edit is kept unsaved on this
+        // page, and the user must reopen to see B before re-applying C;
+        // it must never promise that a plain retry will save.
+        String conflict = HistoryRouteSave.failureMessage(true);
+        check(conflict != null && conflict.contains("已被其他编辑更新"), "conflict named");
+        check(conflict.contains("未保存") && conflict.contains("重新打开"), "conflict keeps edit, asks reopen");
+        check(!conflict.contains("请重试"), "conflict never promises retry");
+        // A transient storage failure keeps the retryable wording.
+        String transientFailure = HistoryRouteSave.failureMessage(false);
+        check(transientFailure != null && transientFailure.contains("请重试"), "transient stays retryable");
+        check(!transientFailure.equals(conflict), "conflict and transient differ");
+
         System.out.println("PASS_HISTORY_ROUTE_SAVE " + assertions + " assertions");
+    }
+
+    private static void check(boolean passed, String label) {
+        if (!passed) throw new AssertionError(label);
+        assertions++;
     }
 
     private static void equal(Object expected, Object actual) {

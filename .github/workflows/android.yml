@@ -651,5 +651,7 @@ jobs:
         run: python3 tests/test_profile_notes_deferred.py
       - name: Check day date picker covers the model year range
         run: python3 tests/test_days_picker_range.py
+      - name: Check history route conflict is not retryable
+        run: python3 tests/test_history_route_conflict.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
