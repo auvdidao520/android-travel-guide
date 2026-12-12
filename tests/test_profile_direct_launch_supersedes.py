@@ -53,7 +53,7 @@ class ProfileDirectLaunchSupersedes(unittest.TestCase):
                         notes.index('pendingLaunches.claimLaunch();'))
 
     def test_history_direct_action_claims_before_starting(self):
-        block = re.search(r'historyDirect\.put\(.*?\}\));', PROFILE, re.S).group(0)
+        block = re.search(r'historyDirect\.put\(.*?\}\)\);', PROFILE, re.S).group(0)
         self.assertIn('pendingLaunches.claimLaunch();', block)
         self.assertLess(block.index('pendingLaunches.claimLaunch();'),
                         block.index('startActivity('))
