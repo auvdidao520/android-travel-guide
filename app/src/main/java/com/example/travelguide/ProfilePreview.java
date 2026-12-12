@@ -69,6 +69,29 @@ public final class ProfilePreview {
         }
     }
 
+    /** How a 「在地图查看」 tap on a saved preview ended (issue #259). */
+    public enum SavedMapOutcome { OPEN, REMOVED, READ_FAILED }
+
+    /**
+     * A transient storage read failure must not be reported as the
+     * place having been removed: only a successful read that finds
+     * no coordinate-bearing entry is REMOVED, a failed read is
+     * READ_FAILED so the user can retry, and a found entry opens.
+     */
+    public static SavedMapOutcome savedMapOutcome(boolean readFailed, boolean found) {
+        if (readFailed) return SavedMapOutcome.READ_FAILED;
+        return found ? SavedMapOutcome.OPEN : SavedMapOutcome.REMOVED;
+    }
+
+    /** Toast for a non-opening outcome; null when the map opens. */
+    public static String savedMapMessage(SavedMapOutcome outcome) {
+        switch (outcome) {
+            case REMOVED: return "这个地点已不在本机收藏中。";
+            case READ_FAILED: return "暂时无法读取收藏，请重试。";
+            default: return null;
+        }
+    }
+
     /** One expanded row per section; tapping the open row collapses it. */
     public static String toggle(String expandedId, String tappedId) {
         return tappedId != null && tappedId.equals(expandedId) ? null : tappedId;
@@ -99,6 +122,10 @@ public final class ProfilePreview {
         String summary = (imported ? "收到的游记 · " : "") + dateLabel
             + (pinLabel == null || pinLabel.trim().isEmpty() ? "" : " · " + pinLabel.trim());
         String detail = body == null || body.trim().isEmpty() ? "（没有正文）" : body.trim();
+        // Expanded preview shows the saved place as plain text (#262);
+        // a received note's place is not a local pin link.
+        if (pinLabel != null && !pinLabel.trim().isEmpty())
+            detail = pinLabel.trim() + "\n\n" + detail;
         return new Row(id, fallback(title, "未命名游记"), summary, detail);
     }
 

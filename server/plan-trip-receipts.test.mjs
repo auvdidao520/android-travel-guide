@@ -31,9 +31,9 @@ async function scenario(t, options = {}) {
   const url = 'http://127.0.0.1:' + bridge.server.address().port;
   return {
     events, bridge, url,
-    start: (authorization, body = request, signal, road) => fetch(url + '/api/plan-trip', {
+    start: (authorization, body = request, signal, road, prefer = 'respond-async') => fetch(url + '/api/plan-trip', {
       method: 'POST', body: JSON.stringify(body), signal,
-      headers: { 'content-type': 'application/json', prefer: 'respond-async', ...(authorization && { authorization }),
+      headers: { 'content-type': 'application/json', prefer, ...(authorization && { authorization }),
         ...(road && { 'x-travel-route-evidence': road }) },
     }),
     status: (authorization, method = 'GET') => fetch(url + '/api/plan-trip/status', {
@@ -816,4 +816,27 @@ test('native task stop does not preempt an accepted draft still enriching roads'
   const done = await finished(s, original);
   assert.equal(done.status, 200);
   assert.ok((await done.json()).draft);
+});
+
+test('Prefer list carrying respond-async alongside other preferences is still async (#212)', async (t) => {
+  // RFC 7240: Prefer is a list and preference names are case-insensitive.
+  // An unimplemented companion preference (wait=10) is ignored, not a
+  // reason to reject the supported road-evidence protocol.
+  for (const prefer of ['respond-async, wait=10', 'wait=10, respond-async', 'Respond-Async']) {
+    const s = await scenario(t);
+    const authorization = key();
+    await expect(s.start(authorization, roadRequest, undefined, 'amap-v5-parts', prefer), 202, waiting);
+    assert.equal(s.events.length, 1, prefer);
+    await expect(s.status(authorization), 202, waiting);
+  }
+  // Without the async token the road header is still rejected, and a
+  // merely similar token does not count as respond-async.
+  for (const prefer of ['wait=10', 'respond-asyncx']) {
+    const s = await scenario(t);
+    const authorization = key();
+    await expect(s.start(authorization, roadRequest, undefined, 'amap-v5-parts', prefer),
+      400, { error: 'invalid_trip_route_evidence' });
+    assert.equal(s.events.length, 0, prefer);
+    await expect(s.status(authorization), 404, { error: 'trip_receipt_unknown' });
+  }
 });

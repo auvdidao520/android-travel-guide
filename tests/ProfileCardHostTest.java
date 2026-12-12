@@ -54,6 +54,20 @@ public final class ProfileCardHostTest {
         ProfileCard emoji = ProfileCard.of("🚲骑手", "rider", false);
         check("emoji glyph", "🚲", emoji.glyph);
 
+        // Issue #235: a transient account-read failure is not a logout.
+        // It must not reuse the signed-out card (未登录/登录）; it offers
+        // a retry instead and carries no previous account's identity.
+        ProfileCard unavailable = ProfileCard.unavailable();
+        check("unavailable signedIn", false, unavailable.signedIn);
+        check("unavailable flag", true, unavailable.unavailable);
+        check("guest not unavailable", false, guest.unavailable);
+        check("photo not unavailable", false, photo.unavailable);
+        if ("未登录".equals(unavailable.title) || "登录".equals(unavailable.action))
+            throw new AssertionError("unavailable must differ from signed out: "
+                + unavailable.title + "/" + unavailable.action);
+        check("unavailable action", "重试", unavailable.action);
+        check("unavailable photo", false, unavailable.showPhoto);
+
         System.out.println("ProfileCardHostTest: " + cases + " cases passed");
     }
 

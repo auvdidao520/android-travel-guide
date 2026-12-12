@@ -53,6 +53,7 @@ public final class DeviceProfileActivity extends Activity {
     private TextView profileSubtitle;
     private TextView profileAction;
     private Bitmap shownAvatar;
+    private boolean profileUnavailable;
     private final LinearLayout[] previewBodies =
         new LinearLayout[ProfilePreview.Kind.values().length];
     private final String[] expandedIds =
@@ -60,6 +61,7 @@ public final class DeviceProfileActivity extends Activity {
     private TextView historyCount;
     private TextView placesCount;
     private TextView notesCount;
+    private final ProfileLaunchGate notesLaunch = new ProfileLaunchGate();
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -144,7 +146,12 @@ public final class DeviceProfileActivity extends Activity {
                 TravelUi.fill(TravelUi.BLUE, dp(20)), TravelUi.fill(TravelUi.WHITE, dp(20))));
         profileAction.setClickable(true);
         profileAction.setFocusable(true);
-        profileAction.setOnClickListener(v -> open(AccountActivity.class, v));
+        profileAction.setOnClickListener(v -> {
+            // Read-failure card (#235): retry the read in place instead
+            // of sending a still-signed-in user to the login entry.
+            if (profileUnavailable) refreshProfile();
+            else open(AccountActivity.class, v);
+        });
         profile.addView(profileAction, new LinearLayout.LayoutParams(-2, -2));
         profile.setClickable(true);
         profile.setFocusable(true);
@@ -413,7 +420,7 @@ public final class DeviceProfileActivity extends Activity {
             ProfilePreview.Section savedSection;
             Map<String, Direct> savedDirect = new HashMap<>();
             try {
-                // Exact total; forNotebook() is the capped pin-candidate list (#172).
+                // Exact total; forNotebook() drops coordinate-less places (#172).
                 places = Integer.toString(SavedPlaceLinks.savedCount(this));
                 List<ProfilePreview.Row> rows = new ArrayList<>();
                 for (SavedPlaceLinks.SavedPreview place
@@ -440,7 +447,9 @@ public final class DeviceProfileActivity extends Activity {
                 for (NotesStore.Note note : all) {
                     if (rows.size() >= ProfilePreview.RECENT_LIMIT) break;
                     rows.add(ProfilePreview.note(note.id, note.title, note.body,
-                        note.pin == null ? null : note.pin.label,
+                        // Received notes keep their place as text only
+                        // (receivedPlace), never as a local pin (#262).
+                        note.pin == null ? note.receivedPlace : note.pin.label,
                         DateFormat.format("M月d日", note.updatedAt).toString(),
                         note.imported));
                     String id = note.id;
@@ -470,13 +479,19 @@ public final class DeviceProfileActivity extends Activity {
     private void openSavedOnMap(String id) {
         links.execute(() -> {
             Intent map = null;
+            boolean readFailed = false;
             try { map = SavedPlaceLinks.openMap(this, id); }
-            catch (Exception ignored) { /* An invalid or removed pin is not opened. */ }
+            catch (Exception failed) { readFailed = true; }
             Intent target = map;
+            // A transient read failure is not a removal (issue #259):
+            // only a successful read with no hit says 已不在收藏.
+            ProfilePreview.SavedMapOutcome outcome =
+                ProfilePreview.savedMapOutcome(readFailed, target != null);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                if (target != null) startActivity(target);
-                else Toast.makeText(this, "这个地点已不在本机收藏中。", Toast.LENGTH_SHORT).show();
+                if (outcome == ProfilePreview.SavedMapOutcome.OPEN) startActivity(target);
+                else Toast.makeText(this, ProfilePreview.savedMapMessage(outcome),
+                        Toast.LENGTH_SHORT).show();
             });
         });
     }
@@ -500,6 +515,10 @@ public final class DeviceProfileActivity extends Activity {
 
     /** Notebook entry, optionally straight into one note (issue #64). */
     private void openNotes(String noteId, View trigger) {
+        // The per-record action passes no trigger to disable, so gate
+        // the launch itself: a double tap while pins load must not
+        // stack two notebook pages (issue #258).
+        if (!notesLaunch.tryBegin()) return;
         if (trigger != null) trigger.setEnabled(false);
         links.execute(() -> {
             Intent notes = new Intent(this, TravelNotesActivity.class);
@@ -507,6 +526,7 @@ public final class DeviceProfileActivity extends Activity {
             try { TravelNotesActivity.withSavedPins(notes, SavedPlaceLinks.forNotebook(this)); }
             catch (Exception ignored) { /* Notebook still opens without pins. */ }
             runOnUiThread(() -> {
+                notesLaunch.finish();
                 if (isFinishing() || isDestroyed()) return;
                 if (trigger != null) trigger.setEnabled(true);
                 startActivityForResult(notes, NOTE_SCREEN);
@@ -520,17 +540,7 @@ public final class DeviceProfileActivity extends Activity {
                 || !TravelNotesActivity.ACTION_VIEW_PIN.equals(
                     data.getStringExtra(TravelNotesActivity.EXTRA_RESULT_ACTION))) return;
         String id = data.getStringExtra(TravelNotesActivity.EXTRA_PIN_ID);
-        links.execute(() -> {
-            Intent map = null;
-            try { map = SavedPlaceLinks.openMap(this, id); }
-            catch (Exception ignored) { /* An invalid or removed pin is not opened. */ }
-            Intent target = map;
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                if (target != null) startActivity(target);
-                else Toast.makeText(this, "这个地点已不在本机收藏中。", Toast.LENGTH_SHORT).show();
-            });
-        });
+        openSavedOnMap(id);
     }
 
     /** Reads the active account off-thread and renders its card state. */
@@ -548,9 +558,10 @@ public final class DeviceProfileActivity extends Activity {
                     card = ProfileCard.of(null, null, false);
                 }
             } catch (RuntimeException unreadable) {
-                // A broken account store must not blank the page; the
-                // signed-out card still offers the login entry.
-                card = ProfileCard.of(null, null, false);
+                // A broken account store must not blank the page, and a
+                // transient read failure is not a logout (#235): show
+                // the unavailable card with a retry, never 未登录/登录.
+                card = ProfileCard.unavailable();
             }
             Bitmap loaded = avatar;
             ProfileCard state = card;
@@ -559,10 +570,12 @@ public final class DeviceProfileActivity extends Activity {
                     if (loaded != null) loaded.recycle();
                     return;
                 }
+                profileUnavailable = state.unavailable;
                 profileTitle.setText(state.title);
                 profileSubtitle.setText(state.subtitle);
                 profileAction.setText(state.action);
-                profileAction.setContentDescription(state.signedIn ? "账户资料" : "登录");
+                profileAction.setContentDescription(state.unavailable ? "重试读取账号"
+                        : state.signedIn ? "账户资料" : "登录");
                 avatarGlyph.setText(state.glyph);
                 if (state.showPhoto && loaded != null) {
                     avatarPhoto.setImageBitmap(loaded);
