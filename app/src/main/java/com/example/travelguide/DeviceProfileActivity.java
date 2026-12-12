@@ -5,16 +5,21 @@ import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.Bitmap;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import com.example.travelguide.accounts.AccountActivity;
+import com.example.travelguide.accounts.AccountStore;
+import com.example.travelguide.accounts.ProfileCard;
 import com.example.travelguide.itinerary.DeviceItineraryStore;
 import com.example.travelguide.itinerary.ItineraryHistoryActivity;
 import com.example.travelguide.notes.NotesStore;
@@ -35,6 +40,12 @@ import java.util.concurrent.Executors;
 public final class DeviceProfileActivity extends Activity {
     private static final int NOTE_SCREEN = 95;
     private final ExecutorService links = Executors.newSingleThreadExecutor();
+    private TextView avatarGlyph;
+    private ImageView avatarPhoto;
+    private TextView profileTitle;
+    private TextView profileSubtitle;
+    private TextView profileAction;
+    private Bitmap shownAvatar;
     private TextView historyCount;
     private TextView placesCount;
     private TextView notesCount;
@@ -63,6 +74,7 @@ public final class DeviceProfileActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         refreshCounts();
+        refreshProfile();
     }
 
     /** Lake-gradient cover (~220dp) with hill colour blocks; glass profile card straddles its foot. */
@@ -84,27 +96,49 @@ public final class DeviceProfileActivity extends Activity {
         LinearLayout profile = new LinearLayout(this);
         profile.setGravity(Gravity.CENTER_VERTICAL);
         profile.setPadding(dp(18), dp(14), dp(14), dp(14));
-        TextView avatar = TravelUi.text(this, "旅", 22, TravelUi.BLUE, true);
-        avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(TravelUi.fill(TravelUi.PALE_BLUE, dp(28)));
+        // Starts as the signed-out card; refreshProfile() swaps in the real
+        // account (issue #60) so a signed-in nickname/avatar is shown and
+        // signing out leaves no trace of the previous account.
+        FrameLayout avatar = new FrameLayout(this);
+        avatarGlyph = TravelUi.text(this, "旅", 22, TravelUi.BLUE, true);
+        avatarGlyph.setGravity(Gravity.CENTER);
+        avatarGlyph.setBackground(TravelUi.fill(TravelUi.PALE_BLUE, dp(28)));
+        avatarGlyph.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        avatar.addView(avatarGlyph, new FrameLayout.LayoutParams(-1, -1));
+        avatarPhoto = new ImageView(this);
+        avatarPhoto.setContentDescription("账号头像");
+        avatarPhoto.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        avatarPhoto.setBackground(TravelUi.fill(TravelUi.PALE_BLUE, dp(28)));
+        avatarPhoto.setClipToOutline(true);
+        avatarPhoto.setVisibility(View.GONE);
+        avatar.addView(avatarPhoto, new FrameLayout.LayoutParams(-1, -1));
         profile.addView(avatar, new LinearLayout.LayoutParams(dp(56), dp(56)));
         LinearLayout words = TravelUi.column(this);
         words.setPadding(dp(14), 0, dp(10), 0);
-        words.addView(TravelUi.text(this, "未登录", 17, TravelUi.INK, true));
-        TextView notice = TravelUi.text(this, "行程和游记保存在此设备，无需登录。",
+        profileTitle = TravelUi.text(this, "未登录", 17, TravelUi.INK, true);
+        profileTitle.setMaxLines(1);
+        profileTitle.setEllipsize(TextUtils.TruncateAt.END);
+        words.addView(profileTitle);
+        profileSubtitle = TravelUi.text(this, "行程和游记保存在此设备，无需登录。",
                 13, TravelUi.SECONDARY, false);
-        notice.setPadding(0, dp(3), 0, 0);
-        words.addView(notice);
+        profileSubtitle.setPadding(0, dp(3), 0, 0);
+        profileSubtitle.setMaxLines(2);
+        profileSubtitle.setEllipsize(TextUtils.TruncateAt.END);
+        words.addView(profileSubtitle);
         profile.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView login = TravelUi.text(this, "登录", 15, TravelUi.WHITE, true);
-        login.setGravity(Gravity.CENTER);
-        login.setPadding(dp(18), dp(10), dp(18), dp(10));
-        login.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
+        profileAction = TravelUi.text(this, "登录", 15, TravelUi.WHITE, true);
+        profileAction.setGravity(Gravity.CENTER);
+        profileAction.setPadding(dp(18), dp(10), dp(18), dp(10));
+        profileAction.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
                 TravelUi.fill(TravelUi.BLUE, dp(20)), TravelUi.fill(TravelUi.WHITE, dp(20))));
-        login.setClickable(true);
-        login.setFocusable(true);
-        login.setOnClickListener(v -> open(AccountActivity.class, v));
-        profile.addView(login, new LinearLayout.LayoutParams(-2, -2));
+        profileAction.setClickable(true);
+        profileAction.setFocusable(true);
+        profileAction.setOnClickListener(v -> open(AccountActivity.class, v));
+        profile.addView(profileAction, new LinearLayout.LayoutParams(-2, -2));
+        profile.setClickable(true);
+        profile.setFocusable(true);
+        profile.setContentDescription("账户资料");
+        profile.setOnClickListener(v -> open(AccountActivity.class, v));
 
         View glass = TravelUi.glassWrap(this, hero, profile, 24);
         FrameLayout.LayoutParams glassParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
@@ -300,6 +334,57 @@ public final class DeviceProfileActivity extends Activity {
         });
     }
 
-    @Override protected void onDestroy() { links.shutdownNow(); super.onDestroy(); }
+    /** Reads the active account off-thread and renders its card state. */
+    private void refreshProfile() {
+        links.execute(() -> {
+            ProfileCard card;
+            Bitmap avatar = null;
+            try (AccountStore store = new AccountStore(this)) {
+                AccountStore.Account account = store.getActiveAccount();
+                if (account != null) {
+                    try { avatar = store.loadAvatar(account.id); }
+                    catch (Exception ignored) { /* Default glyph stands in. */ }
+                    card = ProfileCard.of(account.nickname, account.username, avatar != null);
+                } else {
+                    card = ProfileCard.of(null, null, false);
+                }
+            } catch (RuntimeException unreadable) {
+                // A broken account store must not blank the page; the
+                // signed-out card still offers the login entry.
+                card = ProfileCard.of(null, null, false);
+            }
+            Bitmap loaded = avatar;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    if (loaded != null) loaded.recycle();
+                    return;
+                }
+                profileTitle.setText(card.title);
+                profileSubtitle.setText(card.subtitle);
+                profileAction.setText(card.action);
+                profileAction.setContentDescription(card.signedIn ? "账户资料" : "登录");
+                avatarGlyph.setText(card.glyph);
+                if (card.showPhoto && loaded != null) {
+                    avatarPhoto.setImageBitmap(loaded);
+                    avatarPhoto.setVisibility(View.VISIBLE);
+                    avatarGlyph.setVisibility(View.GONE);
+                } else {
+                    avatarPhoto.setImageBitmap(null);
+                    avatarPhoto.setVisibility(View.GONE);
+                    avatarGlyph.setVisibility(View.VISIBLE);
+                    if (loaded != null) loaded.recycle();
+                }
+                Bitmap previous = shownAvatar;
+                shownAvatar = card.showPhoto ? loaded : null;
+                if (previous != null && previous != shownAvatar) previous.recycle();
+            });
+        });
+    }
+
+    @Override protected void onDestroy() {
+        links.shutdownNow();
+        if (shownAvatar != null) shownAvatar.recycle();
+        super.onDestroy();
+    }
     private int dp(int n) { return TravelUi.dp(this, n); }
 }
