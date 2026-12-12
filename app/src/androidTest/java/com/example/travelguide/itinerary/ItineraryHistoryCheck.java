@@ -55,7 +55,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 report.putString("result", "PASS_SEED_LOGIN");
             } else {
                 checkIsolation();
-                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT PASS_HISTORY_PAGING PASS_READONLY_DAY_ROUTE PASS_SAVE_OPERATION_DEDUPE PASS_SECONDARY_BACK PASS_HISTORY_LOADED_PAGES");
+                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT PASS_HISTORY_PAGING PASS_HISTORY_DATE_ORDER PASS_READONLY_DAY_ROUTE PASS_SAVE_OPERATION_DEDUPE PASS_SECONDARY_BACK PASS_HISTORY_LOADED_PAGES");
             }
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
@@ -126,6 +126,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 context.deleteDatabase(GUEST_TEST_DATABASE);
             }
             checkHistoryPaging(context);
+            checkImportedOldTripsKeepDateOrder(context);
             checkHistoryLoadedPagesRetained(context);
             checkSaveOperationDedupe(context);
             LocalTravelChecks.run(context);
@@ -157,11 +158,11 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             require(firstPage.size() == 60 && firstPage.get(0).id == 62
                     && firstPage.get(59).id == 3,
                 "first page keeps the newest 60");
-            List<DeviceItineraryStore.Entry> older = store.listBefore(firstPage.get(59).id);
+            List<DeviceItineraryStore.Entry> older = store.listBefore(firstPage.get(59));
             require(older.size() == 2 && older.get(0).id == 2 && older.get(1).id == 1
                     && older.get(1).title.equals("trip 1"),
                 "older page reaches the first trip saved");
-            require(store.listBefore(1).isEmpty(), "no page before the oldest trip");
+            require(store.listBefore(older.get(1)).isEmpty(), "no page before the oldest trip");
             DeviceItineraryStore.Entry oldest = store.get(1);
             require(oldest != null && oldest.snapshot.equals("snapshot 1")
                     && ItineraryExchange.decode(ItineraryExchange.encode(oldest.forExchange()))
@@ -170,20 +171,74 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             // Issue #149: refreshing the loaded interval (here ids 2..62)
             // re-reads exactly that interval; a save and a delete meanwhile
             // are reflected once each, with no duplicate or skipped rows.
-            List<DeviceItineraryStore.Entry> loaded = store.listLoadedFrom(2);
+            List<DeviceItineraryStore.Entry> loaded = store.listLoadedFrom(older.get(0));
             require(loaded.size() == 61 && loaded.get(0).id == 62
                     && loaded.get(60).id == 2,
                 "loaded interval re-reads past one page");
             store.save("trip 63", "", "snapshot 63", true);
             store.getWritableDatabase().delete("trips", "id = ?", new String[]{"62"});
-            loaded = store.listLoadedFrom(2);
+            loaded = store.listLoadedFrom(older.get(0));
             require(loaded.size() == 61 && loaded.get(0).id == 63
                     && loaded.get(1).id == 61 && loaded.get(60).id == 2
                     && loaded.stream().mapToLong(e -> e.id).distinct().count() == 61
                     && store.count() == 62,
                 "refresh after save+delete keeps the interval exact");
-            require(store.listLoadedFrom(1).size() == 62,
+            require(store.listLoadedFrom(oldest).size() == 62,
                 "interval anchored at the oldest trip covers all history");
+        } finally {
+            context.deleteDatabase(database);
+        }
+    }
+
+    /**
+     * Issue #200: importing old trips keeps their original dates, so history
+     * must page by that date, not by insertion id. A December save followed
+     * by 60 imported October trips keeps December on the first page; only
+     * the oldest October trip waits behind 「加载更早行程」, with no row
+     * duplicated or skipped across pages and same-timestamp ties stable.
+     */
+    private static void checkImportedOldTripsKeepDateOrder(Context context) throws Exception {
+        String database = "history-date-order-" + System.nanoTime() + ".db";
+        long october = 1_760_000_000_000L, december = 1_765_000_000_000L;
+        try (DeviceItineraryStore store = new DeviceItineraryStore(context, database)) {
+            store.save("december", "", "snapshot december", true);
+            long decemberId = store.list().get(0).id;
+            store.getWritableDatabase().execSQL(
+                "UPDATE trips SET created_at = ? WHERE id = ?",
+                new Object[]{december, decemberId});
+            for (int i = 0; i < 60; i++)
+                store.importCopy(new ItineraryExchange.Trip("october " + i, "",
+                    "snapshot october " + i, true, october + i, false, null));
+            require(store.count() == 61, "import keeps every trip");
+            List<DeviceItineraryStore.Entry> firstPage = store.list();
+            require(firstPage.size() == 60 && firstPage.get(0).id == decemberId
+                    && firstPage.get(0).createdAt == december,
+                "newest original date heads the first page after importing old trips");
+            for (int i = 1; i < firstPage.size(); i++)
+                require(firstPage.get(i - 1).createdAt >= firstPage.get(i).createdAt,
+                    "first page dates descend");
+            List<DeviceItineraryStore.Entry> older = store.listBefore(firstPage.get(59));
+            require(older.size() == 1 && older.get(0).title.equals("october 0"),
+                "older page holds only the oldest imported trip");
+            require(java.util.stream.Stream.concat(firstPage.stream(), older.stream())
+                    .mapToLong(e -> e.id).distinct().count() == 61,
+                "no duplicates or gaps across date-ordered pages");
+            require(store.listLoadedFrom(firstPage.get(59)).size() == 60,
+                "loaded interval refresh keeps the first page (#149)");
+            store.importCopy(new ItineraryExchange.Trip("september", "",
+                "snapshot september", true, october - 1, false, null));
+            require(store.listLoadedFrom(firstPage.get(59)).size() == 60
+                    && store.listBefore(firstPage.get(59)).size() == 2,
+                "an older import stays behind the older page, still reachable");
+            store.importCopy(new ItineraryExchange.Trip("tie first", "",
+                "snapshot tie", true, december + 1, false, null));
+            store.importCopy(new ItineraryExchange.Trip("tie second", "",
+                "snapshot tie", true, december + 1, false, null));
+            List<DeviceItineraryStore.Entry> ties = store.list();
+            require(ties.get(0).title.equals("tie second")
+                    && ties.get(1).title.equals("tie first")
+                    && ties.get(0).id > ties.get(1).id,
+                "same-timestamp trips break ties by id, newest first");
         } finally {
             context.deleteDatabase(database);
         }

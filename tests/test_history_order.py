@@ -1,0 +1,122 @@
+"""Host regression for issue #200: history pages order by the trip's own
+created_at (the date the card badge shows), not by insertion id.
+
+An imported trip keeps its original createdAt, so importing 60 October
+trips after saving a December one must not push December off the first
+page into 「加载更早行程」. The WHERE/ORDER fragments are extracted verbatim
+from DeviceItineraryStore and run against a real SQLite table; this is
+not an Android runtime test.
+"""
+from pathlib import Path
+import re
+import sqlite3
+import unittest
+
+SOURCE = Path(__file__).resolve().parents[1] / (
+    'app/src/main/java/com/example/travelguide/itinerary/DeviceItineraryStore.java')
+JAVA = SOURCE.read_text(encoding='utf-8')
+
+
+def constant(name):
+    match = re.search(rf'{name}\s*=\s*"([^"]*)"', JAVA)
+    assert match, f'DeviceItineraryStore must define {name} for history paging'
+    return match.group(1)
+
+
+ORDER = constant('HISTORY_ORDER')
+OLDER_THAN = constant('OLDER_THAN_CURSOR')
+LOADED_FROM = constant('LOADED_FROM_CURSOR')
+PAGE_SIZE = 60
+OCTOBER = 1_760_000_000_000
+DECEMBER = 1_765_000_000_000
+
+
+class HistoryOrder(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:')
+        self.db.execute(
+            'CREATE TABLE trips (id INTEGER PRIMARY KEY AUTOINCREMENT,'
+            ' title TEXT NOT NULL, created_at INTEGER NOT NULL)')
+
+    def tearDown(self):
+        self.db.close()
+
+    def add(self, title, created_at):
+        return self.db.execute(
+            'INSERT INTO trips (title, created_at) VALUES (?, ?)',
+            (title, created_at)).lastrowid
+
+    def page(self, where=None, args=(), limit=PAGE_SIZE):
+        sql = f'SELECT id, created_at FROM trips'
+        if where:
+            sql += f' WHERE {where}'
+        sql += f' ORDER BY {ORDER} LIMIT {limit}'
+        return self.db.execute(sql, args).fetchall()
+
+    @staticmethod
+    def cursor(row):
+        # (created_at, created_at, id): the composite cursor both fragments take.
+        return (row[1], row[1], row[0])
+
+    def test_imported_old_trips_do_not_evict_recent_from_first_page(self):
+        december = self.add('december', DECEMBER)
+        october = [self.add(f'october {i}', OCTOBER + i) for i in range(60)]
+        first = self.page()
+        self.assertEqual(PAGE_SIZE, len(first))
+        self.assertEqual(december, first[0][0],
+                         'newest original date heads the first page')
+        self.assertEqual([row[1] for row in first],
+                         sorted((row[1] for row in first), reverse=True))
+        older = self.page(OLDER_THAN, self.cursor(first[-1]))
+        self.assertEqual([october[0]], [row[0] for row in older],
+                         '「加载更早」 holds only the oldest October trip')
+        seen = [row[0] for row in first + older]
+        self.assertEqual(61, len(seen))
+        self.assertEqual(61, len(set(seen)), 'no duplicates across pages')
+
+    def test_same_timestamp_ties_break_by_id_without_gaps(self):
+        ids = [self.add(f'tie {i}', OCTOBER) for i in range(5)]
+        first = self.page(limit=2)
+        second = self.page(OLDER_THAN, self.cursor(first[-1]), limit=2)
+        third = self.page(OLDER_THAN, self.cursor(second[-1]), limit=2)
+        self.assertEqual(list(reversed(ids)),
+                         [row[0] for row in first + second + third])
+
+    def test_loaded_interval_refresh_keeps_anchor_and_newer_only(self):
+        december = self.add('december', DECEMBER)
+        for i in range(60):
+            self.add(f'october {i}', OCTOBER + i)
+        first = self.page()
+        anchor = first[-1]
+        loaded = self.page(LOADED_FROM, self.cursor(anchor), limit=10_000)
+        self.assertEqual([row[0] for row in first], [row[0] for row in loaded],
+                         'refresh re-reads exactly the loaded interval (#149)')
+        newer = self.add('newer save', DECEMBER + 1)
+        september = self.add('imported september', OCTOBER - 1)
+        loaded = self.page(LOADED_FROM, self.cursor(anchor), limit=10_000)
+        self.assertEqual(newer, loaded[0][0], 'a save meanwhile joins the interval')
+        self.assertEqual(december, loaded[1][0])
+        self.assertEqual(anchor[0], loaded[-1][0], 'oldest loaded trip is kept')
+        self.assertNotIn(september, [row[0] for row in loaded],
+                         'an older import stays behind 「加载更早」')
+        older = self.page(OLDER_THAN, self.cursor(anchor))
+        self.assertEqual(september, older[-1][0],
+                         'the older import is still reachable by paging')
+
+
+class ImportRefresh(unittest.TestCase):
+    def test_import_reloads_first_page_in_date_order(self):
+        # Refreshing from the loaded-interval anchor would hide a just
+        # imported trip older than everything shown (even when the whole
+        # history fits one page) behind 「加载更早」; an import instead
+        # reloads the date-ordered first page.
+        activity = (SOURCE.parent / 'ItineraryHistoryActivity.java').read_text(
+            encoding='utf-8')
+        finish = re.search(r'private void finishTransfer\(.*?\n    }',
+                           activity, re.S).group(0)
+        self.assertIn('shown = null;', finish)
+        self.assertLess(finish.index('shown = null;'), finish.index('refresh()'))
+
+
+if __name__ == '__main__':
+    unittest.main()

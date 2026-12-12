@@ -27,6 +27,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.itinerary.PlannablePlacesHostTest
       - name: Check notebook map entry keeps place plannable
         run: python3 tests/test_saved_place_links.py
+      - name: Check history pages order by original trip date
+        run: python3 tests/test_history_order.py
       - name: Check Amap route URI contract
         run: |
           classes="$(mktemp -d)"
