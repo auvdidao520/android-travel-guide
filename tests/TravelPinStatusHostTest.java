@@ -116,6 +116,50 @@ public final class TravelPinStatusHostTest {
         equal(false, TravelPinStatus.importInFlight());
         cases++;
 
+        // Issue #483: two coordinate-bearing pins loaded, the SDK
+        // drew only one (null marker). The list still shows both, so
+        // the status line must say one pin is not drawn and offer a
+        // redraw — not keep the normal hint. A complete redraw
+        // restores the hint; a read failure still wins over the draw
+        // state, and a fresh read clears the shortfall.
+        TravelPinStatus partial = new TravelPinStatus();
+        partial.mapReady();
+        partial.loadStarted();
+        partial.loadSucceeded();
+        partial.markersDrawn(1, 2);
+        equal(true, partial.drawRetryable());
+        equal(true, partial.retryable());
+        if (!partial.text().contains("1 个收藏点暂时没画出来")
+                || !partial.text().contains("重新绘制"))
+            throw new AssertionError("partial draw text: " + partial.text());
+        cases++;
+        partial.markersDrawn(2, 2);
+        equal(false, partial.drawRetryable());
+        equal(false, partial.retryable());
+        if (!partial.text().contains("长按地图可添加标记"))
+            throw new AssertionError("complete draw hint: " + partial.text());
+        cases++;
+        partial.markersDrawn(0, 2);
+        equal(true, partial.drawRetryable());
+        partial.loadStarted();
+        equal(false, partial.drawRetryable());
+        if (!partial.text().contains("正在读取"))
+            throw new AssertionError("re-read text: " + partial.text());
+        partial.loadFailed();
+        equal(false, partial.drawRetryable());
+        equal(true, partial.retryable());
+        if (!partial.text().contains("读取本机标记点失败"))
+            throw new AssertionError("read failure wins: " + partial.text());
+        cases++;
+        // No coordinate-bearing pins: nothing undrawn, normal hint.
+        TravelPinStatus none = new TravelPinStatus();
+        none.mapReady();
+        none.loadSucceeded();
+        none.markersDrawn(0, 0);
+        equal(false, none.retryable());
+        cases++;
+
+
         System.out.println("TravelPinStatusHostTest: " + cases + " cases passed");
     }
 
