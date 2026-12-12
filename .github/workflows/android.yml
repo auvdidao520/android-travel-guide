@@ -435,6 +435,8 @@ jobs:
             app/src/main/java/com/example/travelguide/ProfilePreview.java \
             tests/ProfilePreviewHostTest.java
           java -cp "$classes" com.example.travelguide.ProfilePreviewHostTest
+      - name: Check profile history total and previews share one snapshot
+        run: python3 tests/test_profile_history_snapshot.py
       - name: Check unsaved nickname survives profile re-render
         run: |
           classes="$(mktemp -d)"
