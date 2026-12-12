@@ -128,55 +128,23 @@ final class PendingPhotoImport {
         return new Attach(photos, discarded);
     }
 
-    /** Outcome of dropping copies whose content is already in the draft. */
-    static final class ContentDedup {
-        /** New copies to attach, in pick order. */
-        final ArrayList<String> kept;
-        /** Copies already present; their files must be cleaned up. */
-        final ArrayList<String> duplicates;
-
-        ContentDedup(ArrayList<String> kept, ArrayList<String> duplicates) {
-            this.kept = kept;
-            this.duplicates = duplicates;
-        }
-    }
-
     /**
-     * Drop freshly copied photos whose content fingerprint already exists
-     * in the draft or earlier in this batch (#220). Re-picking the same
-     * source file in a later picker round mints a new internal id, so id
-     * de-duplication alone saved it twice; the private copy's content is
-     * the identity that survives re-picking, and no source URI is kept.
-     * A copy with an unknown (null/blank) fingerprint is kept: missing
-     * evidence must not discard a photo the user picked.
+     * Whether one freshly copied photo's content is already present
+     * (in the draft or kept earlier in this batch), checked as the
+     * copy lands. Re-picking the same source file in a later picker
+     * round mints a new internal id, so the private copy's content
+     * fingerprint is the identity that survives re-picking (#220),
+     * and no source URI is kept. Checked per copy, as the
+     * copy lands (#352). The import loop must ask per copy, before
+     * the copy spends a free slot: de-duplicating only after the
+     * loop stopped at the slot cap meant a duplicate picked first
+     * spent the last slot and a later new photo was never read.
+     * An unknown (null/blank) fingerprint is not a duplicate.
      */
-    static ContentDedup dropAlreadyInDraft(List<String> draftFingerprints,
-                                           List<String> addedIds,
-                                           List<String> addedFingerprints) {
-        HashSet<String> present = new HashSet<>();
-        if (draftFingerprints != null) {
-            for (String fingerprint : draftFingerprints) {
-                if (fingerprint != null && !fingerprint.trim().isEmpty()) {
-                    present.add(fingerprint);
-                }
-            }
-        }
-        ArrayList<String> kept = new ArrayList<>();
-        ArrayList<String> duplicates = new ArrayList<>();
-        if (addedIds != null) {
-            for (int i = 0; i < addedIds.size(); i++) {
-                String id = addedIds.get(i);
-                if (id == null) continue;
-                String fingerprint = addedFingerprints != null
-                        && i < addedFingerprints.size() ? addedFingerprints.get(i) : null;
-                if (fingerprint != null && !fingerprint.trim().isEmpty()
-                        && !present.add(fingerprint)) {
-                    duplicates.add(id);
-                } else {
-                    kept.add(id);
-                }
-            }
-        }
-        return new ContentDedup(kept, duplicates);
+    static boolean alreadyPresent(java.util.Set<String> presentFingerprints,
+                                  String fingerprint) {
+        return presentFingerprints != null && fingerprint != null
+                && !fingerprint.trim().isEmpty()
+                && presentFingerprints.contains(fingerprint);
     }
 }

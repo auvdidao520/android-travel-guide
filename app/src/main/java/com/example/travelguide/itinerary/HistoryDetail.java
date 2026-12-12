@@ -9,6 +9,29 @@ import java.util.List;
  * preferences only when saved, route actions only for route trips.
  */
 public final class HistoryDetail {
+    /**
+     * Terminal states of reading one device trip by id (#324). A load
+     * that finished without a record is never still "loading": a
+     * temporary store failure is retryable in place, a record that is
+     * no longer there is stated as missing.
+     */
+    public enum LoadState {
+        LOADING("正在读取这份行程…", false),
+        FAILED("这份行程暂时读取失败。", true),
+        MISSING("这份行程已不在本机记录中。", false);
+
+        private final String message;
+        private final boolean retryable;
+
+        LoadState(String message, boolean retryable) {
+            this.message = message;
+            this.retryable = retryable;
+        }
+
+        public String message() { return message; }
+        public boolean retryable() { return retryable; }
+    }
+
     public final String title;
     public final String caption;
     public final String body;

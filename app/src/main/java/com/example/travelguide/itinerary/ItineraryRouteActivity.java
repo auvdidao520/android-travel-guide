@@ -251,6 +251,9 @@ public final class ItineraryRouteActivity extends Activity {
             // Fail closed: if the day-layout check itself fails, do not offer
             // edits the trigger may reject; map/directions/visits still work.
             boolean scheduled = true;
+            // A read failure before the trip itself is in hand is not a
+            // route-less record (#353): its coordinates may be intact.
+            boolean readFailed = false;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 found = store.get(id);
                 if (found != null && found.route != null) {
@@ -277,17 +280,23 @@ public final class ItineraryRouteActivity extends Activity {
                         }
                     }
                 }
-            } catch (RuntimeException ignored) { /* Do not present unknown progress as empty. */ }
+            } catch (RuntimeException failed) {
+                /* Do not present unknown progress as empty. */
+                readFailed = found == null;
+            }
             DeviceItineraryStore.Entry result = found;
+            boolean loadFailed = readFailed;
             Set<String> progress = read;
             java.util.List<ItineraryRoute.Stop> schedule = order;
             ItineraryDays days = layoutDays;
             boolean frozen = scheduled;
             runOnUiThread(() -> {
                 if (!active()) return;
-                if (result == null || result.route == null) {
+                HistoryRouteLoad.Outcome outcome = HistoryRouteLoad.decide(
+                    loadFailed, result != null && result.route != null);
+                if (outcome != HistoryRouteLoad.Outcome.SHOW_ROUTE) {
                     map.setVisibility(android.view.View.GONE);
-                    status.setText("没有可编辑的坐标。原始行程仍可在历史页查看。");
+                    status.setText(HistoryRouteLoad.message(outcome));
                     return;
                 }
                 entry = result;
@@ -335,6 +344,13 @@ public final class ItineraryRouteActivity extends Activity {
             ? java.util.List.of() : RouteEstimate.segments(route, scheduleDays);
         java.util.Map<String, RouteEstimate.Segment> timelineLegs =
             RouteEstimate.timelineLegs(roadLegs);
+        // One label set for pins and timeline nodes (#356): under a
+        // saved layout it follows the days, not the original route
+        // order the rows happen to list in; an unreadable layout
+        // claims no number.
+        java.util.Map<String, String> labels = ItineraryDays.stopLabels(
+            route, scheduleDays,
+            originalDraft == null && readOnly && scheduleDays == null);
         // Vertical stop timeline inside the sheet: node + connector per stop.
         for (int i = 0; i < route.stops().size(); i++) {
             int index = i;
@@ -343,8 +359,10 @@ public final class ItineraryRouteActivity extends Activity {
             LinearLayout item = new LinearLayout(this);
             LinearLayout rail = TravelUi.column(this);
             rail.setGravity(Gravity.CENTER_HORIZONTAL);
-            TextView node = TravelUi.text(this, marked && !dirty ? "✓" : String.valueOf(i + 1),
-                13, marked && !dirty ? TravelUi.WHITE : TravelUi.BLUE, true);
+            String label = labels.getOrDefault(stop.id, "?");
+            TextView node = TravelUi.text(this, marked && !dirty ? "✓" : label,
+                label.length() > 1 ? 11 : 13,
+                marked && !dirty ? TravelUi.WHITE : TravelUi.BLUE, true);
             node.setGravity(Gravity.CENTER);
             node.setBackground(TravelUi.fill(
                 marked && !dirty ? TravelUi.BLUE : 0x99d9ecec, dp(14)));
@@ -363,7 +381,7 @@ public final class ItineraryRouteActivity extends Activity {
             LinearLayout content = TravelUi.column(this);
             LinearLayout heading = new LinearLayout(this);
             heading.setGravity(Gravity.CENTER_VERTICAL);
-            heading.addView(TravelUi.text(this, (i + 1) + ". " + stop.name + (marked && !dirty ? " · 已到访" : ""),
+            heading.addView(TravelUi.text(this, label + ". " + stop.name + (marked && !dirty ? " · 已到访" : ""),
                 17, TravelUi.INK, true),
                 new LinearLayout.LayoutParams(0, -2, 1));
             if (progress != null && !dirty) {
@@ -428,7 +446,7 @@ public final class ItineraryRouteActivity extends Activity {
             itemSpace.topMargin = dp(i == 0 ? 16 : 0);
             rows.addView(item, itemSpace);
         }
-        map.show(route, roadLegs);
+        map.show(route, roadLegs, labels);
         estimate.show(route, roadLegs, !saving);
         if (!rowsEntered) {
             rowsEntered = true;

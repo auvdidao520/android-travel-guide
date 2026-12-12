@@ -5,7 +5,9 @@ import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.content.Intent;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.InputFilter;
+import android.text.TextWatcher;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -26,6 +28,7 @@ import java.util.concurrent.Executors;
 public final class ItineraryDaysActivity extends Activity {
     private static final String TRIP = "day_trip";
     private static final String BEFORE = "previous_days", DRAFT = "draft_days", ROUTE = "previous_route";
+    private static final String EDIT = "day_edit_draft";
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private long id;
     private ItineraryDayStore.State original;
@@ -35,6 +38,10 @@ public final class ItineraryDaysActivity extends Activity {
     private TextView status;
     private LinearLayout chips, content;
     private Button save;
+    // Unconfirmed edit-day dialog input (#357), mirrored into the
+    // saved state so recreation reopens the same form; cleared only
+    // by confirm or explicit cancel, never applied implicitly.
+    private ItineraryDays.DayEditDraft pendingEdit;
     private boolean chipsEntered;
     private int enteredDay = -1;
 
@@ -109,12 +116,27 @@ public final class ItineraryDaysActivity extends Activity {
                 if (state == null) { status.setText("这条记录目前无法分天；仍可查看原始历史。"); return; }
                 original = state;
                 draft = state.days;
-                if (restored != null && Objects.equals(state.stored, restored.getString(BEFORE))
-                        && state.entry.routeJson.equals(restored.getString(ROUTE))) {
+                boolean identity = restored != null
+                    && Objects.equals(state.stored, restored.getString(BEFORE))
+                    && state.entry.routeJson.equals(restored.getString(ROUTE));
+                boolean draftRecovered = restored == null
+                    || restored.getString(DRAFT) == null;
+                if (identity) {
                     ItineraryDays recovered = ItineraryDays.parse(restored.getString(DRAFT), state.entry.route);
-                    if (recovered != null && recovered.keepsVisited(state.days, state.visited)) draft = recovered;
+                    if (recovered != null && recovered.keepsVisited(state.days, state.visited)) {
+                        draft = recovered;
+                        draftRecovered = true;
+                    }
                 }
+                // Reopen the unconfirmed edit form exactly as left
+                // (#357), only against the same record and the draft
+                // it was editing; nothing is applied until confirm.
+                ItineraryDays.DayEditDraft edit = identity && draftRecovered
+                    ? ItineraryDays.DayEditDraft.decode(restored.getString(EDIT)) : null;
+                if (edit != null && edit.index >= draft.days.size()) edit = null;
+                if (edit != null && edit.index >= 0) selectedDay = edit.index;
                 render();
+                if (edit != null) editDay(edit.index, edit);
             });
         });
     }
@@ -233,7 +255,9 @@ public final class ItineraryDaysActivity extends Activity {
         content.addView(card, params);
     }
 
-    private void editDay(int index) {
+    private void editDay(int index) { editDay(index, null); }
+
+    private void editDay(int index, ItineraryDays.DayEditDraft restoredEdit) {
         ItineraryDays.Day old = index < 0 ? null : draft.days.get(index);
         boolean frozen = old != null && old.stopIds.stream().anyMatch(original.visited::contains);
         LinearLayout editor = TravelUi.column(this);
@@ -242,9 +266,20 @@ public final class ItineraryDaysActivity extends Activity {
         name.setSingleLine();
         name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ItineraryDays.MAX_NAME)});
         name.setHint("日程名称");
-        name.setText(old == null ? "第 " + (draft.days.size() + 1) + " 天" : old.name);
+        name.setText(restoredEdit != null ? restoredEdit.name
+            : old == null ? "第 " + (draft.days.size() + 1) + " 天" : old.name);
         editor.addView(name);
-        LocalDate[] date = {old == null ? null : old.date};
+        LocalDate[] date = {restoredEdit != null ? restoredEdit.date
+            : old == null ? null : old.date};
+        pendingEdit = new ItineraryDays.DayEditDraft(
+            index, name.getText().toString(), date[0]);
+        name.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable text) {
+                pendingEdit = new ItineraryDays.DayEditDraft(index, text.toString(), date[0]);
+            }
+        });
         Button choose = button(date[0] == null ? "选择日期（可选）" : ItineraryDays.dateLabel(date[0]), null);
         choose.setEnabled(!frozen);
         choose.setOnClickListener(v -> {
@@ -256,18 +291,29 @@ public final class ItineraryDaysActivity extends Activity {
             }
             new DatePickerDialog(this, (picker, year, month, day) -> {
                 date[0] = LocalDate.of(year, month + 1, day);
+                pendingEdit = new ItineraryDays.DayEditDraft(
+                    index, name.getText().toString(), date[0]);
                 choose.setText(ItineraryDays.dateLabel(date[0]));
             }, current.getYear(), current.getMonthValue() - 1, current.getDayOfMonth()).show();
         });
         editor.addView(choose);
-        Button clear = button("清除日期", v -> { date[0] = null; choose.setText("选择日期（可选）"); });
+        Button clear = button("清除日期", v -> {
+            date[0] = null;
+            pendingEdit = new ItineraryDays.DayEditDraft(
+                index, name.getText().toString(), null);
+            choose.setText("选择日期（可选）");
+        });
         clear.setEnabled(!frozen);
         editor.addView(clear);
         TextView error = TravelUi.text(this, frozen ? "已有已到访站点，日期不能修改。" : "",
             14, TravelUi.SECONDARY, false);
         editor.addView(error);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(old == null ? "新建一天" : "编辑日程")
-            .setView(editor).setPositiveButton("确定", null).setNegativeButton("取消", null).create();
+            .setView(editor).setPositiveButton("确定", null)
+            // Explicit cancel discards the form draft (#357);
+            // recreation keeps it via the saved state instead.
+            .setNegativeButton("取消", (d, which) -> pendingEdit = null).create();
+        dialog.setOnCancelListener(d -> pendingEdit = null);
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
@@ -275,6 +321,7 @@ public final class ItineraryDaysActivity extends Activity {
                 ItineraryRoute route = original.entry.route;
                 ItineraryDays next = index < 0 ? draft.add(title, date[0], route) : draft.rename(index, title, date[0], route);
                 if (change(next)) {
+                    pendingEdit = null;
                     if (index < 0) { selectedDay = draft.days.size() - 1; render(); }
                     dialog.dismiss();
                 }
@@ -364,10 +411,11 @@ public final class ItineraryDaysActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
-        if (dirty()) {
+        if (dirty() || pendingEdit != null) {
             out.putString(BEFORE, original.stored);
             out.putString(ROUTE, original.entry.routeJson);
-            out.putString(DRAFT, draft.json());
+            if (dirty()) out.putString(DRAFT, draft.json());
+            if (pendingEdit != null) out.putString(EDIT, pendingEdit.encode());
         }
         super.onSaveInstanceState(out);
     }

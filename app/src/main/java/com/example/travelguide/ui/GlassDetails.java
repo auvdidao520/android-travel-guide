@@ -224,7 +224,9 @@ public final class GlassDetails {
             paint.setColor(TravelUi.BLUE);
             paint.setTypeface(Typeface.DEFAULT_BOLD);
             paint.setTextAlign(Paint.Align.CENTER);
-            paint.setTextSize(dp(host, label.length() > 1 ? 13 : 16));
+            // Day-within-day labels ("1-2", #356) shrink to stay in the core.
+            paint.setTextSize(dp(host, label.length() > 2 ? 10
+                : label.length() > 1 ? 13 : 16));
             canvas.drawText(label, cx, cy - (paint.ascent() + paint.descent()) / 2f, paint);
         } else {
             paint.setColor(TravelUi.BLUE);
