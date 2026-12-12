@@ -9,7 +9,10 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -54,6 +57,12 @@ import java.util.concurrent.atomic.AtomicReference;
  * exactly one POST, same Authorization -- and deliver the final draft to
  * the recreated instance, including when recreation lands while the POST
  * response is still in flight.
+ *
+ * Regression check for issue #175: after rotation the recreated page's GET
+ * can report "started" while the destroyed page's earlier GET is still in
+ * flight; when that stale GET finally answers "created" it must not move
+ * the shared stage backwards or be forwarded as progress. The stage only
+ * advances, and polling continues on the original receipt.
  */
 final class PlanTripClientHostTest {
     private static int assertions;
@@ -147,6 +156,7 @@ final class PlanTripClientHostTest {
         stalledPostUnknownReceiptIsNotClaimedAccepted();
         rotationResumesOriginalReceipt();
         recreationDuringSubmitDoesNotResendPost();
+        lateCreatedDoesNotRegressStartedStage();
 
         System.out.println("PASS_PLAN_TRIP_CLIENT " + assertions + " assertions");
     }
@@ -614,6 +624,103 @@ final class PlanTripClientHostTest {
                     && draft.route().stops().size() == 2,
                 "the recreated instance polls the in-flight ticket to its draft");
         } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #175: the destroyed page's status GET is still in flight when
+     *  rotation recreates the page; the recreated page's GET reports
+     *  "t1 started" first, then the stale GET finally answers
+     *  "t1 created". The shared stage must stay at "t1 started", the stale
+     *  stage must not be forwarded as progress, and the original receipt
+     *  is still polled to its draft with exactly one POST. */
+    private static void lateCreatedDoesNotRegressStartedStage() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        CountDownLatch releaseStaleGet = new CountDownLatch(1);
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else if (gets.incrementAndGet() == 1) {
+                // The destroyed page's GET: held back until the recreated
+                // page has already seen the task start, then answers with
+                // the earlier "created" stage it observed.
+                if (!releaseStaleGet.await(15, TimeUnit.SECONDS)) {
+                    throw new IOException("stale GET was never released");
+                }
+                exchange.getResponseHeaders().set("X-Travel-Native-Task", "t1 created");
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else if (gets.get() == 2) {
+                // The recreated page's first GET on the same receipt.
+                exchange.getResponseHeaders().set("X-Travel-Native-Task", "t1 started");
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var client = new PlanTripClient(endpoint(server), true);
+            AsyncPlanTrip request = new AsyncPlanTrip(twoStops(), "慢慢逛");
+            AtomicBoolean oldAlive = new AtomicBoolean(true);
+            List<String> oldProgress = new CopyOnWriteArrayList<>();
+            List<String> newProgress = new CopyOnWriteArrayList<>();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            AtomicReference<PlanTripClient.Draft> delivered = new AtomicReference<>();
+            Thread oldPage = new Thread(() -> {
+                try {
+                    request.await(client, oldAlive::get, oldProgress::add);
+                } catch (Throwable error) {
+                    failure.compareAndSet(null, error);
+                }
+            });
+            oldPage.start();
+            long waitDeadline = System.currentTimeMillis() + 15_000;
+            while (gets.get() < 1 && System.currentTimeMillis() < waitDeadline) Thread.sleep(25);
+            check(posts.get() == 1 && gets.get() >= 1,
+                "ticket submitted once and the first GET is in flight before rotation");
+
+            // Rotation destroys the old page while its GET is still held;
+            // the recreated page resumes the same retained request.
+            oldAlive.set(false);
+            Thread newPage = new Thread(() -> {
+                try {
+                    delivered.set(request.await(client, () -> true, newProgress::add));
+                } catch (Throwable error) {
+                    failure.compareAndSet(null, error);
+                }
+            });
+            newPage.start();
+            waitDeadline = System.currentTimeMillis() + 15_000;
+            while (!"t1 started".equals(request.stage())
+                    && System.currentTimeMillis() < waitDeadline) Thread.sleep(25);
+            check("t1 started".equals(request.stage()),
+                "recreated page sees the task started, stage=" + request.stage());
+
+            // Now the destroyed page's GET finally answers "t1 created".
+            releaseStaleGet.countDown();
+            oldPage.join(10_000);
+            check(!oldPage.isAlive(), "destroyed page's polling winds down");
+            check("t1 started".equals(request.stage()),
+                "late created must not regress the stage, stage=" + request.stage());
+            check(!oldProgress.contains("t1 created")
+                    && !newProgress.contains("t1 created"),
+                "late created is not forwarded as progress: old=" + oldProgress
+                    + " new=" + newProgress);
+
+            newPage.join(15_000);
+            check(!newPage.isAlive(), "recreated page finishes polling");
+            check(failure.get() == null, "no polling failure: " + failure.get());
+            check(posts.get() == 1,
+                "stage regression check does not resend the POST, got " + posts.get());
+            check(delivered.get() != null
+                    && delivered.get().route().stops().size() == 2,
+                "recreated page still receives the draft from the original receipt");
+            check("t1 started".equals(request.stage()),
+                "stage stays started after the draft, stage=" + request.stage());
+        } finally {
+            releaseStaleGet.countDown();
             server.stop(0);
         }
     }
