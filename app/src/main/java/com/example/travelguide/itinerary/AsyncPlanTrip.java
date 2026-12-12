@@ -74,8 +74,9 @@ final class AsyncPlanTrip {
                 terminalFailure = terminal;
                 throw terminal;
             } catch (PlanTripClient.GatewayTransient gateway) {
-                // A bare gateway 502/503/504 with no terminal error body
-                // is not the accepted ticket's outcome (#151). Keep
+                // A bare gateway 502/503/504 with no terminal error body,
+                // or a 429 rate-limiting this status query (#494), is
+                // not the accepted ticket's outcome (#151). Keep
                 // polling the same receipt -- never resubmit -- honouring
                 // Retry-After when the gateway advertised one, until the
                 // whole-request deadline.

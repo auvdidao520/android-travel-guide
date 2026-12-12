@@ -227,7 +227,8 @@ public final class ItineraryDetailActivity extends Activity {
             for (ItineraryRoute.Stop stop : entry.route.stops()) stops.add(stop.name);
         HistoryDetail detail = HistoryDetail.of(entry.title,
             DateFormat.format("yyyy年M月d日 HH:mm", entry.createdAt).toString(),
-            entry.demo, entry.snapshot, entry.preferences, stops, scheduled);
+            entry.demo, entry.snapshot, entry.preferences, stops, scheduled,
+            entry.routeEdited());
 
         if (stale) {
             TextView notice = TravelUi.text(this,

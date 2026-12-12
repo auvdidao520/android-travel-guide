@@ -150,6 +150,21 @@ public final class ItinerarySaveIdentityHostTest {
         equal("西湖\n建议步行 · 约 7 分钟\n灵隐寺", PlanRow.historyText(untimed));
         cases++;
 
+        // Issue #552: saving while a changed leg is still being
+        // queried froze the live label 路线待查询 into history and
+        // exports forever, even after the road arrived. The snapshot
+        // must state what was true at save time instead; a stop that
+        // merely carries that text as its name stays untouched.
+        var pendingAtSave = List.of(PlanRow.stop("西湖"),
+            PlanRow.transport("建议打车 · 路线待查询"), PlanRow.stop("龙井村"));
+        equal("西湖\n建议打车 · 保存时未获得用时\n龙井村",
+            PlanRow.historyText(pendingAtSave));
+        var stopNamedPending = List.of(
+            PlanRow.stop("建议打车 · 路线待查询"), PlanRow.stop("龙井村"));
+        equal("建议打车 · 路线待查询\n龙井村",
+            PlanRow.historyText(stopNamedPending));
+        cases++;
+
         System.out.println("ItinerarySaveIdentityHostTest: " + cases + " cases passed");
     }
 

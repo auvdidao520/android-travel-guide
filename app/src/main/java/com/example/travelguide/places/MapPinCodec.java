@@ -93,6 +93,37 @@ final class MapPinCodec {
                 : "来源：高德地点搜索 · " + place.category;
     }
 
+    /**
+     * Read a whole pin file and close the stream, distinguishing a
+     * read failure from a cleanup failure (#564, as note import does
+     * since #399 and itinerary import since #474). {@link #read}
+     * only returns after consuming the stream to EOF and validating
+     * every pin, so a provider that then throws from {@code close()}
+     * has not invalidated anything: the pins stand and the caller
+     * may save them. A read failure still propagates as-is (the
+     * close error, if any, never masks it), and nothing is saved.
+     */
+    static List<Place> readAndClose(InputStream stream) throws IOException {
+        List<Place> pins;
+        try {
+            pins = read(stream);
+        } catch (IOException | RuntimeException readFailure) {
+            try {
+                stream.close();
+            } catch (IOException | RuntimeException cleanup) {
+                readFailure.addSuppressed(cleanup);
+            }
+            throw readFailure;
+        }
+        try {
+            stream.close();
+        } catch (IOException | RuntimeException cleanupAfterCompleteRead) {
+            // Fully read and validated; closing is cleanup only and
+            // must not turn a good import into a reported failure.
+        }
+        return pins;
+    }
+
     static List<Place> read(InputStream stream) throws IOException {
         byte[] bytes;
         try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
