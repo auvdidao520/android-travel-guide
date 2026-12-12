@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
 import java.net.URL;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -133,7 +134,9 @@ final class PlanTripClient {
      * gateway 502/503/504 without a terminal error body is likewise not
      * the receipt's outcome and surfaces as {@link GatewayTransient}
      * (#151); an explicit error body (e.g. 502 plan_trip_failed) stays
-     * terminal.
+     * terminal. An unreadable or truncated 202 waiting body is still
+     * awaiting, never a terminal invalid reply (#168); only a damaged
+     * 200 draft body is {@code INVALID_REPLY}.
      */
     Draft poll(ItineraryRoute route, String authorization, long deadline,
             Consumer<String> progress) throws IOException {
@@ -179,19 +182,43 @@ final class PlanTripClient {
                     throw new GatewayTransient(code,retryAfterMs(c));
                 throw failure;
             }
-            String type=c.getContentType();
-            if(type==null || !"application/json".equals(type.split(";",2)[0].trim().toLowerCase(Locale.ROOT))
-                    || c.getContentLengthLong()>16*1024) throw new JSONException("Wrong content type or size");
-            try(var in=c.getInputStream()) {
-                JSONTokener tok=new JSONTokener(OvsaClient.readResponse(in,c,deadline,READ_MS));
-                Object value=tok.nextValue();
-                if(!(value instanceof JSONObject json)||tok.nextClean()!=0) throw new JSONException("Not a JSON receipt");
-                if(code==200) return json;
-                OvsaClient.fields(json,"state");
-                if(!"awaiting_reply".equals(json.opt("state"))) throw new JSONException("Unknown waiting state");
-                String stage=c.getHeaderField("X-Travel-Native-Task");
-                if(stage!=null && stage.matches("t[0-9]{1,6} (created|started)")) progress.accept(stage);
-                return null;
+            // On a status GET the 202 itself is the server saying the
+            // accepted ticket is not done yet; the waiting body only
+            // confirms it. If that body arrives truncated or otherwise
+            // unreadable, the ticket is still awaiting -- report null so
+            // the caller repolls the same receipt until the deadline
+            // instead of abandoning it as an invalid reply (#168).
+            // Explicit outcomes (failed, cancelled, unknown receipt)
+            // arrive as non-202 statuses and were handled above, and a
+            // damaged 200 draft body stays terminal below. The POST
+            // keeps #124's rule: an unreadable acceptance body is
+            // uncertain there, so it is never swallowed here.
+            boolean waitingPoll=code==202 && body==null;
+            try {
+                String type=c.getContentType();
+                if(type==null || !"application/json".equals(type.split(";",2)[0].trim().toLowerCase(Locale.ROOT))
+                        || c.getContentLengthLong()>16*1024) throw new JSONException("Wrong content type or size");
+                try(var in=c.getInputStream()) {
+                    JSONTokener tok=new JSONTokener(OvsaClient.readResponse(in,c,deadline,READ_MS));
+                    Object value=tok.nextValue();
+                    if(!(value instanceof JSONObject json)||tok.nextClean()!=0) throw new JSONException("Not a JSON receipt");
+                    if(code==200) return json;
+                    OvsaClient.fields(json,"state");
+                    if(!"awaiting_reply".equals(json.opt("state"))) throw new JSONException("Unknown waiting state");
+                    String stage=c.getHeaderField("X-Travel-Native-Task");
+                    if(stage!=null && stage.matches("t[0-9]{1,6} (created|started)")) progress.accept(stage);
+                    return null;
+                }
+            } catch (JSONException | CharacterCodingException | StackOverflowError unreadable) {
+                if(waitingPoll) return null;
+                throw unreadable;
+            } catch (OvsaClient.Failure unreadable) {
+                // fields() and the oversized-body guard report a damaged
+                // body as INVALID_REPLY; on a waiting poll that is the
+                // same unreadable 202 as above, not a terminal outcome.
+                if(waitingPoll && unreadable.problem==OvsaClient.Problem.INVALID_REPLY)
+                    return null;
+                throw unreadable;
             }
         } finally {c.disconnect();}
     }
