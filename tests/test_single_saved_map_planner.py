@@ -37,5 +37,20 @@ class SingleSavedMapPlanner(unittest.TestCase):
         self.assertLess(gate, add,
             'the empty-selection gate must guard the pre-check add')
 
+    def test_duplicate_poi_does_not_count_as_third_stop(self):
+        # Issue #622: the same POI listed twice ([A, B, B]) made the
+        # raw candidate count reach three, so the map skipped the
+        # saved-places supplement; the picker then deduped to two
+        # stops and stranded the user at its three-stop notice even
+        # though a third saved place existed. The supplement
+        # decision must count distinct plannable ids, exactly as
+        # the picker does.
+        body = re.search(r'private void openPlanner\(\) \{.*?\n    \}\n',
+                         MAP, re.S).group(0)
+        self.assertNotIn('own.size() >= 3', body,
+            'raw candidate rows must not decide the supplement')
+        self.assertIn('ItineraryRoute.plannableIds(own).size() >= 3', body)
+
+
 if __name__ == '__main__':
     unittest.main()
