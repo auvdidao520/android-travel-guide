@@ -536,18 +536,15 @@ public final class ItineraryHistoryActivity extends Activity {
     private void importCopy(Uri file) {
         importingOrExporting = true;
         IO.execute(() -> {
-            String status;
+            String status = "无法读取该文件，未导入。";
             boolean imported = false;
+            ItineraryExchange.Trip trip = null;
             try {
-                ItineraryExchange.Trip trip;
-                try (InputStream input = getContentResolver().openInputStream(file)) {
-                    trip = ItineraryExchange.read(input);
-                }
-                try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                    store.importCopy(trip);
-                }
-                status = "已导入为新的本机行程，原有记录未更改。";
-                imported = true;
+                InputStream input = getContentResolver().openInputStream(file);
+                // readAndClose (#474): a close() failure after the
+                // complete, validated read does not abandon the
+                // import; only a real read/parse failure lands here.
+                trip = ItineraryExchange.readAndClose(input);
             } catch (ItineraryExchange.BadFile bad) {
                 if (bad.problem == ItineraryExchange.Problem.VERSION)
                     status = "此文件有不支持的格式版本，未导入。";
@@ -555,7 +552,17 @@ public final class ItineraryHistoryActivity extends Activity {
                     status = "文件超过 96 KB，未导入。";
                 else status = "文件不是有效的行程，未导入。";
             } catch (IOException | RuntimeException failed) {
-                status = "无法读取或保存该文件，未导入。";
+                status = "无法读取该文件，未导入。";
+            }
+            if (trip != null) {
+                try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
+                    store.importCopy(trip);
+                    status = "已导入为新的本机行程，原有记录未更改。";
+                    imported = true;
+                } catch (IOException | RuntimeException failed) {
+                    // The file was fine; the local write was not.
+                    status = "文件已读取，但无法保存到本机，未导入。请检查存储后重试。";
+                }
             }
             finishTransfer(status, imported);
         });
