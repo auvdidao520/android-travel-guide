@@ -559,7 +559,7 @@ public final class ItineraryHistoryActivity extends Activity {
                     store.importCopy(trip);
                     status = "已导入为新的本机行程，原有记录未更改。";
                     imported = true;
-                } catch (IOException | RuntimeException failed) {
+                } catch (RuntimeException failed) {
                     // The file was fine; the local write was not.
                     status = "文件已读取，但无法保存到本机，未导入。请检查存储后重试。";
                 }
