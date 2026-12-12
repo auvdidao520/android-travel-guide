@@ -3,9 +3,7 @@ package com.example.travelguide.itinerary;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -26,13 +24,14 @@ import java.util.concurrent.atomic.AtomicReference;
  * still drops them, exactly as it drops the pending preview.
  *
  * <p>Applying an in-session edit republishes the same edited route through
- * {@link #publishEdited(ItineraryRoute)} (#123): every {@link Line} carries the
+ * {@link #publishEdited(ItineraryRoute, String)} (#123): every {@link Line} carries the
  * directed leg it belongs to, so a leg whose direction or endpoints changed loses
  * its old road at once and is marked {@link Leg#roadPending} for a fresh query,
  * while a surviving directed leg keeps its road. Cancelling the edit publishes
  * nothing, so the drawn trip is untouched.
  */
-public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> legs) {
+public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> legs,
+        String draftRevision) {
     public record Point(double latitude,double longitude) {}
 
     /** One provider polyline part, tagged with its directed leg (from stop to stop). */
@@ -63,18 +62,30 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
     private static final AtomicReference<TripMapPreview> pending=new AtomicReference<>();
     private static final AtomicReference<Listener> listener=new AtomicReference<>();
     private static final AtomicReference<TripMapPreview> retained=new AtomicReference<>();
-    // Edited legs already sent for a fresh road query, keyed by the edited
-    // route instance. This lives with the retained draft, not with a map
-    // panel instance: rotation recreates the panel while a query is in
-    // flight, and a per-panel dedupe let the new panel query the same leg
-    // again, after which the old failure resolved the leg and the new
-    // success was rejected as no longer pending (#161). A later edit is a
-    // new route instance, so its legs query again.
-    private static final Map<ItineraryRoute,Set<String>> roadQueriesStarted=new WeakHashMap<>();
+    // Fresh-road queries in flight, keyed by leg signature (owning
+    // draft revision, directed endpoints with coordinates, mode).
+    // This lives with the draft, not with a map panel instance:
+    // rotation recreates the panel while a query is in flight, and a
+    // per-panel dedupe let the new panel query the same leg again,
+    // after which the old failure resolved the leg and the new
+    // success was rejected as no longer pending (#161). Keying by
+    // signature rather than route instance also keeps the claim
+    // across a second edit that leaves the leg untouched (#329):
+    // that edit is a new route instance, yet the leg, its endpoints
+    // and its mode are the same, so no duplicate query races the
+    // in-flight one. Settling the leg releases the claim, so a
+    // later edit that makes the same leg pending again queries
+    // afresh.
+    private static final Set<String> roadQueriesInFlight=new HashSet<>();
 
     /** A preview without leg bookkeeping (no edit can be derived from it). */
     public TripMapPreview(ItineraryRoute route,List<Line> lines) {
-        this(route,lines,List.of());
+        this(route,lines,List.of(),null);
+    }
+
+    /** A preview with no owning draft revision: no edit may inherit from it. */
+    public TripMapPreview(ItineraryRoute route,List<Line> lines,List<Leg> legs) {
+        this(route,lines,legs,null);
     }
 
     /** Legs whose fresh road still has to be queried, in route order. */
@@ -103,7 +114,7 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
                 lines.add(new Line(from.id,to.id,mode==RouteEstimate.Mode.WALK,List.copyOf(points)));
             }
         }
-        publish(new TripMapPreview(draft.route(),List.copyOf(lines),List.copyOf(legs)));
+        publish(new TripMapPreview(draft.route(),List.copyOf(lines),List.copyOf(legs),draft.revision()));
     }
 
     static void publish(TripMapPreview trip) {
@@ -113,42 +124,33 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
     }
 
     /**
-     * Hands the map the same route the session just applied. Returns false and
-     * publishes nothing when no draft was ever auto-drawn (no pending or retained
-     * preview), so editing such a draft does not invent a map trip. The edited
-     * preview also becomes the retained trip immediately: until the map page
-     * consumes it, a recreated page must not resurrect the pre-edit order.
+     * Hands the map the same route the session just applied, bound to
+     * the draft that produced it by {@code revision} (#328). Only a
+     * current preview owned by that same revision is a baseline the
+     * edit may inherit roads/modes/durations from. When another
+     * draft has become current meanwhile (or the in-process preview
+     * died with the process, #238), the confirmed edit still
+     * switches the map to its own draft's stops, with no line, mode
+     * or duration invented or borrowed from the other draft. A null
+     * revision is an unconfirmed draft: nothing is published, so
+     * editing a draft that was never confirmed invents no map trip
+     * (#123). The edited preview becomes the retained trip at once,
+     * so a recreated page cannot resurrect the previous draft.
      */
-    static boolean publishEdited(ItineraryRoute edit) {
-        return publishEdited(edit,false);
-    }
-
-    /**
-     * As {@link #publishEdited(ItineraryRoute)}, for a confirmed draft
-     * restored from saved state after the process was reclaimed (#238):
-     * the session recovered its stops and revision, but the in-process
-     * preview (and its road geometry) died with the old process. The
-     * edited order still goes to the map so the markers redraw; no road
-     * line, mode or duration is invented for geometry that is gone, and
-     * no receipt is persisted to make this work. Without a preview and
-     * without that confirmed-restored marker, nothing is published, so
-     * editing a draft that was never auto-drawn invents no map trip
-     * (#123).
-     */
-    static boolean publishEdited(ItineraryRoute edit,boolean restoredConfirmed) {
+    static boolean publishEdited(ItineraryRoute edit,String revision) {
+        if(edit==null||revision==null)return false;
         TripMapPreview base=pending.get();
         if(base==null)base=retained.get();
-        if(edit==null)return false;
         TripMapPreview next;
-        if(base!=null&&base.route()!=null){
+        if(base!=null&&base.route()!=null&&revision.equals(base.draftRevision())){
             next=base.edited(edit);
-        }else if(restoredConfirmed){
+        }else{
             List<Leg> legs=new ArrayList<>();
             List<ItineraryRoute.Stop> stops=edit.stops();
             for(int i=0;i+1<stops.size();i++)
                 legs.add(new Leg(stops.get(i).id,stops.get(i+1).id,null,false));
-            next=new TripMapPreview(edit,List.of(),List.copyOf(legs));
-        }else return false;
+            next=new TripMapPreview(edit,List.of(),List.copyOf(legs),revision);
+        }
         retained.set(next);
         publish(next);
         return true;
@@ -179,7 +181,7 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
                 nextLegs.add(new Leg(from.id,to.id,walking,walking!=null));
             }
         }
-        return new TripMapPreview(edit,List.copyOf(kept),List.copyOf(nextLegs));
+        return new TripMapPreview(edit,List.copyOf(kept),List.copyOf(nextLegs),draftRevision);
     }
 
     /** The previous leg for this directed pair, only if both endpoints kept their coordinates. */
@@ -209,9 +211,13 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
 
     /**
      * Merges a freshly queried road for one pending leg and republishes. The
-     * result is accepted only while the current trip is still the same edit
-     * (same route instance) with that leg still pending, so a late answer for a
-     * superseded edit or an old direction can never redraw a stale road.
+     * result is accepted while the current trip is the same edit, or a
+     * later edit of the same draft in which this leg survived unchanged
+     * (same directed endpoints, coordinates and mode, still pending,
+     * #329), so the in-flight query a second edit kept can still land.
+     * A result from another draft, or for a leg that changed, is
+     * rejected, so a late answer can never redraw a stale road.
+     * Settling releases the leg's query claim either way.
      * Parallel queries for different legs of the same edit merge one by one.
      * Delivery is single-channel through {@link #publish(TripMapPreview)}:
      * the foreground listener receives the merged trip at once, or it stays
@@ -222,14 +228,65 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
      */
     static boolean publishRoadResult(TripMapPreview expected,Leg leg,List<Line> road,
             long roadSeconds) {
-        TripMapPreview current=pending.get();
-        if(current==null)current=retained.get();
-        if(current==null||expected==null||current.route()!=expected.route())return false;
-        TripMapPreview next=current.withRoad(leg,road,roadSeconds);
-        if(next==null)return false;
-        retained.set(next);
-        publish(next);
-        return true;
+        try{
+            TripMapPreview current=pending.get();
+            if(current==null)current=retained.get();
+            if(current==null||expected==null||leg==null)return false;
+            boolean sameEdit=current.route()==expected.route();
+            // Across edits only the query that was actually kept in
+            // flight may land; an unclaimed result for a superseded
+            // edit stays rejected (#147).
+            String signature=legSignature(expected,leg);
+            boolean inFlight;
+            synchronized(roadQueriesInFlight){
+                inFlight=signature!=null&&roadQueriesInFlight.contains(signature);
+            }
+            boolean sameDraftLeg=inFlight
+                &&expected.draftRevision()!=null
+                &&expected.draftRevision().equals(current.draftRevision())
+                &&sameLegEndpoints(expected,current,leg);
+            if(!sameEdit&&!sameDraftLeg)return false;
+            TripMapPreview next=current.withRoad(leg,road,roadSeconds);
+            if(next==null)return false;
+            retained.set(next);
+            publish(next);
+            return true;
+        }finally{
+            String signature=expected==null||leg==null?null:legSignature(expected,leg);
+            if(signature!=null)synchronized(roadQueriesInFlight){
+                roadQueriesInFlight.remove(signature);
+            }
+        }
+    }
+
+    /** Both trips carry this directed leg between identical endpoint coordinates. */
+    private static boolean sameLegEndpoints(TripMapPreview a,TripMapPreview b,Leg leg) {
+        var aFrom=a.stopById(leg.fromId());
+        var aTo=a.stopById(leg.toId());
+        var bFrom=b.stopById(leg.fromId());
+        var bTo=b.stopById(leg.toId());
+        return aFrom!=null&&aTo!=null&&bFrom!=null&&bTo!=null
+            &&aFrom.latitude==bFrom.latitude&&aFrom.longitude==bFrom.longitude
+            &&aTo.latitude==bTo.latitude&&aTo.longitude==bTo.longitude;
+    }
+
+    /**
+     * Identity of one pending-leg query: owning draft (revision, or
+     * the route instance for an unowned preview), directed endpoint
+     * ids and coordinates, and mode. Null when the leg's endpoints
+     * are not in the trip.
+     */
+    private static String legSignature(TripMapPreview trip,Leg leg) {
+        if(trip==null||trip.route()==null||leg==null)return null;
+        var from=trip.stopById(leg.fromId());
+        var to=trip.stopById(leg.toId());
+        if(from==null||to==null)return null;
+        String owner=trip.draftRevision()!=null
+            ?"rev:"+trip.draftRevision()
+            :"route:"+System.identityHashCode(trip.route());
+        return owner+"|"+leg.fromId()+"->"+leg.toId()+"|"+leg.walking()
+            +"|"+from.latitude+","+from.longitude
+            +"|"+to.latitude+","+to.longitude;
     }
 
     /**
@@ -256,22 +313,23 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
             if(!(line.fromId().equals(leg.fromId())&&line.toId().equals(leg.toId())))nextLines.add(line);
         }
         nextLines.addAll(road);
-        return new TripMapPreview(route,List.copyOf(nextLines),List.copyOf(nextLegs));
+        return new TripMapPreview(route,List.copyOf(nextLines),List.copyOf(nextLegs),draftRevision);
     }
 
     /**
-     * Claims the one fresh-road query for a pending leg of this edit.
-     * Returns false when the same directed leg in the same mode was
-     * already claimed for the same route instance — e.g. by the panel
-     * instance rotation just replaced — so exactly one query settles
-     * the leg and no stale failure can overtake its success (#161).
+     * Claims the one fresh-road query for a pending leg. Returns
+     * false when the same leg of the same draft is already in
+     * flight — claimed by the panel instance rotation just replaced
+     * (#161), or before a second edit that left the leg unchanged
+     * (#329) — so exactly one query settles the leg and no stale
+     * failure can overtake its success.
      */
     static boolean claimRoadQuery(TripMapPreview trip,Leg leg) {
-        if(trip==null||trip.route()==null||leg==null)return false;
-        synchronized(roadQueriesStarted){
-            Set<String> started=roadQueriesStarted.computeIfAbsent(
-                trip.route(),route->new HashSet<>());
-            return started.add(leg.fromId()+"->"+leg.toId()+"|"+leg.walking());
+        if(leg==null||!leg.roadPending())return false;
+        String signature=legSignature(trip,leg);
+        if(signature==null)return false;
+        synchronized(roadQueriesInFlight){
+            return roadQueriesInFlight.add(signature);
         }
     }
 

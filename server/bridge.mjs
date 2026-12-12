@@ -61,6 +61,36 @@ async function bodyJson(req) {
   catch { throw new RequestFault(400, 'invalid_json'); }
 }
 
+// RFC 7240: Prefer is a comma-separated list of preferences whose
+// values may be quoted-strings, so commas and escaped quotes inside
+// a quoted value are not list separators (#363). Only a standalone
+// preference named respond-async (names are case-insensitive, #212)
+// asks for async; parameters after ';' and unknown extensions are
+// ignored.
+function prefersAsync(value) {
+  if (typeof value !== 'string') return false;
+  const preferences = [];
+  let current = '';
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i];
+    if (quoted && char === '\\' && i + 1 < value.length) {
+      current += char + value[++i];
+    } else if (char === '"') {
+      quoted = !quoted;
+      current += char;
+    } else if (char === ',' && !quoted) {
+      preferences.push(current);
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  preferences.push(current);
+  return preferences.some((preference) =>
+    preference.trim().split(/[;=]/, 1)[0].trim().toLowerCase() === 'respond-async');
+}
+
 export function createBridge({
   emit, port = 8789, timeoutMs = 45_000, asyncTimeoutMs = 300_000, artifactTempDir, receiptClock, roadLookup,
 }) {
@@ -117,12 +147,7 @@ export function createBridge({
       if (!draftRequest && req.url !== '/api/itinerary') throw new RequestFault(404, 'not_found');
       if (req.method !== 'POST') throw new RequestFault(405, 'method_not_allowed');
       if (draftRequest && !draftsEnabled) throw new RequestFault(503, 'map_draft_transport_unavailable');
-      // RFC 7240: Prefer is a comma-separated list and preference names
-      // are case-insensitive, so "respond-async, wait=10" still asks for
-      // async; unimplemented companion preferences are ignored (#212).
-      const asyncDraft = draftRequest && typeof req.headers.prefer === 'string'
-        && req.headers.prefer.split(',').some((preference) =>
-          preference.trim().split(/[;=]/, 1)[0].trim().toLowerCase() === 'respond-async');
+      const asyncDraft = draftRequest && prefersAsync(req.headers.prefer);
       const key = asyncDraft ? receiptKey(req.headers.authorization) : undefined;
       if (asyncDraft && !key) throw new RequestFault(400, 'invalid_trip_receipt');
       const roadHeader = draftRequest && req.headers[ROAD_HEADER];
@@ -251,6 +276,27 @@ export function createBridge({
     settle(200, { draft });
   }
 
+  // A validated draft can beat the trusted started notice (#362):
+  // the notice is best-effort, so ordering is not guaranteed. The
+  // draft waits on the slot (enriching, acceptedDraft set, so the
+  // deadline and phone-cancel paths already degrade it) and only a
+  // matching started notice may authorize the road lookup. A notice
+  // naming a different task than the artifact can never authorize
+  // it, so degrade at once instead of waiting out the deadline.
+  function resumeRoadDraft(slot) {
+    if (!slot?.awaitingRoad || pending !== slot) return;
+    const native = slot.receipt?.nativeMilestone;
+    if (native?.state !== 'started') return;
+    const parsed = slot.awaitingRoad;
+    slot.awaitingRoad = undefined;
+    if (native.id !== parsed.taskId) {
+      lastDeliveredId = slot.id;
+      settle(200, { draft: degradedDraft(slot.acceptedDraft) });
+      return;
+    }
+    void finishRoadDraft(slot, parsed, native.id);
+  }
+
   async function handle(req) {
     if (!isConnectorRequest(req)) return;
     let result;
@@ -289,7 +335,17 @@ export function createBridge({
               result = req.payload.input.state === 'failed'
                 ? recordTripFailure(pending, req.payload.input)
                 : recordTripStopped(pending, req.payload.input);
-              if (pending.enriching) {
+              if (pending.awaitingRoad) {
+                // The task ended before any trusted started notice
+                // could authorize roads for the validated draft:
+                // deliver its stops with legs explicitly unavailable
+                // instead of holding the receipt to the deadline.
+                const slot = pending;
+                slot.awaitingRoad = undefined;
+                lastDeliveredId = slot.id;
+                settle(200, { draft: degradedDraft(slot.acceptedDraft) });
+                result = { updated: false };
+              } else if (pending.enriching) {
                 // A validated draft already arrived; it wins over a late
                 // terminal notice and settles through the road lookup.
                 result = { updated: false };
@@ -308,6 +364,7 @@ export function createBridge({
               }
             } else {
               result = recordTripMilestone(pending, req.payload.input);
+              resumeRoadDraft(pending);
             }
             break;
           }
@@ -357,6 +414,19 @@ export function createBridge({
                 // delivers these stops with degraded legs instead of 504.
                 slot.acceptedDraft = parsed.draft;
                 void finishRoadDraft(slot, parsed, native.id);
+              } else if (slot.roadAbort) {
+                // The draft beat the trusted started notice (#362).
+                // Settling now would publish 'pending' legs no query
+                // will ever run, and the late notice could not revive
+                // the receipt. Hold the validated draft on the slot
+                // within the existing deadline: resumeRoadDraft runs
+                // the lookup when the matching notice lands, and
+                // expire() degrades the legs to unavailable if it
+                // never does. The artifact's taskId alone is not
+                // authority, so no provider call starts here.
+                slot.enriching = true;
+                slot.acceptedDraft = parsed.draft;
+                slot.awaitingRoad = parsed;
               } else {
                 lastDeliveredId = id;
                 settle(200, { draft: parsed.draft });

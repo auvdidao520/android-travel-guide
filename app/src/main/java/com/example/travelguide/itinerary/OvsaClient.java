@@ -267,21 +267,39 @@ public final class OvsaClient {
     }
 
     MapDraftWire.Step beginDraftReceipt(ItineraryRoute selected, String goal, String receipt) throws Failure {
-        return draftReceiptStep(endpoint, mapDraftRequest(selected, goal), selected, receipt);
+        return beginDraftReceipt(selected, goal, receipt, 8_000);
+    }
+
+    /**
+     * Submit with at most {@code budgetMs} for connect, write and read
+     * combined, so the caller can keep the exchange inside a total
+     * wait deadline instead of granting a fresh allowance (#402).
+     */
+    MapDraftWire.Step beginDraftReceipt(ItineraryRoute selected, String goal, String receipt,
+                                        int budgetMs) throws Failure {
+        return draftReceiptStep(endpoint, mapDraftRequest(selected, goal), selected, receipt, budgetMs);
     }
 
     MapDraftWire.Step checkDraftReceipt(ItineraryRoute selected, String receipt) throws Failure {
+        return checkDraftReceipt(selected, receipt, 8_000);
+    }
+
+    /** Poll the same receipt within {@code budgetMs}; never resubmits. */
+    MapDraftWire.Step checkDraftReceipt(ItineraryRoute selected, String receipt, int budgetMs)
+            throws Failure {
         if (!mapDraft) throw new Failure(Problem.INVALID_REQUEST, 0);
         try {
-            return draftReceiptStep(new URL(endpoint, "/api/plan-trip/status"), null, selected, receipt);
+            return draftReceiptStep(new URL(endpoint, "/api/plan-trip/status"), null, selected,
+                receipt, budgetMs);
         } catch (java.net.MalformedURLException impossible) {
             throw new IllegalArgumentException("INVALID_OVSA_ENDPOINT");
         }
     }
 
-    private MapDraftWire.Step draftReceiptStep(URL target, byte[] request, ItineraryRoute selected, String receipt)
+    private MapDraftWire.Step draftReceiptStep(URL target, byte[] request, ItineraryRoute selected,
+                                               String receipt, int budgetMs)
             throws Failure {
-        return exchange(target, request, receipt, 8_000,
+        return exchange(target, request, receipt, Math.max(1, Math.min(8_000, budgetMs)),
             (json, code, retry, taskHeader) -> MapDraftWire.step(json, code, retry, taskHeader, selected));
     }
 
@@ -419,6 +437,33 @@ public final class OvsaClient {
     }
 
     /**
+     * Error codes the Connector itself emits (server/bridge.mjs and the
+     * contract modules). Anything else in an {"error":...} body came
+     * from something in front of the Connector, not from the ticket.
+     */
+    private static boolean recognisedErrorCode(String code) {
+        return switch (code) {
+            case "plan_trip_stopped", "plan_trip_unavailable",
+                 "ovsa_plan_unavailable", "plan_trip_failed",
+                 "connector_pipe_failed", "connector_not_accepting",
+                 "connector_stopped", "map_draft_transport_unavailable",
+                 "invalid_ovsa_reply", "invalid_plan_trip_proposal",
+                 "invalid_map_draft_reply", "ovsa_reply_too_large",
+                 "ovsa_timeout", "trip_receipt_cancelled",
+                 "trip_receipt_unknown", "trip_receipt_already_finished",
+                 "trip_request_mismatch", "trip_receipts_full",
+                 "itinerary_busy", "not_found", "method_not_allowed",
+                 "local_clients_only", "expected_json", "invalid_json",
+                 "body_too_large", "request_too_large",
+                 "invalid_trip_receipt", "invalid_trip_route_evidence",
+                 "invalid_plan_trip_request", "invalid_plan_trip_places",
+                 "invalid_locked_stops", "invalid_places",
+                 "invalid_preferences", "draft_artifact_unavailable" -> true;
+            default -> false;
+        };
+    }
+
+    /**
      * Build the failure for a received HTTP error status, reading the
      * bounded {@code {"error":"code"}} body when present. A missing,
      * oversized or malformed body never masks the status itself: the
@@ -434,14 +479,20 @@ public final class OvsaClient {
                     JSONTokener tokens = new JSONTokener(readResponse(in, connection, deadline, readMs));
                     Object root = tokens.nextValue();
                     if (root instanceof JSONObject object && tokens.nextClean() == 0
-                            && object.opt("error") instanceof String value && !value.isEmpty()) {
-                        // Any explicit error body is a definite answer,
-                        // even one whose code this build does not know;
-                        // only the strict single-field shape classifies.
+                            && object.opt("error") instanceof String value
+                            && object.length() == 1 && value.matches("[a-z0-9_]{1,64}")
+                            && recognisedErrorCode(value)) {
+                        // Only a recognised Connector error code in the
+                        // strict single-field shape is a definite ticket
+                        // outcome. A temporary gateway in front of the
+                        // Connector answers its own generic JSON error
+                        // ({"error":"service_unavailable"}, extra fields,
+                        // free text); that says nothing about the
+                        // accepted receipt, so it must not end polling
+                        // of the original receipt (#397) -- exactly like
+                        // the bare gateway body of #151.
                         explicitError = true;
-                        if (object.length() == 1 && value.matches("[a-z0-9_]{1,64}")) {
-                            code = value;
-                        }
+                        code = value;
                     }
                 }
             }

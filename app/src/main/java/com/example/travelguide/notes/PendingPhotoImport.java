@@ -52,7 +52,21 @@ final class PendingPhotoImport {
                                     int existingPhotos, int maxPhotos) {
         int slots = maxPhotos - Math.max(0, existingPhotos);
         if (slots <= 0) return null;
-        return create(draftId, selected, slots, maxPhotos + slots, false);
+        return create(draftId, selected, slots,
+            candidateLimit(existingPhotos, maxPhotos), false);
+    }
+
+    /**
+     * How many picker candidates may be handed to the importer: the
+     * free slots plus a bounded fallback pool, so a photo that fails
+     * to read (or duplicates one already present) does not spend a
+     * slot and a later candidate can still fill it (#217/#352). The
+     * picker hand-off must keep this whole pool; truncating earlier
+     * drops candidates the importer would have kept (#403).
+     */
+    static int candidateLimit(int existingPhotos, int maxPhotos) {
+        int slots = maxPhotos - Math.max(0, existingPhotos);
+        return slots <= 0 ? 0 : maxPhotos + slots;
     }
 
     /**

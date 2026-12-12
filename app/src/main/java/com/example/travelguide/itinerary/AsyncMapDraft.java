@@ -36,7 +36,12 @@ final class AsyncMapDraft {
         MapDraftWire.Step step = startOnce(client, active);
         int retryMs = 2_000;
         while (active.getAsBoolean()) {
-            if (step != null && step.reply != null) return step.reply;
+            if (step != null && step.reply != null) {
+                // A reply that only arrived after the total deadline is
+                // not this round's normal completion (#402).
+                checkTime();
+                return step.reply;
+            }
             if (step != null) {
                 retryMs = 2_000;
                 report.accept(observe(step.nativeTask));
@@ -45,7 +50,7 @@ final class AsyncMapDraft {
             if (!active.getAsBoolean()) return null;
             checkTime();
             try {
-                step = client.checkDraftReceipt(selected, receipt);
+                step = client.checkDraftReceipt(selected, receipt, budgetMs());
             } catch (OvsaClient.Failure error) {
                 if (!transientNetwork(error)) throw error;
                 report.accept(Progress.RECONNECTING);
@@ -71,13 +76,23 @@ final class AsyncMapDraft {
         if (!active.getAsBoolean()) return null;
         if (!started) {
             started = true;
-            try { initial = client.beginDraftReceipt(selected, goal, receipt); }
+            try { initial = client.beginDraftReceipt(selected, goal, receipt, budgetMs()); }
             catch (OvsaClient.Failure failure) {
                 if (!transientNetwork(failure)) submitFailure = failure;
             }
         }
         if (submitFailure != null) throw submitFailure;
         return initial;
+    }
+
+    /**
+     * Budget for one receipt exchange: never a fresh independent
+     * allowance, only what is left of the total wait, capped at the
+     * usual per-exchange limit (#402). Connect, read and delivery all
+     * stay inside the original deadline.
+     */
+    private int budgetMs() throws OvsaClient.Failure {
+        return (int) Math.min(8_000, checkTime());
     }
 
     private void pause(int millis) throws InterruptedException, OvsaClient.Failure {
