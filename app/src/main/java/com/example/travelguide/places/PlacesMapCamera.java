@@ -60,6 +60,34 @@ final class PlacesMapCamera {
      * actually drawn and name any shortfall instead of claiming
      * every place is shown.
      */
+    /** Draws one marker; false when the SDK reports it did not draw. */
+    interface MarkerDrawer {
+        boolean draw(int index);
+    }
+
+    /**
+     * Draw every marker, guarding each one (#565). The base map has
+     * already loaded when this runs, so one marker's icon drawing
+     * throwing must not escape the loaded callback: that callback
+     * had already cancelled the load timeout and retry, leaving the
+     * status on "loading" forever with the drawn markers unclaimed.
+     * A throwing or null-result marker is a shortfall the status
+     * names (#347); markers before and after it still draw.
+     *
+     * @return how many markers actually drew
+     */
+    static int drawMarkers(int total, MarkerDrawer drawer) {
+        int drawn = 0;
+        for (int i = 0; i < total; i++) {
+            try {
+                if (drawer.draw(i)) drawn++;
+            } catch (RuntimeException | LinkageError markerFailed) {
+                // Shortfall, reported by markerStatus; keep drawing.
+            }
+        }
+        return drawn;
+    }
+
     static String markerStatus(int drawn, int total) {
         if (drawn >= total) return "高德地图标记 · " + total + " 个点";
         return "高德地图标记 · 已显示 " + drawn + "/" + total

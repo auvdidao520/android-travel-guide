@@ -14,16 +14,39 @@ test('the staged download runs the connector and the plan_trip executor without 
     fileURLToPath(new URL('./package-connector.mjs', import.meta.url)), stage,
   ], { encoding: 'utf8', cwd: root, timeout: 5_000 });
   assert.equal(packaging.status, 0, packaging.stderr);
-  assert.deepEqual((await readdir(stage)).sort(), [
+  const staged = (await readdir(stage)).sort();
+  assert.deepEqual(staged, [
     'README.md', 'amap-road-lookup.mjs', 'amap-road-lookup.test.mjs', 'bridge-output.test.mjs',
     'bridge.mjs', 'bridge.test.mjs', 'check-ovsa-interop.mjs', 'check-ovsa-task.mjs',
     'contract.mjs', 'main.mjs', 'package.json',
     'plan-trip-contract.md', 'plan-trip-contract.mjs', 'plan-trip-contract.test.mjs',
     'plan-trip-executor.mjs', 'plan-trip-executor.test.mjs', 'plan-trip-native.mjs',
+    'plan-trip-native.test.mjs',
     'plan-trip-receipts.mjs', 'plan-trip-receipts.test.mjs', 'plan-trip-reply.mjs',
     'plan-trip-reply.test.mjs', 'plan-trip-stop.test.mjs', 'plan-trip-worker.mjs',
     'plan-trip-worker.test.mjs',
   ]);
+  // #545: the explicit package whitelist must not silently drift
+  // behind the source tree. Every server regression test ships in
+  // the download unless it is excluded here with a stated reason,
+  // so adding a *.test.mjs without packaging it fails this test
+  // instead of letting the download's self-test pass on a subset.
+  const excluded = new Map([
+    ['package-connector.test.mjs',
+      'the packaging test itself; it stages from a checkout'],
+  ]);
+  const sourceTests = (await readdir(fileURLToPath(new URL('.', import.meta.url))))
+    .filter((name) => name.endsWith('.test.mjs')).sort();
+  assert.ok(sourceTests.length > 0, 'no source server tests found');
+  for (const name of sourceTests) {
+    if (excluded.has(name)) {
+      assert.ok(excluded.get(name), name + ' exclusion needs a reason');
+      assert.ok(!staged.includes(name), name + ' is excluded but staged');
+    } else {
+      assert.ok(staged.includes(name),
+        name + ' is a server regression test missing from the download package');
+    }
+  }
 
   const spec = { protocol_version: '0.2', type: 'REQUEST', operation: 'spec', id: 'smoke' };
   const connector = spawnSync(process.execPath, ['main.mjs'], {
