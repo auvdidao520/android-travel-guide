@@ -221,6 +221,13 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         return items;
     }
 
+    /** Exact number of stored trips, however many pages that spans. */
+    public int count() {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM trips", null)) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
+    }
+
     /**
      * Trips older than {@code cursor} (the oldest trip already shown):
      * exactly what 「加载更早行程」 can still reach. Counting the whole
