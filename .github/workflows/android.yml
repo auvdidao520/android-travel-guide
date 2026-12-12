@@ -389,6 +389,8 @@ jobs:
             app/src/main/java/com/example/travelguide/accounts/NicknameDraft.java \
             tests/NicknameDraftHostTest.java
           java -cp "$classes" com.example.travelguide.accounts.NicknameDraftHostTest
+      - name: Check unsaved nickname draft rides in saved state
+        run: python3 tests/test_nickname_draft_restore.py
       - name: Check pending note open survives recreation
         run: |
           classes="$(mktemp -d)"
