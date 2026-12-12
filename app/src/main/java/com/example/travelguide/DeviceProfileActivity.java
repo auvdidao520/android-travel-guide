@@ -22,6 +22,7 @@ import com.example.travelguide.accounts.AccountActivity;
 import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.accounts.ProfileCard;
 import com.example.travelguide.itinerary.DeviceItineraryStore;
+import com.example.travelguide.itinerary.ItineraryDetailActivity;
 import com.example.travelguide.itinerary.ItineraryHistoryActivity;
 import com.example.travelguide.itinerary.ItineraryRouteActivity;
 import com.example.travelguide.notes.NotesStore;
@@ -415,9 +416,12 @@ public final class DeviceProfileActivity extends Activity {
                         entry.demo, entry.snapshot, entry.preferences, entry.routeEdited()));
                     long id = entry.id;
                     boolean hasRoute = entry.hasRoute();
+                    DeviceItineraryStore.Entry selected = entry;
                     historyDirect.put(Long.toString(id), new Direct("打开行程", () -> {
                         if (hasRoute) startActivity(ItineraryRouteActivity.open(this, id));
-                        else open(ItineraryHistoryActivity.class, null);
+                        // Route-less records open their own detail page;
+                        // the list would drop the selection (#267).
+                        else startActivity(ItineraryDetailActivity.open(this, selected, false, false));
                     }));
                 }
                 historySection = ProfilePreview.Section.of(rows, false);

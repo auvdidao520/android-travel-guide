@@ -112,15 +112,32 @@ public final class SavedPlaceLinks {
         return pinLabel(name + suffix);
     }
 
-    public static List<ItineraryRoute.Stop> forItinerary(Context app) throws JSONException {
-        List<ItineraryRoute.Stop> stops = new ArrayList<>();
+    /** One replacement candidate: the stop to submit plus its address. */
+    public static final class Replacement {
+        public final ItineraryRoute.Stop stop;
+        public final String address;
+
+        private Replacement(ItineraryRoute.Stop stop, String address) {
+            this.stop = stop;
+            this.address = address;
+        }
+    }
+
+    /**
+     * Saved places the map editor may swap in (#229). The address
+     * rides along so same-name candidates can be told apart in the
+     * picker; dropping it here made identical rows save different
+     * coordinates.
+     */
+    public static List<Replacement> forReplacement(Context app) throws JSONException {
+        List<Replacement> candidates = new ArrayList<>();
         try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
             for (Place place : db.list()) {
                 ItineraryRoute.Stop stop = place.routeStop();
-                if (stop != null) stops.add(stop);
+                if (stop != null) candidates.add(new Replacement(stop, place.address));
             }
         }
-        return stops;
+        return candidates;
     }
 
     /** Pin labels are capped at 120 chars; a longer POI name is truncated, not dropped. */
