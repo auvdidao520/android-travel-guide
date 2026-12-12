@@ -65,6 +65,10 @@ public final class DeviceProfileActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // Expanded preview rows survive rotation by record id (#261).
+        String[] expanded = ProfilePreview.restoreExpanded(
+            state == null ? null : state.getStringArray("expandedIds"));
+        System.arraycopy(expanded, 0, expandedIds, 0, expandedIds.length);
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         LinearLayout body = TravelUi.column(this);
@@ -82,6 +86,11 @@ public final class DeviceProfileActivity extends Activity {
         setContentView(root);
         TravelUi.enterStagger(body);
         TravelUi.reveal(tabs, 4 * TravelUi.STAGGER_STEP_MS);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putStringArray("expandedIds", expandedIds.clone());
     }
 
     @Override protected void onResume() {
