@@ -153,11 +153,18 @@ public final class ItineraryHistoryActivity extends Activity {
         // A write started by the destroyed instance is still running:
         // this page must not start a second transfer over it (#424).
         // Adopt that busy state before re-preparing below: preparation
-        // is not a transfer, so assigning inFlight() afterwards would
-        // overwrite the flag prepareExport sets and reopen the
+        // is not a transfer, so assigning the busy flag afterwards
+        // would overwrite the flag prepareExport sets and reopen the
         // import/export entries over the preparing export (#574).
-        if (!legacy) importingOrExporting = TRANSFER.inFlight();
-        if (!legacy) adoptedTransfer = TRANSFER.activeToken();
+        // Busy and its token come from one consistent read (#653):
+        // reading them separately let a settle landing between the
+        // reads strand busy=true with token 0, which no release path
+        // can clear. No active token, no adopted busy mark.
+        if (!legacy) {
+            long active = TRANSFER.activeToken();
+            importingOrExporting = active != 0;
+            adoptedTransfer = active;
+        }
         // Rotation during preparation: this instance re-prepares the
         // same confirmed export; the destroyed instance drops its own
         // payload, so the picker still opens at most once (#342).
@@ -204,9 +211,17 @@ public final class ItineraryHistoryActivity extends Activity {
         // copy (#635): give the copy back before re-adopting
         // whatever is in flight now.
         if (!legacy) releaseAdoptedTransfer(adoptedTransfer);
-        if (!legacy && TRANSFER.inFlight()) importingOrExporting = true;
-        if (!legacy && TRANSFER.inFlight())
-            adoptedTransfer = TRANSFER.activeToken();
+        // One consistent read for busy plus token (#653): a settle
+        // between separate reads left busy=true with token 0 and
+        // both file buttons dead for good. Only ever set here, so
+        // this page's own local busy states survive a quiet mailbox.
+        if (!legacy) {
+            long active = TRANSFER.activeToken();
+            if (active != 0) {
+                importingOrExporting = true;
+                adoptedTransfer = active;
+            }
+        }
         // Collect a transfer outcome that settled while this page
         // was recreated or paused (#424); delivered exactly once.
         if (!legacy) TRANSFER.attach(transferListener);
