@@ -6,7 +6,10 @@ are truncated to 120 and invalid entries are skipped one by one. The pin cap
 must not cap the candidate list (issue #263),
 and the preview workflow must trigger on both notebook entry files.
 
-The profile's saved-places total must not reuse that capped candidate list:
+The profile's saved-places total and recent previews come from one
+snapshot read (issue #260: two reads could straddle a concurrent save
+and show a total of 2 above 3 previews), and that total must not reuse
+the capped candidate list:
 with 101 or 104 saved places it reported 100 while the saved list showed
 101/104 (issue #172). The count must come from the same uncapped
 PlaceStore.list() the saved list renders, coordinates filter included in
@@ -59,14 +62,15 @@ class SavedPlaceLinks(unittest.TestCase):
 
     def test_profile_saved_count_not_capped_by_notebook_candidates(self):
         refresh = re.search(r'private void refreshCounts\(\).*?\n    }', PROFILE, re.S).group(0)
-        self.assertIn('SavedPlaceLinks.savedCount(this)', refresh)
+        self.assertIn('SavedPlaceLinks.savedSnapshot(this, ProfilePreview.RECENT_LIMIT)', refresh)
         self.assertNotIn('forNotebook(this).size()', refresh)
         # Same uncapped source the saved list renders (store.list()), so
         # 101/104 saved places count as 101/104, not the 100-pin cap; and
         # no coordinates filter, which the saved list does not apply either.
         self.assertIn('List<Place> marks = store.list();', PLACES)
-        body = re.search(r'int savedCount\(.*?\n    }', LINKS, re.S).group(0)
-        self.assertIn('return db.list().size();', body)
+        body = re.search(r'SavedSnapshot savedSnapshot\(.*?\n    }', LINKS, re.S).group(0)
+        self.assertIn('List<Place> all = db.list();', body)
+        self.assertIn('all.size()', body)
         self.assertNotIn('100', body)
         self.assertNotIn('hasCoordinates', body)
 

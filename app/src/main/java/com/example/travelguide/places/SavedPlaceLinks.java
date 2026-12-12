@@ -16,16 +16,6 @@ import java.util.List;
 public final class SavedPlaceLinks {
     private SavedPlaceLinks() {}
 
-    /**
-     * Exact saved-places total, matching the list PlacesActivity renders.
-     * forNotebook() is not a total: it drops places without coordinates,
-     * so counting it under-reported the collection (issue #172).
-     */
-    public static int savedCount(Context app) throws JSONException {
-        try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
-            return db.list().size();
-        }
-    }
 
     /** One saved place as the 「我的」 preview renders it (issue #64). */
     public static final class SavedPreview {
@@ -42,16 +32,35 @@ public final class SavedPlaceLinks {
         }
     }
 
-    /** Newest saved places first (store order), capped at {@code limit}. */
-    public static List<SavedPreview> recentSaved(Context app, int limit) throws JSONException {
-        List<SavedPreview> recent = new ArrayList<>();
+    /** Exact total plus newest previews from one read (issues #172, #260). */
+    public static final class SavedSnapshot {
+        public final int total;
+        public final List<SavedPreview> recent;
+
+        private SavedSnapshot(int total, List<SavedPreview> recent) {
+            this.total = total;
+            this.recent = recent;
+        }
+    }
+
+    /**
+     * One consistent snapshot for 「我的」: the exact total and the
+     * newest {@code limit} previews come from a single store list, so
+     * a save landing mid-refresh cannot show a total of 2 above 3
+     * previews (issue #260). The total matches the list
+     * PlacesActivity renders; forNotebook() is not a total, as it
+     * drops places without coordinates (issue #172).
+     */
+    public static SavedSnapshot savedSnapshot(Context app, int limit) throws JSONException {
         try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
-            for (Place place : db.list()) {
+            List<Place> all = db.list();
+            List<SavedPreview> recent = new ArrayList<>();
+            for (Place place : all) {
                 if (recent.size() >= limit) break;
                 recent.add(new SavedPreview(place));
             }
+            return new SavedSnapshot(all.size(), recent);
         }
-        return recent;
     }
 
     public static List<NotesStore.Pin> forNotebook(Context app) throws JSONException {

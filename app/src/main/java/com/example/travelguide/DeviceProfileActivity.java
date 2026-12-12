@@ -413,11 +413,14 @@ public final class DeviceProfileActivity extends Activity {
             ProfilePreview.Section savedSection;
             Map<String, Direct> savedDirect = new HashMap<>();
             try {
-                // Exact total; forNotebook() drops coordinate-less places (#172).
-                places = Integer.toString(SavedPlaceLinks.savedCount(this));
+                // Exact total and newest previews from one snapshot
+                // read, so they cannot straddle a concurrent save
+                // (#172, #260).
+                SavedPlaceLinks.SavedSnapshot snapshot =
+                    SavedPlaceLinks.savedSnapshot(this, ProfilePreview.RECENT_LIMIT);
+                places = Integer.toString(snapshot.total);
                 List<ProfilePreview.Row> rows = new ArrayList<>();
-                for (SavedPlaceLinks.SavedPreview place
-                        : SavedPlaceLinks.recentSaved(this, ProfilePreview.RECENT_LIMIT)) {
+                for (SavedPlaceLinks.SavedPreview place : snapshot.recent) {
                     rows.add(ProfilePreview.saved(place.id, place.name, place.category,
                         place.address, place.description));
                     String id = place.id;
