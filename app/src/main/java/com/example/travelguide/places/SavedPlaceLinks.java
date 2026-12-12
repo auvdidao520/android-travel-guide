@@ -18,9 +18,8 @@ public final class SavedPlaceLinks {
 
     /**
      * Exact saved-places total, matching the list PlacesActivity renders.
-     * forNotebook() is not a total: it drops places without coordinates and
-     * stops at the 100-pin notebook cap, so counting it under-reported any
-     * collection over 100 (issue #172).
+     * forNotebook() is not a total: it drops places without coordinates,
+     * so counting it under-reported the collection (issue #172).
      */
     public static int savedCount(Context app) throws JSONException {
         try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
@@ -67,7 +66,6 @@ public final class SavedPlaceLinks {
                 } catch (IllegalArgumentException ignored) {
                     continue;
                 }
-                if (pins.size() >= 100) break;
             }
         }
         return pins;

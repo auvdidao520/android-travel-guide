@@ -278,12 +278,21 @@ public final class ItineraryRouteActivity extends Activity {
                 scheduleOrder = schedule;
                 scheduleDays = days;
                 readOnly = frozen;
+                boolean restoredSaved = false;
                 if (!readOnly && state != null && entry.routeJson.equals(state.getString(ORIGINAL))) {
                     ItineraryRoute draft = ItineraryRoute.parse(state.getString(DRAFT));
                     if (draft != null) route = draft;
+                } else if (state != null && entry.routeJson.equals(state.getString(DRAFT))
+                        && !entry.routeJson.equals(state.getString(ORIGINAL))) {
+                    // The save that was in flight across recreation landed
+                    // before this page read the record (#254): the restored
+                    // draft is already the stored route, present it saved.
+                    restoredSaved = true;
                 }
                 showOriginal.setEnabled(true);
                 render();
+                if (restoredSaved)
+                    status.setText("已保存。原始安排时间不会随手动编辑更新。");
             });
         });
     }
@@ -559,17 +568,53 @@ public final class ItineraryRouteActivity extends Activity {
                 // A day layout may have been saved after this page loaded;
                 // re-check so that case reads as read-only, not a retryable error.
                 frozenNow = ItineraryDayStore.hasSchedule(store, id);
-                committed = !frozenNow && store.updateRoute(id, expected, proposed);
+                // Rotation during a queued save can leave this page with a
+                // stale baseline after the original write landed (#254):
+                // if the store already holds exactly the proposed route,
+                // that save succeeded -- do not CAS it again and report
+                // the zero-row update as a failure.
+                DeviceItineraryStore.Entry current = null;
+                boolean readCurrent = false;
+                if (!frozenNow) {
+                    try {
+                        current = store.get(id);
+                        readCurrent = current != null;
+                    } catch (RuntimeException ignored) { /* Fall back to the CAS below. */ }
+                }
+                var decision = readCurrent
+                    ? HistoryRouteSave.decide(false, current.routeJson, expected, proposed.toJson())
+                    : HistoryRouteSave.Decision.WRITE;
+                if (decision == HistoryRouteSave.Decision.ALREADY_SAVED) {
+                    committed = true;
+                    updated = current.route == null ? null : current;
+                } else if (decision == HistoryRouteSave.Decision.WRITE) {
+                    committed = store.updateRoute(id, expected, proposed);
+                    if (!committed) {
+                        // The write may have landed between the read and
+                        // the CAS (the pre-rotation save); re-check once.
+                        try {
+                            DeviceItineraryStore.Entry landed = store.get(id);
+                            if (landed != null && HistoryRouteSave.decide(false,
+                                    landed.routeJson, expected, proposed.toJson())
+                                    == HistoryRouteSave.Decision.ALREADY_SAVED) {
+                                committed = true;
+                                updated = landed.route == null ? null : landed;
+                            }
+                        } catch (RuntimeException ignored) { /* Report the failure below. */ }
+                    }
+                }
                 if (committed) {
                     // The route is already saved; a failed read-back must not be
                     // reported as a failed save, or a retry would CAS against the
                     // stale routeJson and could never succeed. Fall back to the
                     // proposed route locally and leave visited null (the existing
                     // "暂时无法读取到访进度" degradation) instead.
-                    try {
-                        updated = store.get(id);
-                        if (updated != null && updated.route == null) updated = null;
-                    } catch (RuntimeException ignored) { updated = null; }
+                    if (updated == null) {
+                        try {
+                            updated = store.get(id);
+                            if (updated != null && updated.route == null) updated = null;
+                        } catch (RuntimeException ignored) { updated = null; }
+                    }
                     if (updated != null) {
                         try {
                             persisted = store.visits(id);
