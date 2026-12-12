@@ -77,6 +77,53 @@ public final class PlacesMapCameraHostTest {
         }));
         equal(0, PlacesMapCamera.drawMarkers(0, index -> true));
 
+        // #593: first draw only got one of two far-apart markers and
+        // framed that single point; the redraw then drew both but
+        // the camera stayed on the single-point view because the
+        // partial success had already marked the camera positioned.
+        // A partial auto-frame must not claim the camera: recovery
+        // frames everything drawn this time.
+        var framing = new PlacesMapCamera.Framing(false);
+        equal(PlacesMapCamera.InitialMove.SINGLE_POINT, framing.moveFor(false));
+        framing.framed(1, 2, false);
+        equal(PlacesMapCamera.InitialMove.ALL_POINTS, framing.moveFor(true));
+        framing.framed(2, 2, false);
+        equal(PlacesMapCamera.InitialMove.KEEP, framing.moveFor(true));
+        // Auto-framing alone is not a user view worth saving: after
+        // recreation the same set reframes identically, and a
+        // partial recreation can still recover.
+        equal(false, framing.userOwned());
+
+        // A manual move after the partial frame owns the camera:
+        // recovery must not yank the view back.
+        var manual = new PlacesMapCamera.Framing(false);
+        equal(PlacesMapCamera.InitialMove.SINGLE_POINT, manual.moveFor(false));
+        manual.framed(1, 2, false);
+        equal(false, manual.touchAction(0)); // ACTION_DOWN: plain tap
+        equal(PlacesMapCamera.InitialMove.ALL_POINTS, manual.moveFor(true));
+        equal(true, manual.touchAction(2)); // ACTION_MOVE: drag
+        equal(PlacesMapCamera.InitialMove.KEEP, manual.moveFor(true));
+        equal(true, manual.userOwned());
+        var pinch = new PlacesMapCamera.Framing(false);
+        equal(true, pinch.touchAction(5)); // ACTION_POINTER_DOWN
+        equal(PlacesMapCamera.InitialMove.KEEP, pinch.moveFor(true));
+        var doubleTap = new PlacesMapCamera.Framing(false);
+        doubleTap.doubleTapZoom();
+        equal(PlacesMapCamera.InitialMove.KEEP, doubleTap.moveFor(false));
+
+        // A restored genuine user view is kept from the start (#174).
+        var restored = new PlacesMapCamera.Framing(true);
+        equal(PlacesMapCamera.InitialMove.KEEP, restored.moveFor(true));
+        equal(true, restored.userOwned());
+
+        // A failed camera move framed nothing: redraw retries it,
+        // and nothing drawn claims nothing either.
+        var failed = new PlacesMapCamera.Framing(false);
+        failed.framed(2, 2, true);
+        equal(PlacesMapCamera.InitialMove.ALL_POINTS, failed.moveFor(true));
+        failed.framed(0, 2, false);
+        equal(PlacesMapCamera.InitialMove.ALL_POINTS, failed.moveFor(true));
+
         System.out.println("PlacesMapCameraHostTest PASS " + cases + " cases");
     }
 
