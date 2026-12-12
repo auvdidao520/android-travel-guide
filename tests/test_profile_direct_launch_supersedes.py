@@ -22,7 +22,7 @@ PROFILE = (ROOT / 'app/src/main/java/com/example/travelguide'
 
 
 def method(name):
-    return re.search(r'private void ' + name + r'\(.*?\\n    \\}\\n',
+    return re.search(r'private void ' + name + r'\(.*?\n    \}\n',
                      PROFILE, re.S).group(0)
 
 
@@ -35,8 +35,8 @@ class ProfileDirectLaunchSupersedes(unittest.TestCase):
         # is released instead of delivered or deferred.
         self.assertEqual(2, body.count('pendingLaunches.claimLaunch();'))
         claims = [m.start() for m in
-                  re.finditer(r'pendingLaunches\\.claimLaunch\\(\\);', body)]
-        starts = [m.start() for m in re.finditer(r'startActivity\\(', body)]
+                  re.finditer(r'pendingLaunches\.claimLaunch\(\);', body)]
+        starts = [m.start() for m in re.finditer(r'startActivity\(', body)]
         self.assertEqual(len(claims), len(starts))
         for claim, start in zip(claims, starts):
             self.assertLess(claim, start)
@@ -53,7 +53,7 @@ class ProfileDirectLaunchSupersedes(unittest.TestCase):
                         notes.index('pendingLaunches.claimLaunch();'))
 
     def test_history_direct_action_claims_before_starting(self):
-        block = re.search(r'historyDirect\\.put\\(.*?\\}\\);', PROFILE, re.S).group(0)
+        block = re.search(r'historyDirect\.put\(.*?\}\);', PROFILE, re.S).group(0)
         self.assertIn('pendingLaunches.claimLaunch();', block)
         self.assertLess(block.index('pendingLaunches.claimLaunch();'),
                         block.index('startActivity('))
