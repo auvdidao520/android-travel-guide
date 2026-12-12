@@ -42,8 +42,8 @@ final class AsyncPlanTrip {
      */
     PlanTripClient.Draft await(PlanTripClient client, BooleanSupplier active,
             Consumer<String> progress) throws IOException, InterruptedException {
-        if (completed != null) return completed;
-        if (terminalFailure != null) throw terminalFailure;
+        PlanTripClient.Draft settled = settledDraft();
+        if (settled != null) return settled;
         if (!active.getAsBoolean()) return null;
         boolean confirmedHere = startOnce(client, active, progress);
         if (!active.getAsBoolean()) return null;
@@ -52,7 +52,10 @@ final class AsyncPlanTrip {
         // recreated page does not sit on a stale waiting label, and so is a
         // submission whose POST outcome was uncertain (#124): the original
         // receipt is asked directly, never resent.
-        if (confirmedHere) pause();
+        if (confirmedHere) {
+            PlanTripClient.Draft done = pause();
+            if (done != null) return done;
+        }
         while (active.getAsBoolean()) {
             if (Thread.interrupted()) throw new InterruptedException();
             PlanTripClient.Draft draft;
@@ -70,9 +73,13 @@ final class AsyncPlanTrip {
                 // A received HTTP status with an explicit outcome
                 // (cancelled, failed, invalid reply) is the receipt's
                 // real outcome: never retry it, and keep it so a
-                // recreated owner sees the same outcome.
-                terminalFailure = terminal;
-                throw terminal;
+                // recreated owner sees the same outcome. But one
+                // receipt has one terminal outcome (#615): if the
+                // destroyed owner's in-flight GET already landed a
+                // complete valid draft, this later corrupt reply
+                // must not overwrite it -- the recreated page gets
+                // that draft instead of a damaged-reply error.
+                return recordTerminal(terminal);
             } catch (PlanTripClient.GatewayTransient gateway) {
                 // A bare gateway 502/503/504 with no terminal error body,
                 // or a 429 rate-limiting this status query (#494), is
@@ -80,7 +87,7 @@ final class AsyncPlanTrip {
                 // polling the same receipt -- never resubmit -- honouring
                 // Retry-After when the gateway advertised one, until the
                 // whole-request deadline.
-                if (System.nanoTime() >= deadline) throw timedOut();
+                if (System.nanoTime() >= deadline) return recordTimeout();
                 if (gateway.retryAfterMs > 0) waitMs = gateway.retryAfterMs;
                 draft = null;
             } catch (IOException transientFault) {
@@ -88,15 +95,18 @@ final class AsyncPlanTrip {
                 // timeout, connection reset, ...). The accepted ticket may
                 // still finish, so keep polling the same receipt until the
                 // whole-request deadline (#112).
-                if (System.nanoTime() >= deadline) throw timedOut();
+                if (System.nanoTime() >= deadline) return recordTimeout();
                 draft = null;
             }
-            if (draft != null) {
-                completed = draft;
-                return draft;
-            }
+            if (draft != null) return recordCompleted(draft);
+            // The other owner's poll may have settled this receipt
+            // while this one was still waiting: serve that one
+            // terminal outcome instead of polling again.
+            PlanTripClient.Draft settled = settledDraft();
+            if (settled != null) return settled;
             if (!active.getAsBoolean()) return null;
-            pause(waitMs);
+            PlanTripClient.Draft done = pause(waitMs);
+            if (done != null) return done;
         }
         return null;
     }
@@ -147,22 +157,53 @@ final class AsyncPlanTrip {
         return -1;
     }
 
-    private void pause() throws InterruptedException, OvsaClient.Failure {
-        pause(2_000);
+    // Terminal arbitration (#615): exactly one of a validated draft
+    // or a terminal failure settles this receipt, whichever is
+    // recorded first under this monitor. A later outcome of the
+    // other kind -- a corrupt reply after a valid draft, a draft
+    // after a delivered failure, a timeout racing either -- serves
+    // the settled outcome instead of replacing it, so the destroyed
+    // and recreated owners can never report different results for
+    // the same receipt. No recovery POST is ever sent.
+    private synchronized PlanTripClient.Draft settledDraft()
+            throws OvsaClient.Failure {
+        if (completed != null) return completed;
+        if (terminalFailure != null) throw terminalFailure;
+        return null;
     }
 
-    private void pause(int millis) throws InterruptedException, OvsaClient.Failure {
+    private synchronized PlanTripClient.Draft recordCompleted(
+            PlanTripClient.Draft draft) throws OvsaClient.Failure {
+        if (completed == null && terminalFailure == null) completed = draft;
+        return settledDraft();
+    }
+
+    private synchronized PlanTripClient.Draft recordTerminal(
+            OvsaClient.Failure terminal) throws OvsaClient.Failure {
+        if (completed == null && terminalFailure == null)
+            terminalFailure = terminal;
+        return settledDraft();
+    }
+
+    private PlanTripClient.Draft recordTimeout() throws OvsaClient.Failure {
+        return recordTerminal(
+            new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT, 0));
+    }
+
+    private PlanTripClient.Draft pause()
+            throws InterruptedException, OvsaClient.Failure {
+        return pause(2_000);
+    }
+
+    private PlanTripClient.Draft pause(int millis)
+            throws InterruptedException, OvsaClient.Failure {
         try {
             Thread.sleep(Math.min(millis, OvsaClient.remaining(deadline)));
         } catch (SocketTimeoutException expired) {
-            throw timedOut();
+            return recordTimeout();
         }
-    }
-
-    private OvsaClient.Failure timedOut() {
-        OvsaClient.Failure failure =
-            new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT, 0);
-        terminalFailure = failure;
-        return failure;
+        // The other owner's GET may have landed the draft while
+        // this owner waited between polls.
+        return settledDraft();
     }
 }
