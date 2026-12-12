@@ -446,7 +446,12 @@ public final class PlacesMapActivity extends Activity {
                 mapView = null;
             }
             status.setText("无法初始化应用内地图。请检查 Android Key 或使用高德地图打开。");
-            addConsentButton();
+            // Consent already granted and still standing (#595): a
+            // plain retry, not the terms again. Only a missing
+            // consent reopens the consent entry. The external Amap
+            // entry in the bottom bar stays either way.
+            if (AmapGate.hasConsent(this)) addRetryButton();
+            else addConsentButton();
         }
     }
 
