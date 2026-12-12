@@ -36,7 +36,7 @@ public final class ProfilePreviewHostTest {
 
         // History row: real title chain, date + demo summary, snapshot detail.
         ProfilePreview.Row history = ProfilePreview.history(
-            7, "西湖 · 雷峰塔", "12月3日 09:30", true, "第一天……", "慢节奏");
+            7, "西湖 · 雷峰塔", "12月3日 09:30", true, "第一天……", "慢节奏", false);
         check("history id", "7", history.id);
         check("history title", "西湖 → 雷峰塔", history.title);
         if (!history.summary.contains("本地示例"))
@@ -45,6 +45,25 @@ public final class ProfilePreviewHostTest {
         if (!history.detail.contains("第一天") || !history.detail.contains("慢节奏"))
             throw new AssertionError("history detail: " + history.detail);
         cases++;
+
+        // Issue #253: after a history route edit, the title carries the
+        // current stops but the snapshot is still the original plan. The
+        // expanded detail must show the current stops first and label the
+        // snapshot 原始安排, never present the replaced stop as current.
+        ProfilePreview.Row edited = ProfilePreview.history(
+            8, "西湖 · 龙井村", "12月3日 09:30", false,
+            "西湖\n建议步行 · 约 20 分钟\n灵隐寺", "慢节奏", true);
+        check("edited title", "西湖 → 龙井村", edited.title);
+        if (!edited.detail.startsWith("当前站点：西湖 → 龙井村")
+                || !edited.detail.contains("原始安排")
+                || edited.detail.indexOf("原始安排") > edited.detail.indexOf("灵隐寺"))
+            throw new AssertionError("edited detail: " + edited.detail);
+        cases++;
+        // Unedited history keeps the plain snapshot, unlabelled.
+        ProfilePreview.Row unedited = ProfilePreview.history(
+            9, "西湖 · 灵隐寺", "12月3日 09:30", false,
+            "西湖\n灵隐寺", "", false);
+        check("unedited detail", "西湖\n灵隐寺", unedited.detail);
 
         // Saved row: address summary wins, category stands in when blank.
         check("saved summary", "西湖区龙井路",
@@ -61,7 +80,11 @@ public final class ProfilePreviewHostTest {
         if (!note.summary.contains("西湖"))
             throw new AssertionError("note summary: " + note.summary);
         cases++;
-        check("note detail", "湖边风大。", note.detail);
+        // Issue #262: the expanded preview must show the saved place too,
+        // not only the summary line (received notes carry it as text).
+        if (!note.detail.contains("西湖") || !note.detail.contains("湖边风大。"))
+            throw new AssertionError("note detail place: " + note.detail);
+        cases++;
         check("note empty body", "（没有正文）",
             ProfilePreview.note("n2", "题", " ", null, "12月3日", false).detail);
         if (!ProfilePreview.note("n3", "题", "文", null, "12月3日", true)
@@ -74,6 +97,22 @@ public final class ProfilePreviewHostTest {
         check("expand first", "a", ProfilePreview.toggle(null, "a"));
         check("expand switch", "b", ProfilePreview.toggle("a", "b"));
         check("expand collapse", null, ProfilePreview.toggle("a", "a"));
+
+        // Expanded rows survive recreation (#261): saved ids restore
+        // per kind, blanks and overflow are dropped, missing kinds
+        // stay collapsed, and a stale id simply matches no row.
+        String[] restored = ProfilePreview.restoreExpanded(
+            new String[]{"h1", "  ", "n1", "extra"});
+        check("restore length", ProfilePreview.Kind.values().length, restored.length);
+        check("restore history", "h1", restored[ProfilePreview.Kind.HISTORY.ordinal()]);
+        check("restore blank collapsed", null, restored[ProfilePreview.Kind.SAVED.ordinal()]);
+        check("restore note", "n1", restored[ProfilePreview.Kind.NOTE.ordinal()]);
+        String[] none = ProfilePreview.restoreExpanded(null);
+        check("restore null length", ProfilePreview.Kind.values().length, none.length);
+        check("restore null collapsed", null, none[0]);
+        String[] shortSaved = ProfilePreview.restoreExpanded(new String[]{"h1"});
+        check("restore short keeps first", "h1", shortSaved[0]);
+        check("restore short pads null", null, shortSaved[2]);
 
         // Every category carries a left icon glyph and an accessible name
         // (#66), and the right side only hints expansion.

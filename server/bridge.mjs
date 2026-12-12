@@ -117,7 +117,12 @@ export function createBridge({
       if (!draftRequest && req.url !== '/api/itinerary') throw new RequestFault(404, 'not_found');
       if (req.method !== 'POST') throw new RequestFault(405, 'method_not_allowed');
       if (draftRequest && !draftsEnabled) throw new RequestFault(503, 'map_draft_transport_unavailable');
-      const asyncDraft = draftRequest && req.headers.prefer === 'respond-async';
+      // RFC 7240: Prefer is a comma-separated list and preference names
+      // are case-insensitive, so "respond-async, wait=10" still asks for
+      // async; unimplemented companion preferences are ignored (#212).
+      const asyncDraft = draftRequest && typeof req.headers.prefer === 'string'
+        && req.headers.prefer.split(',').some((preference) =>
+          preference.trim().split(/[;=]/, 1)[0].trim().toLowerCase() === 'respond-async');
       const key = asyncDraft ? receiptKey(req.headers.authorization) : undefined;
       if (asyncDraft && !key) throw new RequestFault(400, 'invalid_trip_receipt');
       const roadHeader = draftRequest && req.headers[ROAD_HEADER];

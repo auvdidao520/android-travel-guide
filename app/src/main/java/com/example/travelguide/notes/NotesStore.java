@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.util.AtomicFile;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -18,6 +19,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.UUID;
 
 import com.example.travelguide.OrientedBitmap;
@@ -204,6 +207,28 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
         return savePrivatePhoto(decode(uri));
     }
 
+    /**
+     * SHA-256 of a private photo copy's bytes, or null when it cannot be
+     * read. The same source file re-picked later decodes and re-encodes
+     * to the same copy, so this fingerprint recognises it without ever
+     * storing the source URI (#220). Never call from the UI thread.
+     */
+    String photoFingerprint(String id) {
+        try (InputStream stream = new FileInputStream(photoFile(id))) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[8192];
+            for (int n; (n = stream.read(buffer)) != -1;) digest.update(buffer, 0, n);
+            StringBuilder hex = new StringBuilder(64);
+            for (byte value : digest.digest()) {
+                hex.append(Character.forDigit((value >> 4) & 0xf, 16));
+                hex.append(Character.forDigit(value & 0xf, 16));
+            }
+            return hex.toString();
+        } catch (IOException | RuntimeException | NoSuchAlgorithmException unreadable) {
+            return null;
+        }
+    }
+
     interface PhotoSource {
         Bitmap load(int index) throws IOException;
     }
@@ -274,18 +299,21 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
         }
     }
 
-    public void pruneAbandonedPhotos() {
+    /**
+     * Deletes copied photos older than 24h that no saved note
+     * references. {@code keepIds} are photos a restored draft or a
+     * pending save still references (#226): they may be over 24h old
+     * without ever having been written into the note table, and must
+     * not be pruned from under the editor that just restored them.
+     */
+    public void pruneAbandonedPhotos(java.util.Set<String> keepIds) {
         File[] files = directory().listFiles();
         if (files == null) return;
         final long cutoff = System.currentTimeMillis() - ORPHAN_AGE;
         for (File file : files) {
-            String name = file.getName();
-            if (file.lastModified() >= cutoff) continue;
-            String baseName = name.endsWith(".new") || name.endsWith(".bak")
-                    ? name.substring(0, name.length() - 4) : name;
-            if (!baseName.endsWith(".jpg")) continue;
-            String id = baseName.substring(0, baseName.length() - 4);
-            if (validId(id)) deleteUnattachedPhoto(id);
+            String id = OrphanPhotoPrune.candidateId(
+                    file.getName(), file.lastModified(), cutoff, keepIds);
+            if (id != null) deleteUnattachedPhoto(id);
         }
     }
 

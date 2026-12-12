@@ -130,6 +130,19 @@ final class PlannerEntryHostTest {
                 "blank new URL counts as unconfigured");
             check(PlannerEntry.decide("", "", false) == PlannerEntry.TEXT,
                 "no draft endpoint falls back to the text plan entry");
+
+            // Preference length follows the entry that will receive it
+            // (#213): the draft entries accept 240 characters, so a
+            // 151-character preference must not be cut at the legacy
+            // text limit of 120; the text entry keeps its own limit.
+            check(PlannerEntry.PLAN_TRIP.preferenceLimit() == 240,
+                "automatic drawing accepts a 240-character preference");
+            check(PlannerEntry.ASYNC_MAP_DRAFT.preferenceLimit() == 240,
+                "legacy receipt draft accepts a 240-character preference");
+            check(PlannerEntry.MAP_DRAFT.preferenceLimit() == 240,
+                "sync map draft accepts a 240-character preference");
+            check(PlannerEntry.TEXT.preferenceLimit() == 120,
+                "legacy text entry keeps its 120-character preference limit");
         } finally {
             legacy.server.stop(0);
             current.server.stop(0);

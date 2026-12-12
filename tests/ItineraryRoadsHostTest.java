@@ -65,13 +65,30 @@ final class ItineraryRoadsHostTest {
         check(roads.reset(ab, DRIVE) && roads.visible(DRIVE).isEmpty()
             && roads.visible(WALK).equals(List.of(walkedBC)), "refresh clears queried leg only");
 
+        // #221: querying a second leg while the first is still in flight
+        // must not discard the first leg's valid result. Both overlapping
+        // queries finish independently and both polylines stay drawn;
+        // only a superseded retry of the same leg is rejected.
+        roads.clear();
         var estimates = new RouteEstimate();
-        var stale = estimates.begin(bc);
-        var active = estimates.begin(ab);
-        if (estimates.finish(stale, DRIVE, droveAB)) roads.receive(bc, DRIVE, droveAB);
-        if (estimates.finish(active, DRIVE, droveAB)) roads.receive(ab, DRIVE, droveAB);
-        check(roads.visible(DRIVE).equals(List.of(droveAB)),
-            "late callback after request switch never adds geometry to other leg");
+        var firstLeg = estimates.begin(ab);
+        var secondLeg = estimates.begin(bc);
+        check(estimates.begin(ab) == null, "issue 221: same leg still cannot double-query");
+        check(estimates.finish(firstLeg, WALK, walkedAB)
+                && estimates.finish(secondLeg, WALK, walkedBC),
+            "issue 221: overlapping legs both accept their results");
+        roads.receive(ab, WALK, walkedAB);
+        roads.receive(bc, WALK, walkedBC);
+        check(roads.visible(WALK).equals(List.of(walkedAB, walkedBC)),
+            "issue 221: both legs stay drawn after overlapping queries");
+        check(estimates.pending(), "issue 221: drive modes still pending");
+        check(estimates.finish(secondLeg, DRIVE, droveAB)
+                && estimates.finish(firstLeg, DRIVE, droveAB)
+                && !estimates.pending(),
+            "issue 221: out-of-order completion settles every leg");
+        var retryLeg = estimates.begin(ab);
+        check(retryLeg != null && !estimates.finish(firstLeg, WALK, walkedAB),
+            "issue 221: superseded same-leg callback still discarded");
         roads.clear();
         check(roads.legCount() == 2 && roads.visible(WALK).isEmpty() && roads.visible(DRIVE).isEmpty(),
             "departure invalidation clears every leg and mode but keeps the route");
@@ -95,6 +112,30 @@ final class ItineraryRoadsHostTest {
             && !roads.receive(ac, WALK, walkedAC),
             "issue 210: no offered leg means no drawn leg");
         check(new ItineraryRoads().visible(WALK).isEmpty(), "cache does not persist to a new screen");
+        // Issue #255: addPolyline can return null (the SDK swallows a
+        // renderer failure), leaving no line on the map. Such a leg was
+        // still counted in "已绘制 1 / 1 段". Only a leg whose every line
+        // was actually added counts as drawn, and the status separates
+        // "route found" from "road drawn".
+        check(ItineraryRoads.legDrawn(List.of(true, true)),
+            "issue 255: every line added means the leg is drawn");
+        check(!ItineraryRoads.legDrawn(List.of(true, false)),
+            "issue 255: one null polyline means the leg is not drawn");
+        check(!ItineraryRoads.legDrawn(List.of()),
+            "issue 255: no lines means nothing was drawn");
+        check(ItineraryRoads.drawStatus(1, 1, 1, "步行")
+                .equals("已绘制 1 / 1 段高德步行路线。"),
+            "issue 255: fully drawn status unchanged");
+        check(ItineraryRoads.drawStatus(0, 1, 1, "步行")
+                .equals("已查到 1 / 1 段高德步行路线，其中 0 段已绘制，1 段未能画到地图上。"),
+            "issue 255: found-but-undrawn is not reported as drawn");
+        check(ItineraryRoads.drawStatus(1, 2, 3, "驾车")
+                .equals("已查到 2 / 3 段高德驾车路线，其中 1 段已绘制，1 段未能画到地图上。"),
+            "issue 255: partial draw counts only added legs");
+        check(ItineraryRoads.drawStatus(0, 0, 2, "步行")
+                .equals("未绘制步行路线，地图只显示站点。"),
+            "issue 255: nothing found keeps the stations-only status");
+
         System.out.println("PASS_ITINERARY_ROADS " + assertions + " assertions");
     }
 

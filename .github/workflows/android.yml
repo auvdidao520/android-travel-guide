@@ -29,10 +29,14 @@ jobs:
         run: python3 tests/test_saved_place_links.py
       - name: Check history pages order by original trip date
         run: python3 tests/test_history_order.py
-      - name: Check edit-trip returns to existing chat
-        run: python3 tests/test_edit_trip_reuse.py
       - name: Check async wait keeps retry text after process death
         run: python3 tests/test_async_retry_draft.py
+      - name: Check edit-trip returns to existing chat
+        run: python3 tests/test_edit_trip_reuse.py
+      - name: Check Amap consent granted elsewhere applies on resume
+        run: python3 tests/test_amap_consent_resume.py
+      - name: Check profile direct opens selected route-less trip
+        run: python3 tests/test_profile_history_direct.py
       - name: Check Amap route URI contract
         run: |
           classes="$(mktemp -d)"
@@ -284,6 +288,13 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingNoteSave.java \
             tests/PendingNoteSaveHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingNoteSaveHostTest
+      - name: Check export preparation survives editor recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/PendingExport.java \
+            tests/PendingExportHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.PendingExportHostTest
       - name: Check save identity survives road-result labels
         run: |
           # PlanRow pulls in ItineraryRoute/TripMapPreview (org.json);
@@ -329,6 +340,13 @@ jobs:
             app/src/main/java/com/example/travelguide/accounts/ProfileCard.java \
             tests/ProfileCardHostTest.java
           java -cp "$classes" com.example.travelguide.accounts.ProfileCardHostTest
+      - name: Check profile notebook launch cannot double-fire
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/ProfileLaunchGate.java \
+            tests/ProfileLaunchGateHostTest.java
+          java -cp "$classes" com.example.travelguide.ProfileLaunchGateHostTest
       - name: Check profile previews list the newest records
         run: |
           classes="$(mktemp -d)"
@@ -336,6 +354,13 @@ jobs:
             app/src/main/java/com/example/travelguide/ProfilePreview.java \
             tests/ProfilePreviewHostTest.java
           java -cp "$classes" com.example.travelguide.ProfilePreviewHostTest
+      - name: Check unsaved nickname survives profile re-render
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/accounts/NicknameDraft.java \
+            tests/NicknameDraftHostTest.java
+          java -cp "$classes" com.example.travelguide.accounts.NicknameDraftHostTest
       - name: Check send and category actions carry icons
         run: python3 tests/test_action_icons.py
       - name: Check next-stop bar summarises verifiable leg time
@@ -352,6 +377,15 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryDetail.java \
             tests/HistoryDetailHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryDetailHostTest
+      - name: Check orphan photo prune keeps restored draft photos
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/OrphanPhotoPrune.java \
+            tests/OrphanPhotoPruneHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.OrphanPhotoPruneHostTest
+      - name: Check itinerary export reads one snapshot
+        run: python3 tests/test_itinerary_export_snapshot.py
       - name: Check direct note open failure reloads the list
         run: |
           classes="$(mktemp -d)"
@@ -359,5 +393,12 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/NoteRules.java \
             tests/NoteOpenRecoveryHostTest.java
           java -cp "$classes" com.example.travelguide.notes.NoteOpenRecoveryHostTest
+      - name: Check held export picker waits for history page
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/HistoryExportGate.java \
+            tests/HistoryExportGateHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.HistoryExportGateHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.widget.Toast;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.text.InputFilter;
 import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -222,7 +221,10 @@ public final class ItineraryActivity extends Activity {
         composer.setHintTextColor(MUTED);
         composer.setSingleLine(true);
         composer.setImeOptions(EditorInfo.IME_ACTION_SEND);
-        composer.setFilters(new InputFilter[]{new InputFilter.LengthFilter(120)});
+        // No LengthFilter: it would silently cut a pasted preference at
+        // 120 characters even though the draft entries accept 240 (#213).
+        // submit() checks the receiving entry's limit and asks the user
+        // to trim instead of dropping the tail without a word.
         composer.setPadding(dp(16), dp(10), dp(16), dp(10));
         composer.setBackground(TravelUi.outline(this, 0x99ffffff, 16));
         composer.setMinimumHeight(dp(52));
@@ -306,12 +308,22 @@ public final class ItineraryActivity extends Activity {
         // conversation exactly as it was. Only an explicit new selection
         // from the map/list replaces the places.
         if (!intent.hasExtra(PLACES)) return;
+        var selection = PlaceSelection.normalize(intent.getStringArrayListExtra(PLACES),
+            intent.getStringArrayListExtra(IDS), 3);
+        // Re-picking exactly the same places (IDs, coordinates, order)
+        // re-enters this conversation; it must not discard the draft,
+        // messages or unsent input (#250). Only a real change below
+        // starts a new draft.
+        if (PlaceSelection.sameSelection(places, originalIds,
+                selectedRoute == null ? null : selectedRoute.toJson(),
+                selection, intent.getStringExtra(SELECTED_ROUTE))) {
+            setIntent(intent);
+            return;
+        }
         cancelPlanWork();
         // The new selection supersedes any unconsumed preview from the old one.
         TripMapPreview.clear();
         setIntent(intent);
-        var selection = PlaceSelection.normalize(intent.getStringArrayListExtra(PLACES),
-            intent.getStringArrayListExtra(IDS), 3);
         places = selection.names();
         originalIds = selection.ids();
         selectedRoute = ItineraryRoute.parse(intent.getStringExtra(SELECTED_ROUTE));
@@ -370,6 +382,12 @@ public final class ItineraryActivity extends Activity {
         }
         if (!hasPlannerEndpoint()) {
             composer.setError("未连接行程服务，暂时无法生成行程。");
+            return;
+        }
+        int limit = PlannerEntry.decide(
+            draftEndpoint, mapDraftEndpoint, BuildConfig.OVSA_ASYNC_MAP_DRAFT).preferenceLimit();
+        if (text.length() > limit) {
+            composer.setError("偏好最多 " + limit + " 字，请删减后再发送。");
             return;
         }
         requestPlan(text);
@@ -584,7 +602,13 @@ public final class ItineraryActivity extends Activity {
     }
 
     private static String planFailure(OvsaClient.Failure failure, boolean receipt) {
-        if (receipt && failure.status == 404) return "找不到上次回执，无法确认任务结果。未重新发送。";
+        // A missing planning endpoint (#252) is not a missing receipt:
+        // nothing was accepted, so point at the service, not the ticket.
+        if (failure.problem == OvsaClient.Problem.ENDPOINT_NOT_FOUND)
+            return "行程服务没有提供规划接口，请检查服务地址。未重新发送。";
+        if (failure.problem == OvsaClient.Problem.RECEIPT_UNKNOWN
+                || (receipt && failure.status == 404))
+            return "找不到上次回执，无法确认任务结果。未重新发送。";
         switch (failure.problem) {
             case BUSY: return "行程服务正忙，稍后再试。";
             case TIMED_OUT: return receipt ? "等待已超时，任务可能仍在执行。未重新发送。" : "这次规划超时了。";
@@ -681,7 +705,10 @@ public final class ItineraryActivity extends Activity {
         // The map gets the same edited route (#123): changed legs lose their
         // old-direction road at once and are re-queried when the map shows
         // them. Cancelling returns above, leaving the drawn trip untouched.
-        TripMapPreview.publishEdited(edit);
+        // The edit entry only exists for a confirmed draft (draftRevision),
+        // so after process death the restored stops still reach the map
+        // even though the in-process preview is gone (#238).
+        TripMapPreview.publishEdited(edit, draftRevision != null);
         // Changed legs now show their pending road state in the session
         // too, not only on the map (#162).
         syncRoadRows();
@@ -708,7 +735,7 @@ public final class ItineraryActivity extends Activity {
         ArrayList<PlanRow> output = new ArrayList<>();
         for (int i = 0; i < plan.stops.size(); i++) {
             OvsaClient.Stop stop = plan.stops.get(i);
-            output.add(PlanRow.stop(stop.arrival + "–" + stop.departure + "   " + names.get(stop.placeId)));
+            output.add(PlanRow.timedStop(stop.arrival + "–" + stop.departure, names.get(stop.placeId)));
             if (i < plan.legs.size()) {
                 OvsaClient.Leg leg = plan.legs.get(i);
                 String mode = leg.mode == OvsaClient.Transport.WALK ? "步行"
@@ -815,7 +842,7 @@ public final class ItineraryActivity extends Activity {
                     new LinearLayout.LayoutParams(dp(2), 0, 1));
                 stop.addView(rail, new LinearLayout.LayoutParams(dp(26), -1));
                 LinearLayout info = column();
-                String time = timePrefix(line);
+                String time = row.time();
                 if (time != null) {
                     TextView badge = label(time, 13, ACCENT, true);
                     badge.setBackground(round(0x99d9ecec, 10));
@@ -824,8 +851,7 @@ public final class ItineraryActivity extends Activity {
                     badgeSpace.bottomMargin = dp(4);
                     info.addView(badge, badgeSpace);
                 }
-                info.addView(label(time == null ? line : line.substring(time.length()).trim(),
-                    15, INK, true));
+                info.addView(label(line, 15, INK, true));
                 LinearLayout.LayoutParams infoSpace = new LinearLayout.LayoutParams(0, -2, 1);
                 infoSpace.leftMargin = dp(10);
                 infoSpace.topMargin = dp(2);
@@ -911,15 +937,6 @@ public final class ItineraryActivity extends Activity {
         params.leftMargin = dp(12);
         params.rightMargin = dp(12);
         return params;
-    }
-
-    /** Leading "09:00" / "09:00–10:30" token of a plan row, or null. */
-    private static String timePrefix(String line) {
-        int end = 0;
-        while (end < line.length() && "0123456789:–-".indexOf(line.charAt(end)) >= 0) end++;
-        if (end == 0 || end >= line.length() || line.charAt(end) != ' ') return null;
-        String token = line.substring(0, end);
-        return token.contains(":") ? token : null;
     }
 
     /** Title of the plan as it currently stands: the (possibly edited) route wins over the original selection. */
