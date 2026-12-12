@@ -65,6 +65,7 @@ public final class TravelMapPanel extends FrameLayout {
     private static final String PIN_DRAFT_NAME = "home_pin_draft_name";
     private static final String PIN_DRAFT_NOTE = "home_pin_draft_note";
     private static final String TRIP_CAMERA_USER_MOVED = "home_trip_camera_user_moved";
+    private static final String TRIP_BAR_EXPANDED = "home_trip_bar_expanded";
     private static final String LOCATE_PENDING = "home_locate_pending";
     private static final String DEVICE_OWNER = "device-local";
     private static final int OPEN_PIN_FILE = 7712;
@@ -127,6 +128,10 @@ public final class TravelMapPanel extends FrameLayout {
         tripPending = trip != null;
         tripCamera = new TripCameraState(trip == null ? null : trip.route(),
             savedState != null && savedState.getBoolean(TRIP_CAMERA_USER_MOVED));
+        // Same retained draft after recreation: keep the trip bar as
+        // the user left it instead of folding the stops away (#339).
+        tripBarExpanded = trip != null && savedState != null
+            && savedState.getBoolean(TRIP_BAR_EXPANDED);
         pendingLocate.restore(savedState != null && savedState.getBoolean(LOCATE_PENDING));
         if (savedState != null && savedState.containsKey(PIN_DRAFT_LAT)) {
             pinDraftLat = savedState.getDouble(PIN_DRAFT_LAT);
@@ -462,6 +467,7 @@ public final class TravelMapPanel extends FrameLayout {
             state.putString(PIN_DRAFT_NOTE, pinDraftNote);
         }
         state.putBoolean(TRIP_CAMERA_USER_MOVED, tripCamera.userMoved());
+        state.putBoolean(TRIP_BAR_EXPANDED, tripBarExpanded);
         state.putBoolean(LOCATE_PENDING, pendingLocate.savedPending());
         if (mapView == null) return;
         Bundle saved = new Bundle();
@@ -664,6 +670,10 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     public void showTrip(com.example.travelguide.itinerary.TripMapPreview next) {
+        // A genuinely new draft starts folded; the same route (late
+        // road result, recreation redelivery) keeps the user's state.
+        if ((trip == null ? null : trip.route()) != (next == null ? null : next.route()))
+            tripBarExpanded = false;
         trip = next;
         tripPending = true;
         // Same route = same draft (e.g. a late road result): keep any
