@@ -2,17 +2,23 @@ package com.example.travelguide.notes;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.media.ExifInterface;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 
 public final class NoteExchangePreviewChecks {
     private NoteExchangePreviewChecks() {}
 
     public static void roundTrip(Context app, String sourceId) throws Exception {
+        orientedImport(app);
         NoteTransfer transfer = new NoteTransfer(app);
         try {
             transfer.prepareExport(NotesStore.newId());
@@ -78,6 +84,63 @@ public final class NoteExchangePreviewChecks {
                 require(receiver.list().size() == previous + 1, "malformed transfer changed nothing");
             } finally {
                 receiver.delete(imported.id);
+            }
+        }
+    }
+
+    /**
+     * Issue #404: a received note photo whose pixels are 480x320 with
+     * EXIF Orientation=6 must be stored as the 320x480 image it
+     * displays as, not re-encoded sideways without the tag.
+     */
+    private static void orientedImport(Context app) throws Exception {
+        Bitmap sideways = Bitmap.createBitmap(480, 320, Bitmap.Config.ARGB_8888);
+        sideways.eraseColor(0xff336699);
+        File jpeg = new File(app.getCacheDir(), "orientation-check.jpg");
+        try (FileOutputStream out = new FileOutputStream(jpeg)) {
+            require(sideways.compress(Bitmap.CompressFormat.JPEG, 90, out),
+                    "orientation fixture encodes");
+        } finally {
+            sideways.recycle();
+        }
+        ExifInterface exif = new ExifInterface(jpeg.getPath());
+        exif.setAttribute(ExifInterface.TAG_ORIENTATION,
+                String.valueOf(ExifInterface.ORIENTATION_ROTATE_90));
+        exif.saveAttributes();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (FileInputStream in = new FileInputStream(jpeg)) {
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = in.read(buffer)) != -1) bytes.write(buffer, 0, count);
+        } finally {
+            jpeg.delete();
+        }
+        byte[] payload = NoteExchange.write(new NoteExchange.Payload(
+                "方向检查", "竖拍照片", "杭州",
+                Collections.singletonList(bytes.toByteArray())));
+        new NoteTransfer(app).importFrom(new ByteArrayInputStream(payload));
+        try (NotesStore store = new NotesStore(app)) {
+            NotesStore.Note imported = null;
+            for (NotesStore.Note note : store.list()) {
+                if (note.imported && "方向检查".equals(note.title)) {
+                    imported = note;
+                    break;
+                }
+            }
+            require(imported != null, "oriented note imported");
+            try {
+                NotesStore.Note detail = store.find(imported.id);
+                require(detail != null && detail.photoIds.size() == 1,
+                        "oriented photo persisted");
+                Bitmap image = store.loadPreview(detail.photoIds.get(0), 960);
+                require(image != null && image.getWidth() == 320
+                                && image.getHeight() == 480,
+                        "EXIF orientation applied to pixels, got "
+                                + (image == null ? "null"
+                                    : image.getWidth() + "x" + image.getHeight()));
+                image.recycle();
+            } finally {
+                store.delete(imported.id);
             }
         }
     }

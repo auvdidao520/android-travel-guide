@@ -96,7 +96,34 @@ public final class NoteExchangeHostTest {
         rejected(VALID + "{}");
         rejected(VALID + repeat(' ', NoteExchange.MAX_FILE_BYTES));
         rejected(new byte[]{'{', '"', (byte) 0xc3, '(', '"', '}'});
+        // Issue #399: the file is fully read and validated, then the
+        // document provider throws from close(). That cleanup error
+        // must not fail the import (the note would already be saved
+        // and a retry would duplicate it).
+        same("Test", NoteExchange.readAndClose(closeFails(VALID)).content.title);
+        // A genuine read failure still propagates, and a close error
+        // on top of it never masks the read failure.
+        try {
+            NoteExchange.readAndClose(closeFails("{not a note"));
+            throw new AssertionError("Accepted invalid exchange via readAndClose");
+        } catch (IOException expected) {
+            checks++;
+            same(false, "provider close failed".equals(expected.getMessage()));
+        }
+        // Normal streams close cleanly through the same path.
+        same("Test", NoteExchange.readAndClose(
+            new ByteArrayInputStream(VALID.getBytes(StandardCharsets.UTF_8))).content.title);
+
         System.out.println("PASS " + checks + " production note-exchange format checks");
+    }
+
+    /** Stream that delivers its bytes, then throws only from close(). */
+    private static java.io.InputStream closeFails(String text) {
+        return new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)) {
+            @Override public void close() throws IOException {
+                throw new IOException("provider close failed");
+            }
+        };
     }
 
     private static byte[] buildJpeg() throws IOException {
