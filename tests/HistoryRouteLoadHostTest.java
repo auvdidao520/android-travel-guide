@@ -61,28 +61,6 @@ public final class HistoryRouteLoadHostTest {
         check("unscheduled has no schedule message", null,
             HistoryRouteLoad.scheduleMessage(HistoryRouteLoad.Schedule.UNSCHEDULED));
 
-        // Issue #426: only the day-schedule flag read failed. That
-        // is neither "scheduled" nor "unscheduled": the page stays
-        // safely read-only but must say the schedule state could
-        // not be read and can be retried, never claim a saved day
-        // layout exists.
-        check("scheduled state", HistoryRouteLoad.Schedule.SCHEDULED,
-            HistoryRouteLoad.schedule(Boolean.TRUE));
-        check("unscheduled state", HistoryRouteLoad.Schedule.UNSCHEDULED,
-            HistoryRouteLoad.schedule(Boolean.FALSE));
-        check("unknown state", HistoryRouteLoad.Schedule.UNKNOWN,
-            HistoryRouteLoad.schedule(null));
-        String unknownScheduleMsg = HistoryRouteLoad.scheduleMessage(
-            HistoryRouteLoad.Schedule.UNKNOWN);
-        if (!unknownScheduleMsg.contains("分天状态暂无法读取") || !unknownScheduleMsg.contains("重试")
-                || unknownScheduleMsg.contains("已保存分天"))
-            throw new AssertionError("unknown schedule message: " + unknownScheduleMsg);
-        cases++;
-        check("scheduled message unchanged",
-            "已保存分天安排，地图行程只读；调整顺序或地点请前往「分天安排」。",
-            HistoryRouteLoad.scheduleMessage(HistoryRouteLoad.Schedule.SCHEDULED));
-        check("unscheduled has no schedule message", null,
-            HistoryRouteLoad.scheduleMessage(HistoryRouteLoad.Schedule.UNSCHEDULED));
 
         System.out.println("HistoryRouteLoadHostTest: " + cases + " cases passed");
     }
