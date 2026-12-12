@@ -719,7 +719,8 @@ public final class TravelNotesActivity extends Activity {
                         PendingPhotoImport.dropAlreadyInDraft(draftPrints, added, addedPrints);
                 duplicateCount = dedup.duplicates.size();
                 store.cleanupPhotos(dedup.duplicates);
-                added = dedup.kept;
+                added.clear();
+                added.addAll(dedup.kept);
             } catch (RuntimeException e) {
                 rejected++;
             }
