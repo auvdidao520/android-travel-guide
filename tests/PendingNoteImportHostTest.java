@@ -63,6 +63,15 @@ public final class PendingNoteImportHostTest {
             PendingNoteImport.Outcome.SAVE_FAILURE, saveFailed.outcome());
         check("save failure consumed once", true, saveFailed.tryConsume());
 
+        // A provider read failure (#467) is retained as its own
+        // outcome, so the recreated page keeps the retry-the-same-file
+        // advice instead of the invalid-JSON message.
+        PendingNoteImport readFailed = new PendingNoteImport();
+        readFailed.complete(PendingNoteImport.Outcome.READ_FAILURE);
+        check("read failure outcome retained",
+            PendingNoteImport.Outcome.READ_FAILURE, readFailed.outcome());
+        check("read failure consumed once", true, readFailed.tryConsume());
+
         // Still running: attach does not wake, nothing to consume yet.
         PendingNoteImport running = new PendingNoteImport();
         List<String> waitingPage = new ArrayList<>();
@@ -70,6 +79,28 @@ public final class PendingNoteImportHostTest {
         check("running import does not wake", List.of(), waitingPage);
         check("running import not consumable", false, running.tryConsume());
         check("running import not consumed", false, running.isConsumed());
+
+        // Issue #478: the list 「重试」 rebuilt the header and cleared
+        // busy while an import was still running, re-enabling
+        // 「导入游记」 so the same file imported twice with one
+        // completion toast. The import gate must be held by the
+        // pending import itself -- from start until its outcome is
+        // consumed -- independent of list refreshes clearing busy.
+        PendingNoteImport gated = new PendingNoteImport();
+        check("running import blocks a new import", true, gated.blocksNewImport());
+        gated.complete(true);
+        check("finished but undelivered import still blocks", true,
+            gated.blocksNewImport());
+        check("gate outcome consumed once", true, gated.tryConsume());
+        check("consumed import releases the gate", false, gated.blocksNewImport());
+        // After explicit completion the user may import an independent
+        // copy again: a fresh pending import gates only itself.
+        PendingNoteImport second = new PendingNoteImport();
+        check("independent second import gates itself", true,
+            second.blocksNewImport());
+        second.complete(false);
+        check("second outcome consumed", true, second.tryConsume());
+        check("second import releases the gate", false, second.blocksNewImport());
 
         System.out.println("PendingNoteImportHostTest: " + cases + " cases passed");
     }

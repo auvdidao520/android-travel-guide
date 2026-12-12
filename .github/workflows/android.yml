@@ -37,6 +37,8 @@ jobs:
         run: python3 tests/test_history_map_camera_restore.py
       - name: Check history map walk/drive mode survives rotation
         run: python3 tests/test_history_map_mode_restore.py
+      - name: Check history map retries a failed SDK start on return
+        run: python3 tests/test_history_map_start_retry.py
       - name: Check trip bar expanded state survives rotation
         run: python3 tests/test_trip_bar_expanded_restore.py
       - name: Check pin save offers no fake cancel
@@ -45,6 +47,8 @@ jobs:
         run: python3 tests/test_pin_draft_restore.py
       - name: Check history footer counts only older trips
         run: python3 tests/test_history_older_count.py
+      - name: Check history footer drops stale count when recount fails
+        run: python3 tests/test_history_older_count_unknown.py
       - name: Check history count failure keeps loaded trips
         run: python3 tests/test_history_count_failure_keeps_list.py
       - name: Check async wait keeps retry text after process death
@@ -55,6 +59,8 @@ jobs:
         run: python3 tests/test_amap_consent_resume.py
       - name: Check detail refresh failure keeps last readable trip
         run: python3 tests/test_detail_stale_on_reload_failure.py
+      - name: Check detail keeps last readable trip across recreation
+        run: python3 tests/test_detail_retained_on_recreation.py
       - name: Check detail page re-reads trip on return
         run: python3 tests/test_detail_reload_on_resume.py
       - name: Check pending visit write replays after recreation
@@ -144,6 +150,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.itinerary.ItineraryDaysLoadHostTest
       - name: Check day editor restores the viewed day on recreation
         run: python3 tests/test_days_selected_day_restore.py
+      - name: Check day date picker tentative date survives recreation
+        run: python3 tests/test_days_date_picker_restore.py
       - name: Check itinerary road geometry registry
         run: |
           # Same pinned, checksum-verified JSON-java test JAR as above.
@@ -322,6 +330,8 @@ jobs:
             app/src/main/java/com/example/travelguide/places/TravelPinStatus.java \
             tests/TravelPinStatusHostTest.java
           java -cp "$classes" com.example.travelguide.places.TravelPinStatusHostTest
+      - name: Check undrawn saved pins stay visible and redraw
+        run: python3 tests/test_travel_pin_draw_partial.py
       - name: Check late road result keeps the user camera
         run: |
           classes="$(mktemp -d)"
@@ -344,6 +354,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
             app/src/main/java/com/example/travelguide/places/Place.java \
+            app/src/main/java/com/example/travelguide/places/PlacePhotoOutcome.java \
             app/src/main/java/com/example/travelguide/places/MapPinCodec.java \
             tests/CustomPinSourceHostTest.java
           java -cp "$classes:$json_jar" \
@@ -373,6 +384,13 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingNoteSave.java \
             tests/PendingNoteSaveHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingNoteSaveHostTest
+      - name: Check full-width blank note is rejected
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/NoteRules.java \
+            tests/NoteRulesHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.NoteRulesHostTest
       - name: Check export preparation survives editor recreation
         run: |
           classes="$(mktemp -d)"
@@ -498,6 +516,8 @@ jobs:
         run: python3 tests/test_note_list_anchor.py
       - name: Check note pin read failure keeps retryable entry
         run: python3 tests/test_note_pin_load_failure.py
+      - name: Check pin retry cannot strand a submitted note save
+        run: python3 tests/test_note_pin_retry_save_race.py
       - name: Check note pin retry keeps existing link
         run: python3 tests/test_note_pin_retry_with_existing.py
       - name: Check send and category actions carry icons
@@ -588,6 +608,8 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacePhotoOutcome.java \
             tests/PlacePhotoOutcomeHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacePhotoOutcomeHostTest
+      - name: Check place photo falls through to next candidate
+        run: python3 tests/test_place_photo_fallback.py
       - name: Check notebook pin labels truncate whole characters
         run: |
           classes="$(mktemp -d)"
