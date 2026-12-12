@@ -35,6 +35,8 @@ jobs:
         run: python3 tests/test_history_order.py
       - name: Check history map camera survives rotation
         run: python3 tests/test_history_map_camera_restore.py
+      - name: Check history map walk/drive mode survives rotation
+        run: python3 tests/test_history_map_mode_restore.py
       - name: Check trip bar expanded state survives rotation
         run: python3 tests/test_trip_bar_expanded_restore.py
       - name: Check pin save offers no fake cancel

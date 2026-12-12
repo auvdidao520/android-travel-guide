@@ -47,6 +47,7 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     private java.util.Map<String, String> labels = java.util.Map.of();
     private boolean resumed, ready, closed;
     private static final String MAP_STATE = "history_route_map";
+    private static final String MODE_STATE = "history_route_map_mode";
     // SDK map state from the previous instance (camera included) and
     // whether the first draw still owes it an un-refitted frame (#340).
     private final Bundle restoredMapState;
@@ -62,6 +63,14 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         host = activity;
         restoredMapState = savedState == null ? null : savedState.getBundle(MAP_STATE);
         cameraRestoredPending = restoredMapState != null;
+        // The walk/drive choice is the user's, not the SDK's: carry it
+        // across recreation like the camera (#460). A fresh open has no
+        // saved mode and keeps the walking default; no road data is
+        // persisted, only which mode to ask for again.
+        String savedMode = savedState == null ? null : savedState.getString(MODE_STATE);
+        if (RouteEstimate.Mode.DRIVE.name().equals(savedMode)) {
+            mode = RouteEstimate.Mode.DRIVE;
+        }
         // Lake-wash backdrop under the map; rounded sheet-like corners.
         setBackground(TravelUi.mapBackdrop());
         setClipToOutline(true);
@@ -91,7 +100,8 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         driveButton = modeButton("驾车路线");
         modeControls.addView(walkButton, new RadioGroup.LayoutParams(0, -2, 1f));
         modeControls.addView(driveButton, new RadioGroup.LayoutParams(0, -2, 1f));
-        modeControls.check(walkButton.getId());
+        modeControls.check(mode == RouteEstimate.Mode.DRIVE
+            ? driveButton.getId() : walkButton.getId());
         refreshModeButtons();
         modeControls.setOnCheckedChangeListener((group, checked) -> {
             refreshModeButtons();
@@ -241,6 +251,7 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
 
     /** Carries the SDK camera across recreation, like the home map. */
     void saveMap(Bundle state) {
+        state.putString(MODE_STATE, mode.name());
         if (mapView == null) return;
         Bundle saved = new Bundle();
         mapView.onSaveInstanceState(saved);
