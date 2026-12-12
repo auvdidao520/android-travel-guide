@@ -30,6 +30,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.example.travelguide.places.SavedPlaceLinks;
 import com.example.travelguide.ui.GlassDetails;
 import com.example.travelguide.ui.TravelUi;
 
@@ -56,6 +57,7 @@ public final class TravelNotesActivity extends Activity {
     public static final String EXTRA_PIN_LABEL = "com.example.travelguide.notes.PIN_LABEL";
     private static final String EXTRA_PIN_IDS = "com.example.travelguide.notes.PIN_IDS";
     private static final String EXTRA_PIN_LABELS = "com.example.travelguide.notes.PIN_LABELS";
+    private static final String EXTRA_PINS_LOAD_FAILED = "com.example.travelguide.notes.PINS_LOAD_FAILED";
     private static final int CHOOSE_PHOTOS = 808;
     private static final int IMPORT_NOTE = 809;
     private static final int EXPORT_NOTE = 810;
@@ -68,6 +70,9 @@ public final class TravelNotesActivity extends Activity {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
 
     private final ArrayList<NotesStore.Pin> knownPins = new ArrayList<>();
+    // The caller's saved-places read failed (#333): distinct from a
+    // successful read with zero candidates, which hides the entry.
+    private boolean pinsLoadFailed;
     private LinearLayout frame;
     private LinearLayout toolbar;
     private LinearLayout content;
@@ -107,6 +112,15 @@ public final class TravelNotesActivity extends Activity {
         }
         return intent.putStringArrayListExtra(EXTRA_PIN_IDS, ids)
                 .putStringArrayListExtra(EXTRA_PIN_LABELS, labels);
+    }
+
+    /**
+     * The saved-places read failed before opening (#333). The note
+     * still opens; the editor keeps its 关联地点 entry as a retry
+     * instead of presenting the failure as an empty candidate list.
+     */
+    public static Intent withSavedPinsFailed(Intent intent) {
+        return intent.putExtra(EXTRA_PINS_LOAD_FAILED, true);
     }
 
     @Override public void onCreate(Bundle savedState) {
@@ -297,6 +311,7 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void unpackPins() {
+        pinsLoadFailed = getIntent().getBooleanExtra(EXTRA_PINS_LOAD_FAILED, false);
         ArrayList<String> ids = getIntent().getStringArrayListExtra(EXTRA_PIN_IDS);
         ArrayList<String> labels = getIntent().getStringArrayListExtra(EXTRA_PIN_LABELS);
         if (ids == null || labels == null) return;
@@ -507,9 +522,13 @@ public final class TravelNotesActivity extends Activity {
         editor.addView(bodyField, new LinearLayout.LayoutParams(-1, -2));
         add(editor, -2, 14);
 
-        if (!knownPins.isEmpty() || current.pin != null) {
-            String title = current.pin == null ? "关联地点" : "地点： " + current.pin.label;
-            TextView chip = action(title, ACCENT, v -> choosePin());
+        if (!knownPins.isEmpty() || current.pin != null || pinsLoadFailed) {
+            // A failed candidate read keeps the entry as a retry (#333);
+            // an already-linked place still opens the chooser.
+            boolean retry = pinsLoadFailed && knownPins.isEmpty() && current.pin == null;
+            String title = retry ? "关联地点（收藏读取失败，点按重试）"
+                : current.pin == null ? "关联地点" : "地点： " + current.pin.label;
+            TextView chip = action(title, ACCENT, v -> { if (retry) retryPins(); else choosePin(); });
             chip.setBackground(tappable(PALE_BLUE, 16));
             chip.setMaxLines(2);
             chip.setEllipsize(TextUtils.TruncateAt.END);
@@ -595,6 +614,31 @@ public final class TravelNotesActivity extends Activity {
                 .putExtra(EXTRA_PIN_ID, pin.id)
                 .putExtra(EXTRA_PIN_LABEL, pin.label));
         finish();
+    }
+
+    /** Re-read the saved places in place after a failed open (#333). */
+    private void retryPins() {
+        if (busy || draft == null) return;
+        syncFields();
+        IO.execute(() -> {
+            List<NotesStore.Pin> pins = null;
+            try { pins = SavedPlaceLinks.forNotebook(this); }
+            catch (Exception failed) { /* entry stays, named below */ }
+            List<NotesStore.Pin> loaded = pins;
+            runOnUiThread(() -> {
+                if (!alive() || draft == null) return;
+                if (loaded == null) {
+                    toast("收藏读取失败，请稍后重试。");
+                    return;
+                }
+                knownPins.clear();
+                knownPins.addAll(loaded);
+                pinsLoadFailed = false;
+                syncFields();
+                drawEditor();
+                if (knownPins.isEmpty()) toast("收藏里还没有带坐标的地点。");
+            });
+        });
     }
 
     private void choosePin() {
@@ -862,6 +906,12 @@ public final class TravelNotesActivity extends Activity {
         IO.execute(() -> {
             try {
                 new NoteTransfer(getApplicationContext()).importFrom(selection);
+            } catch (NoteTransfer.SaveFailed e) {
+                // The file was valid; only the local write failed, so
+                // do not send the user to pick another file (#361).
+                runOnUiThread(() -> fail(request,
+                    "游记文件有效，但未能保存到本机。请检查存储空间后重试。"));
+                return;
             } catch (IOException | RuntimeException e) {
                 runOnUiThread(() -> fail(request, "未能导入。请选择有效的旅行游记 JSON（不超过 4 MB）。"));
                 return;
