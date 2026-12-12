@@ -82,6 +82,33 @@ public final class ItineraryDaysHostTest {
         for (int day = 1; day < ItineraryDays.MAX_DAYS; day++) full = full.add("第"+day+"天", null, route);
         var cap = full;
         rejects(() -> cap.add("多余", null, route));
+
+        // Issue #164: after saving a day layout, the read-only map page
+        // must pick the next stop in schedule order, not original route
+        // order. 西湖 -> 灵隐寺 -> 龙井村 with 灵隐寺 moved to day 2
+        // leaves day 1 as 西湖 -> 龙井村, so marking 西湖 visited makes
+        // 龙井村 next, and only then day 2's 灵隐寺.
+        var west = new ItineraryRoute.Stop("west", "西湖", 120.15, 30.25);
+        var lingyin = new ItineraryRoute.Stop("lingyin", "灵隐寺", 120.10, 30.24);
+        var longjing = new ItineraryRoute.Stop("longjing", "龙井村", 120.10, 30.22);
+        var trip = ItineraryRoute.ordered(List.of(west, lingyin, longjing),
+            List.of("west", "lingyin", "longjing"));
+        var scheduled = ItineraryDays.initial(trip).add("第 2 天", null, trip)
+            .move("lingyin", 1, trip);
+        check(scheduled.orderedStops(trip).equals(List.of(west, longjing, lingyin)),
+            "issue 164: schedule order flattens day 1 then day 2");
+        var afterWest = new ItineraryVisitProgress(scheduled.orderedStops(trip), Set.of("west"));
+        check(afterWest.visited == 1 && afterWest.next == longjing,
+            "issue 164: next stop is day 1's remaining 龙井村, not day 2's 灵隐寺");
+        var afterDayOne = new ItineraryVisitProgress(scheduled.orderedStops(trip),
+            Set.of("west", "longjing"));
+        check(afterDayOne.visited == 2 && afterDayOne.next == lingyin,
+            "issue 164: day 2's stop is next only after day 1 is done");
+        // No day layout: the original route order still decides.
+        var unscheduled = new ItineraryVisitProgress(
+            ItineraryDays.initial(trip).orderedStops(trip), Set.of("west"));
+        check(unscheduled.next == lingyin,
+            "issue 164: unscheduled trip keeps original next stop");
         System.out.println("PASS_ITINERARY_DAYS " + checks + " assertions");
     }
 }

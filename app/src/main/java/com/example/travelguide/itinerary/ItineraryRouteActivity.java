@@ -42,6 +42,9 @@ public final class ItineraryRouteActivity extends Activity {
     private DeviceItineraryStore.Entry entry;
     private ItineraryRoute route;
     private Set<String> visited;
+    // Stops in saved day-schedule order when a layout exists; the next
+    // stop follows this order, not the original route order (#164).
+    private java.util.List<ItineraryRoute.Stop> scheduleOrder;
     // Provider durations per directed leg (from.id -> to.id), filled only by
     // ItineraryEstimatePanel queries; absent legs show "—", never an estimate.
     private final Map<String, RouteEstimate.Result> legWalk = new HashMap<>();
@@ -192,7 +195,7 @@ public final class ItineraryRouteActivity extends Activity {
         actions.setPadding(dp(8), dp(8), dp(8), dp(8));
         nextStop = button("规划去下一站", v -> {
             if (saving || dirty() || visited == null) return;
-            ItineraryRoute.Stop next = new ItineraryVisitProgress(entry.route, visited).next;
+            ItineraryRoute.Stop next = new ItineraryVisitProgress(progressOrder(), visited).next;
             if (next != null) chooseDirections(next);
         });
         nextStop.setVisibility(View.GONE);
@@ -220,10 +223,16 @@ public final class ItineraryRouteActivity extends Activity {
         }
     }
 
+    /** Order the next stop is picked in: saved day schedule, else route order. */
+    private java.util.List<ItineraryRoute.Stop> progressOrder() {
+        return scheduleOrder != null ? scheduleOrder : entry.route.stops();
+    }
+
     private void load(Bundle state) {
         io.execute(() -> {
             DeviceItineraryStore.Entry found = null;
             Set<String> read = null;
+            java.util.List<ItineraryRoute.Stop> order = null;
             // Fail closed: if the day-layout check itself fails, do not offer
             // edits the trigger may reject; map/directions/visits still work.
             boolean scheduled = true;
@@ -232,10 +241,20 @@ public final class ItineraryRouteActivity extends Activity {
                 if (found != null && found.route != null) {
                     scheduled = ItineraryDayStore.hasSchedule(store, id);
                     read = store.visits(id);
+                    if (scheduled) {
+                        // The next stop follows the saved day order (#164).
+                        // A layout that cannot be read must not fall back
+                        // to route order and send the user to a later
+                        // day's stop: progress stays unknown instead.
+                        ItineraryDayStore.State layout = ItineraryDayStore.load(store, id);
+                        if (layout == null) read = null;
+                        else order = layout.days.orderedStops(found.route);
+                    }
                 }
             } catch (RuntimeException ignored) { /* Do not present unknown progress as empty. */ }
             DeviceItineraryStore.Entry result = found;
             Set<String> progress = read;
+            java.util.List<ItineraryRoute.Stop> schedule = order;
             boolean frozen = scheduled;
             runOnUiThread(() -> {
                 if (!active()) return;
@@ -247,6 +266,7 @@ public final class ItineraryRouteActivity extends Activity {
                 entry = result;
                 route = result.route;
                 visited = progress;
+                scheduleOrder = schedule;
                 readOnly = frozen;
                 if (!readOnly && state != null && entry.routeJson.equals(state.getString(ORIGINAL))) {
                     ItineraryRoute draft = ItineraryRoute.parse(state.getString(DRAFT));
@@ -265,7 +285,8 @@ public final class ItineraryRouteActivity extends Activity {
             : dirty || entry.routeEdited ? "原始安排时间不会随手动编辑更新。" : "可调整顺序或从本机收藏替换一站。");
         save.setVisibility(readOnly ? View.GONE : View.VISIBLE);
         save.setEnabled(dirty && !saving && !readOnly);
-        ItineraryVisitProgress progress = visited == null ? null : new ItineraryVisitProgress(entry.route, visited);
+        ItineraryVisitProgress progress = visited == null ? null
+            : new ItineraryVisitProgress(progressOrder(), visited);
         if (originalDraft == null) renderProgress(progress, dirty);
         rows.removeAllViews();
         // Vertical stop timeline inside the sheet: node + connector per stop.
