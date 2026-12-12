@@ -101,10 +101,34 @@ function compactDraft(draft, allowMultipart) {
 /** Only enrich a locally validated snapshot; the provider never sees goal text, identity or receipt. */
 export async function enrichDraftReply(parsed, { request, revision, taskId, roadLookup, signal, allowMultipart = false, onProgress }) {
   const proposalText = JSON.stringify(parsed.proposal);
+  // Wire-budget predicate for candidate selection (#546): a road is
+  // only worth choosing if this leg, carried whole, fits the 16 KiB
+  // draft budget alongside the stops and still-unavailable siblings.
+  // compactDraft below remains the final guard when several ready
+  // legs together exceed the budget.
+  const skeleton = buildPlanTripDraft({ request, proposalText, revision });
+  const fitsBudget = (candidate) => {
+    const index = skeleton.legs.findIndex((leg) =>
+      leg.fromPlaceId === candidate.from.placeId
+      && leg.toPlaceId === candidate.to.placeId && leg.mode === candidate.mode);
+    if (index < 0) return false;
+    if (!allowMultipart && candidate.geometryParts) return false;
+    const legs = skeleton.legs.map(({ fromPlaceId, toPlaceId, mode }) => ({
+      fromPlaceId, toPlaceId, mode, status: 'unavailable',
+    }));
+    const { fromPlaceId, toPlaceId, mode } = legs[index];
+    legs[index] = { fromPlaceId, toPlaceId, mode, status: 'ready',
+      ...(candidate.geometryParts
+        ? { geometryParts: candidate.geometryParts }
+        : { geometry: candidate.geometry }),
+      durationSeconds: candidate.durationSeconds };
+    return Buffer.byteLength(JSON.stringify({ draft: { ...skeleton, legs } }))
+      <= MAX_HTTP_DRAFT_BYTES;
+  };
   const { draft } = await executePlanTrip({ request, proposal: parsed.proposal }, {
     revision, taskId, roadLookup: (binding, options) => {
       if (signal.aborted) return null;
-      return roadLookup(binding, { signal: AbortSignal.any([signal, options.signal]), allowMultipart });
+      return roadLookup(binding, { signal: AbortSignal.any([signal, options.signal]), allowMultipart, fits: fitsBudget });
     },
     // Publish each settled leg only after the same validation and wire-size
     // cap as the final draft; unfinished legs stay unavailable in the

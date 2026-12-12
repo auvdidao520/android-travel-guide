@@ -75,9 +75,22 @@ final class ItineraryEstimatePanel {
     }
 
     void show(ItineraryRoute next, List<RouteEstimate.Segment> legs, boolean enabled) {
-        // Editing keeps roads for surviving directed legs; only the single-segment estimate goes.
+        // Editing keeps roads for surviving directed legs (#568):
+        // a query for a leg whose endpoints did not change stays in
+        // flight with its timer and callbacks, so its result still
+        // lands; only changed legs' queries are cancelled, matching
+        // the timeline dropping their 查询中 marks. Clearing all
+        // here stranded the unchanged leg on 查询中 forever.
         boolean legsUnchanged = RouteEstimate.sameLegs(segments, legs);
-        if (route != next || !legsUnchanged) clearEstimate();
+        if (route != next || !legsUnchanged) {
+            if (picker != null) picker.dismiss();
+            for (RouteEstimate.Query dropped : estimate.retainLegs(legs)) {
+                Runnable timeout = timeouts.remove(dropped);
+                if (timeout != null) main.removeCallbacks(timeout);
+                roadCallbacks.remove(dropped);
+            }
+            setStatus(estimate.display());
+        }
         route = next;
         // Keep the existing list object when the legs are unchanged, so a
         // picker opened before a result re-render still refers to the

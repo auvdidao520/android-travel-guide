@@ -149,3 +149,38 @@ test('a later usable candidate in the same response is used when the first canno
   const lookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: () => Response.json(x) });
   assert.equal(await lookup(trip, {}), null);
 });
+
+test('a candidate whose polyline never reaches the destination is not a complete road (#562)', async () => {
+  const complete = { cost: { duration: '700' }, steps: [
+    { polyline: '120.14,30.25;120.145,30.26;120.15,30.27' },
+  ] };
+  // First candidate hugs the origin and stops kilometres short of the
+  // destination, while the response fields claim the right endpoints.
+  const short = { cost: { duration: '4600' }, steps: [
+    { polyline: '120.14,30.25;120.141,30.251' },
+  ] };
+  const farStart = { cost: { duration: '4600' }, steps: [
+    { polyline: '120.149,30.269;120.15,30.27' },
+  ] };
+  for (const [paths, expected] of [
+    [[short, complete], { durationSeconds: 700, geometry: [[120.14, 30.25], [120.145, 30.26], [120.15, 30.27]] }],
+    [[farStart, complete], { durationSeconds: 700, geometry: [[120.14, 30.25], [120.145, 30.26], [120.15, 30.27]] }],
+    [[short], null],
+    [[farStart], null],
+  ]) {
+    const x = response();
+    x.route.paths = paths;
+    const lookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: () => Response.json(x) });
+    const result = await lookup(trip, {});
+    if (expected === null) assert.equal(result, null);
+    else assert.deepEqual(result, { ...trip, ...expected });
+  }
+  // A reasonable road-snap offset at both ends is still the same road.
+  const snapped = response();
+  snapped.route.paths = [{ cost: { duration: '420' }, steps: [
+    { polyline: '120.141,30.251;120.145,30.26;120.149,30.269' },
+  ] }];
+  const lookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: () => Response.json(snapped) });
+  assert.deepEqual(await lookup(trip, {}), { ...trip, durationSeconds: 420,
+    geometry: [[120.141, 30.251], [120.145, 30.26], [120.149, 30.269]] });
+});

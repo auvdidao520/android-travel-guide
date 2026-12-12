@@ -434,6 +434,17 @@ public final class ItineraryRouteActivity extends Activity {
             ? java.util.List.of() : RouteEstimate.segments(route, scheduleDays);
         java.util.Map<String, RouteEstimate.Segment> timelineLegs =
             RouteEstimate.timelineLegs(roadLegs);
+        // 查询中/result marks belong to legs still on offer (#568):
+        // a leg the edit changed drops its mark at once instead of
+        // waiting on a cancelled query, and changing back later
+        // cannot resurrect a stale mark or an old leg's duration.
+        // Surviving legs keep theirs while their query continues.
+        java.util.Set<String> currentLegKeys = new java.util.HashSet<>();
+        for (RouteEstimate.Segment leg : roadLegs)
+            currentLegKeys.add(legKey(leg.from(), leg.to()));
+        queryingLegs.retainAll(currentLegKeys);
+        legWalk.keySet().retainAll(currentLegKeys);
+        legDrive.keySet().retainAll(currentLegKeys);
         // One label set for pins and timeline nodes (#356): under a
         // saved layout it follows the days, not the original route
         // order the rows happen to list in; an unreadable layout
@@ -567,7 +578,11 @@ public final class ItineraryRouteActivity extends Activity {
     }
 
     private static String legKey(ItineraryRoute.Stop from, ItineraryRoute.Stop to) {
-        return from.id + "->" + to.id;
+        // Endpoints, not just ids (#568): a same-id stop at moved
+        // coordinates is a different leg and must not inherit the
+        // old leg's querying mark or duration.
+        return from.id + "@" + from.latitude + "," + from.longitude
+            + "->" + to.id + "@" + to.latitude + "," + to.longitude;
     }
 
     private String legDuration(Map<String, RouteEstimate.Result> legs, String key) {

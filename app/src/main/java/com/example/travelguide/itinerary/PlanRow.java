@@ -52,9 +52,25 @@ record PlanRow(Kind kind, String text, String time) {
         for (PlanRow row : rows) {
             if (text.length() > 0) text.append('\n');
             if (row.time() != null) text.append(row.time()).append(' ');
-            text.append(row.text());
+            text.append(snapshotText(row));
         }
         return text.toString();
+    }
+
+    /**
+     * Row text as persisted (#552). 路线待查询 is a live state, not
+     * history: a leg still being queried when the user saves would
+     * otherwise claim forever that a query is coming, even after the
+     * road lands in the chat. The snapshot states what was true at
+     * save time. Only a transport row's trailing live label is
+     * rewritten -- a stop named like the label keeps its name (#113).
+     */
+    private static String snapshotText(PlanRow row) {
+        String pending = " · 路线待查询";
+        if (row.kind() == Kind.TRANSPORT && row.text().endsWith(pending))
+            return row.text().substring(0, row.text().length() - pending.length())
+                + " · 保存时未获得用时";
+        return row.text();
     }
 
     static String identityText(List<PlanRow> rows) {

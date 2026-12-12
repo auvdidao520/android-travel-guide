@@ -1125,10 +1125,12 @@ public final class TravelMapPanel extends FrameLayout {
     private void importPins(Uri uri, long importId) {
         List<Place> incoming;
         try {
-            try (InputStream in = host.getContentResolver().openInputStream(uri)) {
-                if (in == null) throw new IOException("无法打开文件");
-                incoming = MapPinCodec.read(in);
-            }
+            InputStream in = host.getContentResolver().openInputStream(uri);
+            if (in == null) throw new IOException("无法打开文件");
+            // readAndClose (#564): a close() failure after the file
+            // was fully read and validated must not discard the
+            // import as an unreadable file.
+            incoming = MapPinCodec.readAndClose(in);
         } catch (MapPinCodec.InvalidFile error) {
             deliverImportOutcome(importId, false, "未导入：" + error.getMessage());
             return;
@@ -1232,7 +1234,11 @@ public final class TravelMapPanel extends FrameLayout {
         // stays disabled until that one settles.
         TravelPinStatus.finishImport(importId);
         importButton.setEnabled(!TravelPinStatus.importInFlight());
-        if (success) togglePins(true);
+        // Keep the expand/collapse state the user last chose while
+        // the import was reading (#498): success updates the pins
+        // and reports the count, but must not reopen a panel that
+        // was collapsed back to the map in the meantime. The toggle
+        // label's count still refreshes via refreshPins/showPins.
         toast(message);
         if (success) refreshPins();
     }
