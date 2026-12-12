@@ -688,10 +688,13 @@ public final class TravelMapPanel extends FrameLayout {
         // jumps to one of them (#663): duplicate names carry their
         // note/address, else coordinates; unique names stay plain.
         // The tap still focuses the row's own place.
-        java.util.List<String> pinLabels = PinLabels.drawer(pins.stream()
-            .map(place -> new PinLabels.Row(place.name, place.description,
-                place.address, place.latitude, place.longitude, place.demo))
-            .toList());
+        List<PinLabels.Row> pinRowsForLabels = new ArrayList<>();
+        for (Place place : pins) {
+            pinRowsForLabels.add(new PinLabels.Row(place.name,
+                place.description, place.address, place.latitude,
+                place.longitude, place.demo));
+        }
+        List<String> pinLabels = PinLabels.drawer(pinRowsForLabels);
         for (int i = 0; i < pins.size(); i++) {
             Place place = pins.get(i);
             Button row = button(pinLabels.get(i), v -> focusPin(place));
