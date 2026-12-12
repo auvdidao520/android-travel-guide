@@ -42,6 +42,21 @@ final class PinLabelsHostTest {
             "路".repeat(200) + "😀", 30.25, 120.14, true);
         check(valid(longAddress) && longAddress.length() <= 120 && !longAddress.isEmpty(),
             "over-long address capped to a valid label");
+        // Issue #462: same-name branches whose long addresses share a
+        // prefix and differ only at the tail (door number) must not
+        // truncate into identical labels.
+        String prefix = "浙江省杭州市西湖区文三路".repeat(12);
+        String north = PinLabels.candidate("西湖茶馆", prefix + "北门101号",
+            30.25, 120.14, true);
+        String south = PinLabels.candidate("西湖茶馆", prefix + "南门102号",
+            30.26, 120.15, true);
+        check(valid(north) && valid(south)
+            && north.length() <= 120 && south.length() <= 120,
+            "issue 462: long-address labels stay valid and capped");
+        check(!north.equals(south),
+            "issue 462: tail-differing addresses stay distinguishable");
+        check(north.contains("北门101") && south.contains("南门102"),
+            "issue 462: distinguishing address tail survives truncation");
         check(PinLabels.pin(null) == null, "null name stays null");
         System.out.println("PinLabelsHostTest: " + assertions + " assertions passed");
     }
