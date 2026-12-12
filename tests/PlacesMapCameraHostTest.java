@@ -31,6 +31,16 @@ public final class PlacesMapCameraHostTest {
         equal(PlacesMapCamera.InitialMove.ALL_POINTS,
             PlacesMapCamera.initialMove(false, true));
 
+        // #347: AMap.addMarker can return null (SDK swallows its own
+        // failure), so the header must report markers actually drawn,
+        // not places handed in. All drawn keeps the plain count; any
+        // missing marker is named instead of claiming all are shown.
+        equal("高德地图标记 · 2 个点", PlacesMapCamera.markerStatus(2, 2));
+        equal("高德地图标记 · 已显示 1/2 个点，1 个未能画出",
+            PlacesMapCamera.markerStatus(1, 2));
+        equal("高德地图标记 · 已显示 0/1 个点，1 个未能画出",
+            PlacesMapCamera.markerStatus(0, 1));
+
         System.out.println("PlacesMapCameraHostTest PASS " + cases + " cases");
     }
 
