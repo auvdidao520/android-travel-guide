@@ -104,9 +104,9 @@ public final class TravelPinStatusHostTest {
         equal(false, TravelPinStatus.finishImport(importA + 999));
         equal(true, TravelPinStatus.importInFlight());
         TravelPinStatus.postImportOutcome(importA, true, "新增 2 个，已存在 0 个");
-        TravelPinStatus.ImportOutcome outcomeA = TravelPinStatus.consumeImportOutcome();
-        equal(importA, outcomeA.id);
-        equal(true, TravelPinStatus.finishImport(outcomeA.id));
+        TravelPinStatus.ImportOutcome saveOutcomeA = TravelPinStatus.consumeImportOutcome();
+        equal(importA, saveOutcomeA.id);
+        equal(true, TravelPinStatus.finishImport(saveOutcomeA.id));
         equal(false, TravelPinStatus.importInFlight());
         // The gate is free again for the next import, with a fresh id.
         long importB = TravelPinStatus.beginImport();
@@ -159,6 +159,49 @@ public final class TravelPinStatusHostTest {
         equal(false, none.retryable());
         cases++;
 
+
+        // #570: pin A submitted, rotation, then pin B started before
+        // A's outcome arrived. Saves carry operation ids: A's late
+        // success settles only A, B stays running, and neither
+        // outcome overwrites the other in the handoff.
+        long saveA = TravelPinStatus.pinSaveStarted();
+        if (saveA == 0) throw new AssertionError("first pin save must begin");
+        equal(true, TravelPinStatus.pinSaveRunning(saveA));
+        equal(true, TravelPinStatus.anyPinSaveRunning());
+        long saveB = TravelPinStatus.pinSaveStarted();
+        if (saveB == 0 || saveB == saveA)
+            throw new AssertionError("second pin save needs a fresh id: " + saveB);
+        TravelPinStatus.postPinSaveOutcome(new TravelPinStatus.PinSaveOutcome(
+            saveA, true, true, 30.24, 120.14, "甲", ""));
+        equal(false, TravelPinStatus.pinSaveRunning(saveA));
+        equal(true, TravelPinStatus.pinSaveRunning(saveB));
+        equal(true, TravelPinStatus.anyPinSaveRunning());
+        TravelPinStatus.PinSaveOutcome pinOutcomeA = TravelPinStatus.consumePinSaveOutcome();
+        equal(saveA, pinOutcomeA.id);
+        equal("甲", pinOutcomeA.name);
+        // B's own outcome is still owed and arrives intact.
+        TravelPinStatus.postPinSaveOutcome(new TravelPinStatus.PinSaveOutcome(
+            saveB, true, true, 30.25, 120.15, "乙", "备注"));
+        equal(false, TravelPinStatus.anyPinSaveRunning());
+        TravelPinStatus.PinSaveOutcome pinOutcomeB = TravelPinStatus.consumePinSaveOutcome();
+        equal(saveB, pinOutcomeB.id);
+        equal("乙", pinOutcomeB.name);
+        equal(null, TravelPinStatus.consumePinSaveOutcome());
+        cases++;
+        // A stale/foreign finish cannot release another save, and
+        // consuming by id leaves other outcomes queued.
+        long saveC = TravelPinStatus.pinSaveStarted();
+        long saveD = TravelPinStatus.pinSaveStarted();
+        equal(false, TravelPinStatus.finishPinSave(saveC + 999));
+        equal(true, TravelPinStatus.pinSaveRunning(saveC));
+        TravelPinStatus.postPinSaveOutcome(new TravelPinStatus.PinSaveOutcome(
+            saveD, false, false, 30.26, 120.16, "丁", ""));
+        TravelPinStatus.postPinSaveOutcome(new TravelPinStatus.PinSaveOutcome(
+            saveC, true, true, 30.27, 120.17, "丙", ""));
+        equal(saveC, TravelPinStatus.consumePinSaveOutcome(saveC).id);
+        equal(saveD, TravelPinStatus.consumePinSaveOutcome().id);
+        equal(false, TravelPinStatus.anyPinSaveRunning());
+        cases++;
 
         System.out.println("TravelPinStatusHostTest: " + cases + " cases passed");
     }

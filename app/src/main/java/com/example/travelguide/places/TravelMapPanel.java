@@ -65,6 +65,7 @@ public final class TravelMapPanel extends FrameLayout {
     private static final String PIN_DRAFT_NAME = "home_pin_draft_name";
     private static final String PIN_DRAFT_NOTE = "home_pin_draft_note";
     private static final String PIN_SAVING = "home_pin_saving";
+    private static final String PIN_SAVE_ID = "home_pin_save_id";
     private static final String TRIP_CAMERA_USER_MOVED = "home_trip_camera_user_moved";
     private static final String TRIP_BAR_EXPANDED = "home_trip_bar_expanded";
     private static final String LOCATE_PENDING = "home_locate_pending";
@@ -118,6 +119,9 @@ public final class TravelMapPanel extends FrameLayout {
     // for the retained outcome instead of reopening a second editor,
     // and a failure can hand the same form back for retry.
     private boolean pinSaving;
+    // Operation id of the submitted save above (#570), restored
+    // across recreation so its outcome settles only this draft.
+    private long pinSaveId;
     private boolean resumed, destroyed, ready;
     // The panel now on screen, so an import finishing on a panel
     // destroyed by rotation can hand its outcome to its successor
@@ -145,6 +149,7 @@ public final class TravelMapPanel extends FrameLayout {
             pinDraftName = savedState.getString(PIN_DRAFT_NAME, "");
             pinDraftNote = savedState.getString(PIN_DRAFT_NOTE, "");
             pinSaving = savedState.getBoolean(PIN_SAVING);
+            pinSaveId = savedState.getLong(PIN_SAVE_ID);
         }
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
         currentPanel = new java.lang.ref.WeakReference<>(this);
@@ -488,6 +493,7 @@ public final class TravelMapPanel extends FrameLayout {
             state.putString(PIN_DRAFT_NAME, pinDraftName);
             state.putString(PIN_DRAFT_NOTE, pinDraftNote);
             state.putBoolean(PIN_SAVING, pinSaving);
+            state.putLong(PIN_SAVE_ID, pinSaveId);
         }
         state.putBoolean(TRIP_CAMERA_USER_MOVED, tripCamera.userMoved());
         state.putBoolean(TRIP_BAR_EXPANDED, tripBarExpanded);
@@ -969,6 +975,19 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void addPin(LatLng position) {
+        // One submitted save at a time (#570): starting a second
+        // pin while the previous write is in flight let that
+        // write's late outcome clear this draft. Block explicitly
+        // instead of silently losing either pin; the draft fields
+        // are untouched, so an unsubmitted draft survives to retry.
+        if (TravelPinStatus.anyPinSaveRunning()) {
+            toast("上一标记正在保存，请稍候再添加。");
+            return;
+        }
+        addPinEditor(position);
+    }
+
+    private void addPinEditor(LatLng position) {
         boolean restored = pinDraftLat != null
             && pinDraftLat == position.latitude && pinDraftLng == position.longitude;
         pinDraftLat = position.latitude;
@@ -1048,7 +1067,8 @@ public final class TravelMapPanel extends FrameLayout {
                 pinDraftName = name.getText().toString();
                 pinDraftNote = note.getText().toString();
                 pinSaving = true;
-                TravelPinStatus.pinSaveStarted();
+                pinSaveId = TravelPinStatus.pinSaveStarted();
+                long saveId = pinSaveId;
                 String formName = pinDraftName;
                 String formNote = pinDraftNote;
                 pinIo.execute(() -> {
@@ -1057,11 +1077,13 @@ public final class TravelMapPanel extends FrameLayout {
                         host.runOnUiThread(() -> {
                             if (!active()) {
                                 deliverPinSaveOutcome(new TravelPinStatus.PinSaveOutcome(
-                                    true, inserted, position.latitude, position.longitude,
+                                    saveId, true, inserted, position.latitude, position.longitude,
                                     formName, formNote));
                                 return;
                             }
+                            TravelPinStatus.finishPinSave(saveId);
                             pinSaving = false;
+                            pinSaveId = 0;
                             clearPinDraft();
                             editor.dismiss();
                             toast(inserted ? "标记点已保存" : "相同标记已存在");
@@ -1072,11 +1094,13 @@ public final class TravelMapPanel extends FrameLayout {
                         host.runOnUiThread(() -> {
                             if (!active() || !editor.isShowing()) {
                                 deliverPinSaveOutcome(new TravelPinStatus.PinSaveOutcome(
-                                    false, false, position.latitude, position.longitude,
+                                    saveId, false, false, position.latitude, position.longitude,
                                     formName, formNote));
                                 return;
                             }
+                            TravelPinStatus.finishPinSave(saveId);
                             pinSaving = false;
+                            pinSaveId = 0;
                             save.setEnabled(true);
                             save.setText("保存");
                             cancel.setEnabled(true);
@@ -1183,24 +1207,48 @@ public final class TravelMapPanel extends FrameLayout {
             current.host.runOnUiThread(current::consumePinSaveOutcome);
     }
 
-    /** Applies a retained pin-save outcome exactly once (#440). */
+    /**
+     * Applies retained pin-save outcomes exactly once (#440), each
+     * only to its own operation (#570): an outcome for another pin
+     * reports and refreshes, but never clears the current draft or
+     * resets its saving flag. A draft restored from before
+     * operation ids existed (pinSaveId 0) is matched by its form.
+     */
     private void consumePinSaveOutcome() {
         if (!active()) return;
-        TravelPinStatus.PinSaveOutcome outcome = TravelPinStatus.consumePinSaveOutcome();
-        if (outcome == null) return;
-        pinSaving = false;
-        if (outcome.success) {
-            clearPinDraft();
-            toast(outcome.inserted ? "标记点已保存" : "相同标记已存在");
-            togglePins(true);
-            refreshPins();
-        } else {
-            pinDraftLat = outcome.latitude;
-            pinDraftLng = outcome.longitude;
-            pinDraftName = outcome.name;
-            pinDraftNote = outcome.note;
-            toast("保存失败，请重试");
-            addPin(new LatLng(outcome.latitude, outcome.longitude));
+        TravelPinStatus.PinSaveOutcome outcome;
+        while ((outcome = TravelPinStatus.consumePinSaveOutcome()) != null) {
+            boolean own = outcome.id == pinSaveId
+                || (pinSaveId == 0 && pinSaving && pinDraftLat != null
+                    && pinDraftLat == outcome.latitude
+                    && pinDraftLng == outcome.longitude
+                    && pinDraftName.equals(outcome.name)
+                    && pinDraftNote.equals(outcome.note));
+            if (!own) {
+                if (outcome.success) {
+                    toast(outcome.inserted ? "标记点已保存" : "相同标记已存在");
+                    togglePins(true);
+                    refreshPins();
+                } else {
+                    toast("标记点「" + outcome.name + "」保存失败，请重新添加");
+                }
+                continue;
+            }
+            pinSaving = false;
+            pinSaveId = 0;
+            if (outcome.success) {
+                clearPinDraft();
+                toast(outcome.inserted ? "标记点已保存" : "相同标记已存在");
+                togglePins(true);
+                refreshPins();
+            } else {
+                pinDraftLat = outcome.latitude;
+                pinDraftLng = outcome.longitude;
+                pinDraftName = outcome.name;
+                pinDraftNote = outcome.note;
+                toast("保存失败，请重试");
+                addPinEditor(new LatLng(outcome.latitude, outcome.longitude));
+            }
         }
     }
 
@@ -1215,16 +1263,20 @@ public final class TravelMapPanel extends FrameLayout {
         TravelPinStatus.PinSaveOutcome outcome;
         boolean running;
         synchronized (TravelPinStatus.class) {
-            outcome = TravelPinStatus.consumePinSaveOutcome();
-            running = TravelPinStatus.pinSaveRunning();
+            outcome = pinSaveId != 0
+                ? TravelPinStatus.consumePinSaveOutcome(pinSaveId)
+                : TravelPinStatus.consumePinSaveOutcome();
+            running = TravelPinStatus.pinSaveRunning(pinSaveId)
+                || (pinSaveId == 0 && TravelPinStatus.anyPinSaveRunning());
         }
         if (outcome != null) {
             TravelPinStatus.postPinSaveOutcome(outcome);
             consumePinSaveOutcome();
         } else if (!running) {
             pinSaving = false;
+            pinSaveId = 0;
             toast("上次保存结果未能确认，请确认后重试");
-            addPin(draftAt);
+            addPinEditor(draftAt);
         }
     }
 
