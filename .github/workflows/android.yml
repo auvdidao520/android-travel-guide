@@ -68,6 +68,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryVisitProgress.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryExchange.java \
             tests/ItineraryExchangeHostTest.java
           java -cp "$classes:$json_jar" \

@@ -53,6 +53,22 @@ final class ItineraryDayStore {
         return stored(store.getReadableDatabase(), id) != null;
     }
 
+    /**
+     * Writes an imported trip's layout under its new id, inside the
+     * import transaction (#35). The untouched default single day has no
+     * row, matching save(); callers pass only a real saved layout.
+     */
+    static void writeImported(SQLiteDatabase db, long id, ItineraryDays days, ItineraryRoute route) {
+        String payload = days == null ? null : days.storedJson(route);
+        if (payload == null) return;
+        create(db);
+        ContentValues row = new ContentValues();
+        row.put("trip_id", id);
+        row.put("layout_json", payload);
+        if (db.insertWithOnConflict(TABLE, null, row, SQLiteDatabase.CONFLICT_REPLACE) < 0)
+            throw new IllegalStateException("Day layout not persisted");
+    }
+
     static Result save(DeviceItineraryStore store, State before, ItineraryDays next) {
         SQLiteDatabase db = store.getWritableDatabase();
         db.beginTransaction();

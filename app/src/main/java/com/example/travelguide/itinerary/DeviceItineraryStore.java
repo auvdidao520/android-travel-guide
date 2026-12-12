@@ -241,6 +241,9 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
             // The copy carries the file's visit progress under its own new id;
             // the source record's marks are never touched (#132).
             for (String stopId : trip.visited) ItineraryVisitRows.set(db, id, stopId, true);
+            // Same for the day layout (#35): written in this transaction, so
+            // a failed layout write leaves no half-imported trip behind.
+            ItineraryDayStore.writeImported(db, id, trip.days, trip.route);
             db.setTransactionSuccessful();
             return id;
         } finally {
@@ -309,6 +312,11 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         }
 
         ItineraryExchange.Trip forExchange(Set<String> visited) throws ItineraryExchange.BadFile {
+            return forExchange(visited, null);
+        }
+
+        ItineraryExchange.Trip forExchange(Set<String> visited, ItineraryDays days)
+                throws ItineraryExchange.BadFile {
             if (routeJson != null && route == null) throw new ItineraryExchange.BadFile(ItineraryExchange.Problem.INVALID);
             // Only marks for stops still on the route travel; a stale mark for a
             // removed stop is local residue, not progress on this route.
@@ -319,7 +327,7 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
                 }
             }
             return new ItineraryExchange.Trip(title, preferences, snapshot, demo, createdAt, routeEdited, route,
-                marks);
+                marks, days);
         }
 
         public Entry(String title, String preferences, String snapshot, boolean demo, long createdAt) {
