@@ -22,6 +22,7 @@ import com.example.travelguide.accounts.AccountActivity;
 import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.accounts.ProfileCard;
 import com.example.travelguide.itinerary.DeviceItineraryStore;
+import com.example.travelguide.itinerary.HistoryDetail;
 import com.example.travelguide.itinerary.ItineraryDetailActivity;
 import com.example.travelguide.itinerary.ItineraryHistoryActivity;
 import com.example.travelguide.itinerary.ItineraryRouteActivity;
@@ -436,7 +437,11 @@ public final class DeviceProfileActivity extends Activity {
                 List<ProfilePreview.Row> rows = new ArrayList<>();
                 for (DeviceItineraryStore.Entry entry : snapshot.recent) {
                     rows.add(ProfilePreview.history(entry.id, entry.title,
-                        DateFormat.format("M月d日 HH:mm", entry.createdAt).toString(),
+                        // Year shown outside the current year (#671),
+                        // so same month/day/time trips stay distinct.
+                        DateFormat.format(HistoryDetail.datePattern(
+                            entry.createdAt, System.currentTimeMillis(),
+                            "M月d日 HH:mm"), entry.createdAt).toString(),
                         entry.demo, entry.snapshot, entry.preferences, entry.routeEdited()));
                     long id = entry.id;
                     boolean hasRoute = entry.hasRoute();

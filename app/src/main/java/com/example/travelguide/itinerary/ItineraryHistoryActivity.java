@@ -512,7 +512,12 @@ public final class ItineraryHistoryActivity extends Activity {
                 chainSpace.topMargin = dp(4);
                 content.addView(chain, chainSpace);
             }
-            String time = DateFormat.format("HH:mm", item.createdAt).toString();
+            // Outside the current year the caption carries the year
+            // (#671): same month/day/time in another year must be
+            // distinguishable before opening or exporting this card.
+            String time = DateFormat.format(HistoryDetail.datePattern(
+                item.createdAt, System.currentTimeMillis(), "HH:mm"),
+                item.createdAt).toString();
             android.widget.TextView caption = TravelUi.text(this,
                 time + (item.demo ? "  ·  本地示例" : ""), 13, TravelUi.SECONDARY, false);
             LinearLayout.LayoutParams captionSpace = new LinearLayout.LayoutParams(-1, -2);
@@ -562,7 +567,8 @@ public final class ItineraryHistoryActivity extends Activity {
                 ItineraryDetailActivity.open(this, item, legacy, dayScheduled)));
             if (!legacy) {
                 Button export = action("导出行程文件", v -> prepareExport(item.id));
-                export.setContentDescription("导出行程文件：" + item.title);
+                export.setContentDescription(
+                    "导出行程文件：" + item.title + "（" + time + "）");
                 addAction(actions, export);
             }
             if (actions.getChildCount() > 0) {

@@ -173,6 +173,35 @@ public final class HistoryDetailHostTest {
         check("first read fresh", HistoryDetail.Refresh.FRESH,
             HistoryDetail.refresh(false, true, false));
 
+        // Issue #671: same month/day/time in different years must
+        // not render identically in list/preview labels. Outside
+        // the current year the pattern carries the year; inside it
+        // the caller's shorter pattern stands.
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        cal.set(2026, java.util.Calendar.DECEMBER, 12, 9, 0, 0);
+        long now2026 = cal.getTimeInMillis();
+        cal.set(2025, java.util.Calendar.DECEMBER, 12, 9, 0, 0);
+        long trip2025 = cal.getTimeInMillis();
+        cal.set(2024, java.util.Calendar.DECEMBER, 12, 9, 0, 0);
+        long trip2024 = cal.getTimeInMillis();
+        check("same year keeps short pattern", "HH:mm",
+            HistoryDetail.datePattern(now2026, now2026, "HH:mm"));
+        check("last year carries year", "yyyy年M月d日 HH:mm",
+            HistoryDetail.datePattern(trip2025, now2026, "HH:mm"));
+        check("older year carries year", "yyyy年M月d日 HH:mm",
+            HistoryDetail.datePattern(trip2024, now2026, "M月d日 HH:mm"));
+        check("same year preview pattern kept", "M月d日 HH:mm",
+            HistoryDetail.datePattern(now2026, now2026, "M月d日 HH:mm"));
+        // The two trips from the issue now format differently.
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat(
+            HistoryDetail.datePattern(trip2025, now2026, "M月d日 HH:mm"));
+        String label2025 = fmt.format(new java.util.Date(trip2025));
+        fmt.applyPattern(
+            HistoryDetail.datePattern(now2026, now2026, "M月d日 HH:mm"));
+        String label2026 = fmt.format(new java.util.Date(now2026));
+        check("cross-year labels differ", true, !label2025.equals(label2026));
+        check("last year label names year", true, label2025.startsWith("2025年"));
+
         System.out.println("HistoryDetailHostTest: " + cases + " cases passed");
     }
 
