@@ -396,5 +396,12 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryExportGate.java \
             tests/HistoryExportGateHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryExportGateHostTest
+      - name: Check failed place photo drops blank frame
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/PlacePhotoOutcome.java \
+            tests/PlacePhotoOutcomeHostTest.java
+          java -cp "$classes" com.example.travelguide.places.PlacePhotoOutcomeHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

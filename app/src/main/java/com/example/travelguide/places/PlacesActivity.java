@@ -489,13 +489,15 @@ public final class PlacesActivity extends Activity {
         detail.addView(source);
         if (!place.photo.isEmpty()) {
             ImageView image = new ImageView(this);
-            image.setContentDescription(place.name + "照片");
+            // Not yet the place's photo: only a decoded bitmap earns
+            // that description and the 高德 source line (#243).
+            image.setContentDescription("正在加载照片");
             image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
             detail.addView(image, new LinearLayout.LayoutParams(-1, dp(144)));
-            TextView photoSource = text("照片来源：高德", 13, false);
+            TextView photoSource = text("正在加载照片…", 13, false);
             photoSource.setTextColor(TravelUi.SECONDARY);
             detail.addView(photoSource);
-            photoQuery = loadPhoto(place.photo, image);
+            photoQuery = loadPhoto(place, image, photoSource);
         }
         detail.addView(detailLine("简介：" + field(place.description, "未提供")));
         detail.addView(detailLine("地址：" + field(place.address, "未提供")));
@@ -554,23 +556,41 @@ public final class PlacesActivity extends Activity {
         alert.show();
     }
 
-    private Future<?> loadPhoto(String source, ImageView view) {
+    private Future<?> loadPhoto(Place place, ImageView view, TextView photoSource) {
         if (isFinishing() || isDestroyed()) return null;
+        // Every failure outcome (404, non-image, oversize, undecodable,
+        // I/O error) removes the blank frame and the source claim and
+        // says the photo is unavailable, instead of leaving an empty
+        // image still described as the place's photo (#243).
+        Runnable unavailable = () -> runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing()) return;
+            view.setImageBitmap(null);
+            view.setVisibility(View.GONE);
+            view.setContentDescription(null);
+            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            photoSource.setText("照片暂不可用");
+        });
         return work.submitPhoto(() -> {
             HttpsURLConnection connection = null;
             try {
-                connection = (HttpsURLConnection) new URL(source).openConnection();
+                connection = (HttpsURLConnection) new URL(place.photo).openConnection();
                 connection.setConnectTimeout(4000);
                 connection.setReadTimeout(4000);
                 connection.setInstanceFollowRedirects(false);
-                String type = connection.getContentType();
-                if (connection.getResponseCode() != 200 || type == null || !type.startsWith("image/")) return;
+                if (PlacePhotoOutcome.ofResponse(connection.getResponseCode(),
+                        connection.getContentType()) != PlacePhotoOutcome.LOADABLE) {
+                    unavailable.run();
+                    return;
+                }
                 byte[] photo;
                 try (InputStream stream = connection.getInputStream();
                         ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                     byte[] buf = new byte[4096];
                     for (int n; (n = stream.read(buf)) != -1;) {
-                        if (out.size() + n > 2_000_000) return;
+                        if (out.size() + n > PlacePhotoOutcome.MAX_BYTES) {
+                            unavailable.run();
+                            return;
+                        }
                         out.write(buf, 0, n);
                     }
                     photo = out.toByteArray();
@@ -578,16 +598,28 @@ public final class PlacesActivity extends Activity {
                 BitmapFactory.Options opts = new BitmapFactory.Options();
                 opts.inJustDecodeBounds = true;
                 BitmapFactory.decodeByteArray(photo, 0, photo.length, opts);
-                if (opts.outWidth <= 0 || opts.outHeight <= 0) return;
+                if (PlacePhotoOutcome.ofDecoded(photo.length,
+                        opts.outWidth > 0 && opts.outHeight > 0)
+                        != PlacePhotoOutcome.SHOW) {
+                    unavailable.run();
+                    return;
+                }
                 opts.inJustDecodeBounds = false;
                 opts.inSampleSize = 1;
                 while (Math.max(opts.outWidth, opts.outHeight) / opts.inSampleSize > 800) opts.inSampleSize *= 2;
                 Bitmap bitmap = BitmapFactory.decodeByteArray(photo, 0, photo.length, opts);
-                runOnUiThread(() -> { if (!isDestroyed() && !isFinishing()) view.setImageBitmap(bitmap); });
-            } catch (Exception ignored) {
+                if (bitmap == null) {
+                    unavailable.run();
+                    return;
+                }
                 runOnUiThread(() -> {
-                    if (!isDestroyed() && !isFinishing()) view.setContentDescription("照片暂不可用");
+                    if (isDestroyed() || isFinishing()) return;
+                    view.setImageBitmap(bitmap);
+                    view.setContentDescription(place.name + "照片");
+                    photoSource.setText("照片来源：高德");
                 });
+            } catch (Exception ignored) {
+                unavailable.run();
             } finally {
                 if (connection != null) connection.disconnect();
             }
