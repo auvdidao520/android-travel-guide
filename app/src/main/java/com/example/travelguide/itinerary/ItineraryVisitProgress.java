@@ -46,4 +46,31 @@ final class ItineraryVisitProgress {
     boolean hasVisited(String id) {
         return ids.contains(id);
     }
+
+    /**
+     * One visit write that has been accepted by the page but whose
+     * result the page has not yet seen (#367). It survives recreation
+     * in saved state: the restored page may read progress from before
+     * the write commits, so it replays this exact write -- idempotent
+     * in the store -- unless its read already reflects it, and only
+     * the final result refreshes the progress and next stop.
+     */
+    static final class PendingVisit {
+        final String stopId;
+        final boolean mark;
+        final String expectedRoute;
+
+        PendingVisit(String stopId, boolean mark, String expectedRoute) {
+            this.stopId = stopId;
+            this.mark = mark;
+            this.expectedRoute = expectedRoute;
+        }
+
+        /** True when a restored read already shows this write's
+         *  outcome, so replaying it would change nothing. Unknown
+         *  progress (null) never counts as reflected. */
+        boolean reflectedIn(Set<String> visited) {
+            return visited != null && visited.contains(stopId) == mark;
+        }
+    }
 }

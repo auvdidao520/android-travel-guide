@@ -37,6 +37,8 @@ jobs:
         run: python3 tests/test_amap_consent_resume.py
       - name: Check detail page re-reads trip on return
         run: python3 tests/test_detail_reload_on_resume.py
+      - name: Check pending visit write replays after recreation
+        run: python3 tests/test_pending_visit_restore.py
       - name: Check superseded draft clears the next-stop bar
         run: python3 tests/test_superseded_trip_bar.py
       - name: Check profile direct opens selected route-less trip
