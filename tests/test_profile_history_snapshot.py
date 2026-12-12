@@ -33,9 +33,12 @@ class ProfileHistorySnapshot(unittest.TestCase):
     def test_profile_history_reads_through_snapshot(self):
         refresh = re.search(r'private void refreshCounts\(\) \{.*?\n    \}\n',
                             PROFILE, re.S).group(0)
-        self.assertIn('store.snapshot(ProfilePreview.RECENT_LIMIT)', refresh)
-        self.assertNotIn('store.count()', refresh)
-        self.assertNotIn('store.list()', refresh)
+        # Only the history block: the notes block legitimately lists
+        # its own store (total and previews from that one list).
+        history = refresh.split('String places')[0]
+        self.assertIn('store.snapshot(ProfilePreview.RECENT_LIMIT)', history)
+        self.assertNotIn('store.count()', history)
+        self.assertNotIn('store.list()', history)
 
     def test_single_statement_cannot_straddle_a_commit(self):
         # Host SQLite simulation: count-then-list straddles a commit
