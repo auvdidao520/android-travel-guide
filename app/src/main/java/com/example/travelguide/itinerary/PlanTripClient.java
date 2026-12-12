@@ -268,7 +268,7 @@ final class PlanTripClient {
                 if(type==null || !"application/json".equals(type.split(";",2)[0].trim().toLowerCase(Locale.ROOT))
                         || c.getContentLengthLong()>16*1024) throw new JSONException("Wrong content type or size");
                 try(var in=c.getInputStream()) {
-                    JSONTokener tok=new JSONTokener(OvsaClient.readResponse(in,c,deadline,READ_MS));
+                    JSONTokener tok=new JSONTokener(OvsaClient.readResponse(in,c,deadline,READ_MS,code));
                     Object value=tok.nextValue();
                     if(!(value instanceof JSONObject json)||tok.nextClean()!=0) throw new JSONException("Not a JSON receipt");
                     if(code==200) return new Reply(json,0);
