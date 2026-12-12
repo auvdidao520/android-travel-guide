@@ -696,5 +696,7 @@ jobs:
           python3 tests/test_picker_candidate_index.py
       - name: Check pin import survives close failure
         run: python3 tests/test_pin_import_close_failure.py
+      - name: Check history estimate keeps surviving leg query
+        run: python3 tests/test_history_estimate_surviving_leg.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
