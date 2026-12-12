@@ -27,7 +27,8 @@ class ExportPrepareRotationBusy(unittest.TestCase):
     def test_transfer_state_adopted_before_repreparing(self):
         on_create = ACTIVITY[ACTIVITY.index('protected void onCreate('):
                              ACTIVITY.index('protected void onDestroy(')]
-        adopt = on_create.index('importingOrExporting = TRANSFER.inFlight();')
+        # One consistent read (#653): busy derives from the token.
+        adopt = on_create.index('importingOrExporting = active != 0;')
         reprepare = on_create.index('prepareExport(preparingExport.tripId)')
         self.assertLess(
             adopt, reprepare,

@@ -94,6 +94,11 @@ final class AsyncMapDraftHostTest {
         explicitSubmitRejectionStaysTerminal();
         lateReplyPastTotalDeadlineIsNotDelivered();
         gatewayTransientGetRetriesSameReceipt();
+        // Issue #654: rotation near the total deadline, after the
+        // submit's 3s hint and the first poll's 1s hint were both
+        // already waited out, must not re-wait the submit hint and
+        // time out without polling a receipt that can now answer.
+        resumeDoesNotRewaitConsumedHints();
         terminalReceiptClassifies("plan_trip_stopped", OvsaClient.Problem.STOPPED);
         terminalReceiptClassifies("plan_trip_failed", OvsaClient.Problem.UNAVAILABLE);
         System.out.println("PASS_ASYNC_MAP_DRAFT " + assertions + " assertions");
@@ -439,6 +444,88 @@ final class AsyncMapDraftHostTest {
             check(posts.get() == 1 && gets.get() == 0,
                 "explicit rejection is never polled: posts=" + posts.get()
                     + " gets=" + gets.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void resumeDoesNotRewaitConsumedHints() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/plan-trip", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            boolean post = "POST".equals(exchange.getRequestMethod());
+            int get = post ? 0 : gets.incrementAndGet();
+            if (post) posts.incrementAndGet();
+            // Submit hint 3s, first poll hint 1s, then the draft.
+            String text;
+            int code;
+            if (post || get == 1) { text = "{\"state\":\"awaiting_reply\"}"; code = 202; }
+            else {
+                text = "{\"draft\":{\"status\":\"draft\",\"revision\":\"r1\","
+                    + "\"coordinateSystem\":\"GCJ-02\",\"stops\":["
+                    + "{\"placeId\":\"A\",\"name\":\"甲测试点\",\"longitude\":120.12,\"latitude\":30.25,\"lockedVisited\":false},"
+                    + "{\"placeId\":\"B\",\"name\":\"乙测试点\",\"longitude\":120.17,\"latitude\":30.26,\"lockedVisited\":false}],"
+                    + "\"legs\":[{\"fromPlaceId\":\"A\",\"toPlaceId\":\"B\",\"mode\":\"walk\",\"status\":\"pending\"}],\"notes\":[]}}";
+                code = 200;
+            }
+            byte[] body = text.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("Retry-After", post ? "3" : "1");
+            exchange.sendResponseHeaders(code, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/api/plan-trip";
+            var a = new ItineraryRoute.Stop("A", "甲测试点", 120.12, 30.25);
+            var b = new ItineraryRoute.Stop("B", "乙测试点", 120.17, 30.26);
+            ItineraryRoute selected = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+            AsyncMapDraft request = new AsyncMapDraft(selected, "慢慢逛");
+            // Shorten only the fixture's total budget to 6.2s: the 3s
+            // submit hint plus the 1s poll hint end near 4s, leaving
+            // about 2s -- less than re-waiting the submit hint.
+            java.lang.reflect.Field deadline =
+                AsyncMapDraft.class.getDeclaredField("deadline");
+            deadline.setAccessible(true);
+            deadline.setLong(request, System.nanoTime() + 6_200_000_000L);
+            long started = System.currentTimeMillis();
+            AtomicBoolean alive = new AtomicBoolean(true);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread first = new Thread(() -> {
+                try {
+                    request.await(OvsaClient.forMapDraft(endpoint, true),
+                        alive::get, progress -> { });
+                } catch (Throwable error) {
+                    failure.set(error);
+                }
+            });
+            first.start();
+            long waitUntil = System.currentTimeMillis() + 10_000;
+            while (gets.get() < 1 && System.currentTimeMillis() < waitUntil)
+                Thread.sleep(25);
+            check(posts.get() == 1 && gets.get() == 1,
+                "issue 654: submitted once and polled once before rotation");
+            // Rotation during the 1s poll hint: the first owner winds
+            // down after that hint, the recreated owner resumes the
+            // same receipt with ~2s of the total budget left.
+            alive.set(false);
+            first.join(5_000);
+            check(!first.isAlive() && failure.get() == null,
+                "issue 654: first owner stops without error: " + failure.get());
+            MapDraftWire.Reply reply = request.await(
+                OvsaClient.forMapDraft(endpoint, true), () -> true, progress -> { });
+            long elapsed = System.currentTimeMillis() - started;
+            check(reply != null,
+                "issue 654: resumed receipt delivers the draft instead of "
+                    + "re-waiting the consumed submit hint into timeout");
+            check(posts.get() == 1 && gets.get() == 2,
+                "issue 654: one POST, resumed poll is the second GET: posts="
+                    + posts.get() + " gets=" + gets.get());
+            check(elapsed < 6_200,
+                "issue 654: total deadline not extended, took " + elapsed + "ms");
         } finally {
             server.stop(0);
         }

@@ -51,7 +51,11 @@ final class ItineraryDays {
         final List<String> stopIds;
 
         Day(String name, LocalDate date, List<String> stopIds) {
-            String trimmed = name == null ? "" : name.trim();
+            // strip(), not trim(): full-width spaces (U+3000 from a
+            // Chinese IME) are blank too. trim() misses them, so an
+            // invisible name saved as a real layout and locked the
+            // route read-only (issue #656), mirroring NoteRules.
+            String trimmed = name == null ? "" : name.strip();
             if (trimmed.isEmpty() || trimmed.length() > MAX_NAME || !validName(trimmed)
                     || (date != null && (date.getYear() < MIN_YEAR || date.getYear() > MAX_YEAR)))
                 throw new IllegalArgumentException("Invalid day metadata");

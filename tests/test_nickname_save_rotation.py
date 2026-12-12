@@ -55,7 +55,11 @@ class NicknameSaveRotation(unittest.TestCase):
                       'a newer edit typed after rotation survives; '
                       'only the submitted draft gives way to the '
                       'stored value')
-        self.assertIn('nicknameDraftText = null;', deliver)
+        # Clearing moves the baseline to the submitted input and
+        # keeps the visible field attached (#655).
+        self.assertIn('nicknameSaved = currentDraft;', deliver)
+        self.assertIn('nicknameDraftText = currentDraft;', deliver)
+        self.assertNotIn('nicknameField = null;', deliver)
 
     def test_second_save_blocked_while_one_is_active(self):
         self.assertIn(
