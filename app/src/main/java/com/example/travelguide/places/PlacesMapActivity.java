@@ -263,21 +263,29 @@ public final class PlacesMapActivity extends Activity {
             status.setText("正在加载应用内高德地图 · " + names.size() + " 个点");
             map.setOnMapLoadedListener(() -> {
                 if (mapView == null || isDestroyed()) return;
-                status.setText("高德地图标记 · " + names.size() + " 个点");
                 LatLngBounds.Builder bounds = LatLngBounds.builder();
                 LatLng first = null;
                 boolean hasDifferentPoint = false;
+                int drawn = 0;
                 for (int i = 0; i < names.size(); i++) {
                     LatLng point = new LatLng(coords[i * 2 + 1], coords[i * 2]);
+                    // Glass pin drawn in code; title/snippet and tap semantics unchanged.
+                    // addMarker returns null when the SDK fails to draw
+                    // (#347): only drawn markers count, frame the
+                    // camera, and may be claimed in the header. The
+                    // place data itself stays for the other actions.
+                    if (map.addMarker(new MarkerOptions().position(point).title(names.get(i))
+                        .snippet(labels.get(i)).anchor(0.5f, 1f)
+                        .icon(BitmapDescriptorFactory.fromBitmap(
+                            GlassDetails.glassPin(this, null, names.size() == 1)))) == null) {
+                        continue;
+                    }
+                    drawn++;
                     if (first == null) first = point;
                     else if (!first.equals(point)) hasDifferentPoint = true;
                     bounds.include(point);
-                    // Glass pin drawn in code; title/snippet and tap semantics unchanged.
-                    map.addMarker(new MarkerOptions().position(point).title(names.get(i))
-                        .snippet(labels.get(i)).anchor(0.5f, 1f)
-                        .icon(BitmapDescriptorFactory.fromBitmap(
-                            GlassDetails.glassPin(this, null, names.size() == 1))));
                 }
+                status.setText(PlacesMapCamera.markerStatus(drawn, names.size()));
                 // Markers redraw on every load; the camera only moves
                 // on a cold start. After recreation the MapView has
                 // restored the user's centre/zoom and moving again
@@ -290,7 +298,9 @@ public final class PlacesMapActivity extends Activity {
                     map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(), 64));
                 else if (move == PlacesMapCamera.InitialMove.SINGLE_POINT && first != null)
                     map.moveCamera(CameraUpdateFactory.newLatLngZoom(first, 15f));
-                cameraPositioned = true;
+                // Nothing drawn is not a positioned view: a later
+                // load may still draw and must frame then (#347).
+                if (drawn > 0) cameraPositioned = true;
             });
         } catch (RuntimeException | LinkageError e) {
             if (mapView != null) {

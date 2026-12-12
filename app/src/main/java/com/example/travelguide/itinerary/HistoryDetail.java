@@ -21,7 +21,7 @@ public final class HistoryDetail {
 
     private HistoryDetail(String title, String caption, String body,
                           String preferences, String stopChain,
-                          boolean scheduled) {
+                          Boolean scheduled) {
         this.title = title;
         this.caption = caption;
         this.body = body;
@@ -30,7 +30,10 @@ public final class HistoryDetail {
         this.stopChain = stopChain;
         this.showMapAction = !stopChain.isEmpty();
         this.showDaysAction = showMapAction;
-        this.mapActionLabel = scheduled ? "地图行程（只读）" : "地图行程";
+        // Null means the schedule lookup failed (#225): label it unknown
+        // instead of presenting the trip as unscheduled and editable.
+        this.mapActionLabel = scheduled == null ? "地图行程（分天状态未知）"
+            : scheduled ? "地图行程（只读）" : "地图行程";
     }
 
     /**
@@ -48,9 +51,11 @@ public final class HistoryDetail {
 
     public static HistoryDetail of(String title, String dateLabel, boolean demo,
                                    String snapshot, String preferences,
-                                   List<String> stopNames, boolean scheduled) {
+                                   List<String> stopNames, Boolean scheduled) {
         String name = headline(title, stopNames);
-        String caption = dateLabel + (demo ? " · 本地示例" : "");
+        String caption = dateLabel + (demo ? " · 本地示例" : "")
+            + (scheduled == null && stopNames != null && !stopNames.isEmpty()
+                ? " · 分天状态暂时无法读取" : "");
         String body = snapshot == null || snapshot.trim().isEmpty()
             ? "（这份行程没有保存正文。）" : snapshot.trim();
         String prefs = preferences == null ? "" : preferences.trim();
