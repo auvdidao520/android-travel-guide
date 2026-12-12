@@ -95,6 +95,19 @@ final class ItineraryRoadsHostTest {
             && !roads.receive(ac, WALK, walkedAC),
             "issue 210: no offered leg means no drawn leg");
         check(new ItineraryRoads().visible(WALK).isEmpty(), "cache does not persist to a new screen");
+        // #223: a result callback re-renders with a fresh but content-equal
+        // leg list while the segment picker is open. The offered legs are
+        // substantively unchanged, so the open picker must stay usable;
+        // only a genuinely different leg list invalidates it.
+        var offered = RouteEstimate.segments(route, null);
+        var rerendered = RouteEstimate.segments(route, null);
+        check(offered != rerendered && RouteEstimate.sameLegs(offered, rerendered),
+            "issue 223: content-equal leg list keeps the open picker valid");
+        check(!RouteEstimate.sameLegs(offered, List.of(bc))
+            && !RouteEstimate.sameLegs(offered, List.of())
+            && !RouteEstimate.sameLegs(offered, null)
+            && RouteEstimate.sameLegs(List.of(), List.of()),
+            "issue 223: changed legs still invalidate the picker");
         System.out.println("PASS_ITINERARY_ROADS " + assertions + " assertions");
     }
 
