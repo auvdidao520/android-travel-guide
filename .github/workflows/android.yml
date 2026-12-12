@@ -437,6 +437,8 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/NoteRules.java \
             tests/NoteRulesHostTest.java
           java -cp "$classes" com.example.travelguide.notes.NoteRulesHostTest
+      - name: Check replayed note save keeps edit time
+        run: python3 tests/test_note_save_replay_unchanged.py
       - name: Check export preparation survives editor recreation
         run: |
           classes="$(mktemp -d)"
