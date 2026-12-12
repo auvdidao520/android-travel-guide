@@ -421,7 +421,7 @@ public final class ItineraryActivity extends Activity {
     }
 
     private void submit() {
-        String text = composer.getText().toString().trim();
+        String text = PlannerInput.normalize(composer.getText().toString());
         if (text.isEmpty()) {
             composer.setError("先写一句偏好");
             return;
