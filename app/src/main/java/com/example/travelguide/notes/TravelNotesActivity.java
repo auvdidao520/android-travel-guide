@@ -862,6 +862,12 @@ public final class TravelNotesActivity extends Activity {
         IO.execute(() -> {
             try {
                 new NoteTransfer(getApplicationContext()).importFrom(selection);
+            } catch (NoteTransfer.SaveFailed e) {
+                // The file was valid; only the local write failed, so
+                // do not send the user to pick another file (#361).
+                runOnUiThread(() -> fail(request,
+                    "游记文件有效，但未能保存到本机。请检查存储空间后重试。"));
+                return;
             } catch (IOException | RuntimeException e) {
                 runOnUiThread(() -> fail(request, "未能导入。请选择有效的旅行游记 JSON（不超过 4 MB）。"));
                 return;
