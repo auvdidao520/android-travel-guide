@@ -18,7 +18,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-/** One complete single-day history entry, intentionally independent of account/device identity. */
+/** One complete history entry, intentionally independent of account/device identity. */
 final class ItineraryExchange {
     static final int MAX_BYTES = 96 * 1024;
     private static final String FORMAT = "android-travel-guide/itinerary";
@@ -28,6 +28,13 @@ final class ItineraryExchange {
     // version-1 files still import; an old app rejects version 2 as an
     // unsupported version instead of silently dropping the progress (#132).
     private static final int VERSION_WITH_VISITS = 2;
+    // Version 3 adds "days" (the saved day layout: name, optional date and
+    // stop ids per day, same shape ItineraryDays stores) plus "visited"
+    // (possibly empty). It is written only for a trip with a saved layout —
+    // multi-day or a customised single day — so plain single-day exports
+    // stay version 1/2, old files still import, and an old app rejects
+    // version 3 instead of silently dropping the layout (#35).
+    private static final int VERSION_WITH_DAYS = 3;
     private static final long MAX_DATE = 253402300799999L; // 9999-12-31
     private static final String[] FIELDS = {
         "format", "version", "title", "preferences", "snapshot", "demo", "createdAt", "routeEdited", "stops"
@@ -36,7 +43,12 @@ final class ItineraryExchange {
         "format", "version", "title", "preferences", "snapshot", "demo", "createdAt", "routeEdited", "stops",
         "visited"
     };
+    private static final String[] FIELDS_WITH_DAYS = {
+        "format", "version", "title", "preferences", "snapshot", "demo", "createdAt", "routeEdited", "stops",
+        "visited", "days"
+    };
     private static final String[] STOP_FIELDS = {"id", "name", "lon", "lat"};
+    private static final String[] DAY_FIELDS = {"name", "date", "stops"};
 
     private ItineraryExchange() {}
 
@@ -54,14 +66,25 @@ final class ItineraryExchange {
         final ItineraryRoute route;
         /** Stop ids already visited; empty for version-1 files and unmarked trips. */
         final Set<String> visited;
+        /**
+         * Saved day layout, or null when the trip has none (the untouched
+         * default single day is no layout, exactly as in the store).
+         */
+        final ItineraryDays days;
 
         Trip(String title, String preferences, String snapshot, boolean demo, long createdAt,
                 boolean routeEdited, ItineraryRoute route) throws BadFile {
-            this(title, preferences, snapshot, demo, createdAt, routeEdited, route, Set.of());
+            this(title, preferences, snapshot, demo, createdAt, routeEdited, route, Set.of(), null);
         }
 
         Trip(String title, String preferences, String snapshot, boolean demo, long createdAt,
                 boolean routeEdited, ItineraryRoute route, Collection<String> visited) throws BadFile {
+            this(title, preferences, snapshot, demo, createdAt, routeEdited, route, visited, null);
+        }
+
+        Trip(String title, String preferences, String snapshot, boolean demo, long createdAt,
+                boolean routeEdited, ItineraryRoute route, Collection<String> visited,
+                ItineraryDays days) throws BadFile {
             this.title = validText(title, 500, false);
             this.preferences = validText(preferences, 500, true);
             this.snapshot = validText(snapshot, 10_000, false);
@@ -81,6 +104,19 @@ final class ItineraryExchange {
             }
             if (marks.size() != visited.size()) throw new BadFile(Problem.INVALID);
             this.visited = Collections.unmodifiableSet(marks);
+            // Re-parse against this route: a layout built for another route
+            // (or naming stops this route lacks) must not travel. The
+            // untouched default single day normalises to no layout, so it
+            // neither upgrades the file version nor freezes route edits on
+            // import.
+            if (days == null) {
+                this.days = null;
+            } else {
+                if (route == null) throw new BadFile(Problem.INVALID);
+                ItineraryDays checked = ItineraryDays.parse(days.json(), route);
+                if (checked == null) throw new BadFile(Problem.INVALID);
+                this.days = checked.storedJson(route) == null ? null : checked;
+            }
             this.demo = demo;
             this.createdAt = createdAt;
             this.routeEdited = routeEdited;
@@ -92,12 +128,14 @@ final class ItineraryExchange {
         try {
             Object stops = trip.route == null ? JSONObject.NULL : new JSONArray(trip.route.toJson());
             boolean marked = !trip.visited.isEmpty();
+            boolean scheduled = trip.days != null;
             JSONObject json = new JSONObject().put("format", FORMAT)
-                .put("version", marked ? VERSION_WITH_VISITS : VERSION)
+                .put("version", scheduled ? VERSION_WITH_DAYS : marked ? VERSION_WITH_VISITS : VERSION)
                 .put("title", trip.title).put("preferences", trip.preferences).put("snapshot", trip.snapshot)
                 .put("demo", trip.demo).put("createdAt", trip.createdAt)
                 .put("routeEdited", trip.routeEdited).put("stops", stops);
-            if (marked) json.put("visited", new JSONArray(trip.visited));
+            if (marked || scheduled) json.put("visited", new JSONArray(trip.visited));
+            if (scheduled) json.put("days", new JSONArray(trip.days.json()));
             ByteBuffer bytes = StandardCharsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT).encode(CharBuffer.wrap(json.toString()));
             if (bytes.remaining() > MAX_BYTES) throw new BadFile(Problem.TOO_LARGE);
@@ -143,18 +181,24 @@ final class ItineraryExchange {
             JSONObject json = (JSONObject) value;
             if (!FORMAT.equals(json.get("format"))) throw new BadFile(Problem.INVALID);
             long version = integer(json.get("version"));
-            if (version != VERSION && version != VERSION_WITH_VISITS) throw new BadFile(Problem.VERSION);
+            if (version != VERSION && version != VERSION_WITH_VISITS && version != VERSION_WITH_DAYS)
+                throw new BadFile(Problem.VERSION);
             boolean marked = version == VERSION_WITH_VISITS;
+            boolean scheduled = version == VERSION_WITH_DAYS;
             // Reject extra payload instead of losing data from a foreign or extended file.
-            if (!exactFields(json, marked ? FIELDS_WITH_VISITS : FIELDS)) throw new BadFile(Problem.VERSION);
+            String[] expectedFields = scheduled ? FIELDS_WITH_DAYS : marked ? FIELDS_WITH_VISITS : FIELDS;
+            if (!exactFields(json, expectedFields)) throw new BadFile(Problem.VERSION);
             ItineraryRoute route = parseStops(json.get("stops"));
-            Set<String> visited = marked ? parseVisited(json.get("visited"), route) : Set.of();
-            int expected = (marked ? FIELDS_WITH_VISITS.length : FIELDS.length)
-                + (route == null ? 0 : route.stops().size() * STOP_FIELDS.length);
+            Set<String> visited = marked || scheduled
+                ? parseVisited(json.get("visited"), route, scheduled) : Set.of();
+            ItineraryDays days = scheduled ? parseDays(json.get("days"), route) : null;
+            int expected = expectedFields.length
+                + (route == null ? 0 : route.stops().size() * STOP_FIELDS.length)
+                + (days == null ? 0 : days.days.size() * DAY_FIELDS.length);
             if (fields != expected) throw new BadFile(Problem.INVALID); // No duplicated fields.
             return new Trip(string(json.get("title")), string(json.get("preferences")),
                 string(json.get("snapshot")), bool(json.get("demo")), integer(json.get("createdAt")),
-                bool(json.get("routeEdited")), route, visited);
+                bool(json.get("routeEdited")), route, visited, days);
         } catch (JSONException | CharacterCodingException invalid) {
             throw new BadFile(Problem.INVALID);
         }
@@ -176,12 +220,15 @@ final class ItineraryExchange {
         return route;
     }
 
-    private static Set<String> parseVisited(Object value, ItineraryRoute route) throws BadFile, JSONException {
-        // Version 2 is only written for marked trips, so an empty or route-less
-        // visited list is not a file this format produces.
+    private static Set<String> parseVisited(Object value, ItineraryRoute route, boolean allowEmpty)
+            throws BadFile, JSONException {
+        // Version 2 is only written for marked trips, so an empty visited list
+        // is not a file that version produces; version 3 always carries the
+        // field, empty when nothing is marked yet. Route-less is never valid.
         if (route == null || !(value instanceof JSONArray)) throw new BadFile(Problem.INVALID);
         JSONArray ids = (JSONArray) value;
-        if (ids.length() < 1 || ids.length() > route.stops().size()) throw new BadFile(Problem.INVALID);
+        if (ids.length() < (allowEmpty ? 0 : 1) || ids.length() > route.stops().size())
+            throw new BadFile(Problem.INVALID);
         Set<String> visited = new LinkedHashSet<>();
         for (int i = 0; i < ids.length(); i++) {
             String id = string(ids.get(i));
@@ -190,6 +237,31 @@ final class ItineraryExchange {
         }
         // Trip re-checks that every mark names a stop on the route.
         return visited;
+    }
+
+    private static ItineraryDays parseDays(Object value, ItineraryRoute route) throws BadFile, JSONException {
+        // A layout only partitions an existing route; route-less or demo
+        // files never carry one.
+        if (route == null || !(value instanceof JSONArray)) throw new BadFile(Problem.INVALID);
+        JSONArray days = (JSONArray) value;
+        if (days.length() < 1 || days.length() > ItineraryDays.MAX_DAYS) throw new BadFile(Problem.INVALID);
+        for (int i = 0; i < days.length(); i++) {
+            JSONObject day = days.getJSONObject(i);
+            if (!exactFields(day, DAY_FIELDS)) throw new BadFile(Problem.VERSION);
+            validText(string(day.get("name")), ItineraryDays.MAX_NAME, false);
+            Object date = day.get("date");
+            if (date != JSONObject.NULL) validText(string(date), 10, false);
+            if (!(day.get("stops") instanceof JSONArray)) throw new BadFile(Problem.INVALID);
+            JSONArray ids = day.getJSONArray("stops");
+            if (ids.length() > route.stops().size()) throw new BadFile(Problem.INVALID);
+            for (int j = 0; j < ids.length(); j++) validText(string(ids.get(j)), 128, false);
+        }
+        // ItineraryDays.parse enforces the partition itself: every route stop
+        // exactly once, in route order within its day, dates strictly
+        // increasing, names/dates in range. Anything else is a bad file.
+        ItineraryDays parsed = ItineraryDays.parse(days.toString(), route);
+        if (parsed == null) throw new BadFile(Problem.INVALID);
+        return parsed;
     }
 
     private static boolean exactFields(JSONObject value, String[] keys) {

@@ -357,23 +357,26 @@ public final class ItineraryHistoryActivity extends Activity {
         importingOrExporting = true;
         IO.execute(() -> {
             byte[] data = null;
-            boolean dayLayout = false;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                // The exchange file carries a single-day route only; exporting a
-                // day-scheduled trip would silently drop its layout, so refuse.
-                dayLayout = ItineraryDayStore.hasSchedule(store, id);
-                DeviceItineraryStore.Entry item = dayLayout ? null : store.get(id);
-                if (item != null) data = ItineraryExchange.encode(item.forExchange(store.visits(id)));
+                DeviceItineraryStore.Entry item = store.get(id);
+                if (item != null && item.route == null) {
+                    data = ItineraryExchange.encode(item.forExchange());
+                } else if (item != null) {
+                    // Read route, layout and visit marks as one state (#35):
+                    // a saved layout travels in the version-3 file instead of
+                    // refusing the export. An unparseable layout loads as
+                    // null and the export is refused rather than dropping it.
+                    ItineraryDayStore.State state = ItineraryDayStore.load(store, id);
+                    if (state != null) {
+                        data = ItineraryExchange.encode(state.entry.forExchange(state.visited,
+                            state.stored == null ? null : state.days));
+                    }
+                }
             } catch (IOException | RuntimeException ignored) { /* Report without exposing saved text. */ }
             byte[] prepared = data;
-            boolean refusedForLayout = dayLayout;
             runOnUiThread(() -> {
                 if (!active()) return;
                 importingOrExporting = false;
-                if (refusedForLayout) {
-                    notifyUser("此行程已分天安排，导出文件只含单日路线、会丢失分天布局，未导出。");
-                    return;
-                }
                 if (prepared == null) {
                     notifyUser("不能导出此行程，原记录未更改。");
                     return;
@@ -421,10 +424,10 @@ public final class ItineraryHistoryActivity extends Activity {
                 imported = true;
             } catch (ItineraryExchange.BadFile bad) {
                 if (bad.problem == ItineraryExchange.Problem.VERSION)
-                    status = "此文件有不支持的格式版本或多日数据，未导入。";
+                    status = "此文件有不支持的格式版本，未导入。";
                 else if (bad.problem == ItineraryExchange.Problem.TOO_LARGE)
                     status = "文件超过 96 KB，未导入。";
-                else status = "文件不是有效的单日行程，未导入。";
+                else status = "文件不是有效的行程，未导入。";
             } catch (IOException | RuntimeException failed) {
                 status = "无法读取或保存该文件，未导入。";
             }

@@ -459,7 +459,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
         } finally { target.deleteDatabase(database); }
     }
 
-    private static void checkDayLayout(Context context) {
+    private static void checkDayLayout(Context context) throws Exception {
         String database = "multi-day-" + System.nanoTime() + ".db";
         try {
             long id;
@@ -471,12 +471,27 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 id = store.list().get(0).id;
                 var before = ItineraryDayStore.load(store, id);
                 require(before.days.days.size() == 1 && before.stored == null, "old route defaults to one day");
-                require(!ItineraryDayStore.hasSchedule(store, id), "export gate open before day layout");
+                require(!ItineraryDayStore.hasSchedule(store, id), "no saved layout before day layout");
                 var multi = before.days.add("第二天", java.time.LocalDate.of(2030, 1, 2), route)
                     .move("B", 1, route);
                 require(ItineraryDayStore.save(store, before, multi) == ItineraryDayStore.Result.SAVED, "save");
-                require(ItineraryDayStore.hasSchedule(store, id),
-                    "export gate refuses day-scheduled trip instead of dropping its layout");
+                require(ItineraryDayStore.hasSchedule(store, id), "day layout saved");
+                // Issue #35: the whole day-scheduled trip exports and imports
+                // as a copy carrying its layout; the source row is untouched.
+                var scheduled = ItineraryDayStore.load(store, id);
+                var whole = ItineraryExchange.decode(ItineraryExchange.encode(
+                    scheduled.entry.forExchange(scheduled.visited, scheduled.days)));
+                require(whole.days != null && whole.days.json().equals(multi.json()),
+                    "export file carries the whole day layout");
+                long copy = store.importCopy(whole);
+                require(copy > id && ItineraryDayStore.hasSchedule(store, copy),
+                    "imported copy carries the day layout");
+                var copyState = ItineraryDayStore.load(store, copy);
+                require(copyState.days.dayOf("B") == 1
+                    && copyState.days.days.get(1).date.toString().equals("2030-01-02"),
+                    "imported copy keeps day partition and dates");
+                require(ItineraryDayStore.load(store, id).days.json().equals(multi.json()),
+                    "source layout unchanged by import");
                 require(ItineraryDayStore.save(store, before, before.days) == ItineraryDayStore.Result.CHANGED,
                     "stale editor cannot overwrite");
                 // Issue #196: after a commit whose read-back fails, the
