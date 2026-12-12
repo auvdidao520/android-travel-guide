@@ -44,6 +44,17 @@ final class RouteEstimate {
         return Collections.unmodifiableList(legs);
     }
 
+    /**
+     * Whether two offered-leg lists are substantively the same legs.
+     * A result callback re-renders with a fresh list object whose
+     * content is unchanged; an already-open segment picker must stay
+     * usable then, instead of swallowing the tap on an identity check
+     * (#223). A genuinely different list still invalidates the picker.
+     */
+    static boolean sameLegs(List<Segment> offered, List<Segment> current) {
+        return offered != null && offered.equals(current);
+    }
+
     record Point(double latitude, double longitude) { }
 
     // Preserved per provider step: not flattened into one synthetic connecting line.

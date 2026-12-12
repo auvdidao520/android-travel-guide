@@ -72,9 +72,13 @@ final class ItineraryEstimatePanel {
 
     void show(ItineraryRoute next, List<RouteEstimate.Segment> legs, boolean enabled) {
         // Editing keeps roads for surviving directed legs; only the single-segment estimate goes.
-        if (route != next || !segments.equals(legs)) clearEstimate();
+        boolean legsUnchanged = RouteEstimate.sameLegs(segments, legs);
+        if (route != next || !legsUnchanged) clearEstimate();
         route = next;
-        segments = legs;
+        // Keep the existing list object when the legs are unchanged, so a
+        // picker opened before a result re-render still refers to the
+        // current legs instead of a superseded copy (#223).
+        if (!legsUnchanged) segments = legs;
         button.setVisibility(legs.isEmpty() ? View.GONE : View.VISIBLE);
         button.setEnabled(enabled);
         refreshCard();
@@ -117,7 +121,8 @@ final class ItineraryEstimatePanel {
         AlertDialog dialog = new AlertDialog.Builder(host)
             .setTitle("选择路段 · 将向高德发送起终点坐标")
             .setItems(labels, (ignored, index) -> {
-                if (selected == route && offered == segments && button.isEnabled())
+                if (selected == route && RouteEstimate.sameLegs(offered, segments)
+                        && button.isEnabled())
                     request(offered.get(index));
             }).setNegativeButton("取消", null).create();
         picker = dialog;
