@@ -772,7 +772,8 @@ public final class ItineraryHistoryActivity extends Activity {
                 completeImport(pending, transfer, outcome);
                 return;
             } catch (IOException | RuntimeException failed) {
-                pending.complete(HistoryPendingImport.Outcome.FAILED);
+                completeImport(pending, transfer,
+                    HistoryPendingImport.Outcome.FAILED);
                 return;
             }
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
