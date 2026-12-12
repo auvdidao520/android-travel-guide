@@ -188,6 +188,7 @@ final class PlanTripClientHostTest {
         status429RecoversOnOriginalReceipt();
         explicitTerminalCodeOn429IsTerminal();
         awaiting202RetryAfterIsHonoured();
+        firstAccepted202RetryAfterPacesFirstPoll();
         gateway503HttpDateRetryAfterIsHonoured();
         gatewayTransientWithoutErrorBodyRecovers(502);
         gatewayTransientWithoutErrorBodyRecovers(504);
@@ -443,6 +444,68 @@ final class PlanTripClientHostTest {
                 "202 Retry-After is honoured before repolling, gap was " + gapMs + " ms");
         } finally {
             server.stop(0);
+        }
+    }
+
+    /** Issue #662: the first POST's 202 acceptance may itself carry
+     *  Retry-After (here 5 s). The first status GET on that receipt
+     *  must wait the advertised delay, not the default two seconds --
+     *  a gateway that only paces the first query would otherwise be
+     *  asked early. Without the hint the default pause is kept, and
+     *  the POST is never resent either way. */
+    private static void firstAccepted202RetryAfterPacesFirstPoll()
+            throws Exception {
+        for (boolean hinted : List.of(true, false)) {
+            AtomicInteger posts = new AtomicInteger();
+            AtomicInteger gets = new AtomicInteger();
+            AtomicReference<String> submittedReceipt = new AtomicReference<>();
+            AtomicReference<String> polledReceipt = new AtomicReference<>();
+            AtomicReference<Long> acceptedAt = new AtomicReference<>();
+            AtomicReference<Long> firstGetAt = new AtomicReference<>();
+            HttpServer server = server(exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                if ("POST".equals(exchange.getRequestMethod())) {
+                    posts.incrementAndGet();
+                    submittedReceipt.set(
+                        exchange.getRequestHeaders().getFirst("Authorization"));
+                    acceptedAt.set(System.nanoTime());
+                    if (hinted)
+                        exchange.getResponseHeaders().set("Retry-After", "5");
+                    reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+                } else {
+                    gets.incrementAndGet();
+                    polledReceipt.set(
+                        exchange.getRequestHeaders().getFirst("Authorization"));
+                    firstGetAt.set(System.nanoTime());
+                    reply(exchange, 200, roadDraft());
+                }
+            });
+            try {
+                var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                    .await(new PlanTripClient(endpoint(server), true),
+                        () -> true, stage -> { });
+                check(posts.get() == 1 && gets.get() == 1,
+                    "issue 662: first-202 Retry-After (hinted=" + hinted
+                        + ") polls once, POST once, got POST " + posts.get()
+                        + " GET " + gets.get());
+                check(submittedReceipt.get() != null
+                        && submittedReceipt.get().equals(polledReceipt.get()),
+                    "issue 662: the first GET uses the submitted receipt");
+                check(draft.route().stops().size() == 2,
+                    "issue 662: draft recovered after the paced first poll");
+                long gapMs = (firstGetAt.get() - acceptedAt.get()) / 1_000_000L;
+                if (hinted) {
+                    check(gapMs >= 4_500,
+                        "issue 662: first 202 Retry-After: 5 honoured before "
+                            + "the first GET, gap was " + gapMs + " ms");
+                } else {
+                    check(gapMs >= 1_500 && gapMs < 4_500,
+                        "issue 662: no hint keeps the default pause before "
+                            + "the first GET, gap was " + gapMs + " ms");
+                }
+            } finally {
+                server.stop(0);
+            }
         }
     }
 
