@@ -324,6 +324,13 @@ jobs:
             app/src/main/java/com/example/travelguide/ProfilePreview.java \
             tests/ProfilePreviewHostTest.java
           java -cp "$classes" com.example.travelguide.ProfilePreviewHostTest
+      - name: Check unsaved nickname survives profile re-render
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/accounts/NicknameDraft.java \
+            tests/NicknameDraftHostTest.java
+          java -cp "$classes" com.example.travelguide.accounts.NicknameDraftHostTest
       - name: Check send and category actions carry icons
         run: python3 tests/test_action_icons.py
       - name: Check next-stop bar summarises verifiable leg time
