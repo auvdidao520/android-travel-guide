@@ -59,6 +59,7 @@ public final class TravelMapPanel extends FrameLayout {
     private static final long LOAD_WAIT_MS = 12_000L;
     private static final String PIN_OPEN = "home_travel_pins_open";
     private static final String TRIP_CAMERA_USER_MOVED = "home_trip_camera_user_moved";
+    private static final String LOCATE_PENDING = "home_locate_pending";
     private static final String DEVICE_OWNER = "device-local";
     private static final int OPEN_PIN_FILE = 7712;
     private static final int LOCATE_PERMISSION = 7713;
@@ -81,7 +82,9 @@ public final class TravelMapPanel extends FrameLayout {
     private final HomeLocation locator;
     private final LocationMarkerState<Marker> locationMarker =
         new LocationMarkerState<>(Marker::remove);
-    private boolean locateOnResume;
+    // One requested fix across pause/recreation (#343); saved as a
+    // boolean only, never a coordinate.
+    private final PendingLocate pendingLocate = new PendingLocate();
     private final Button importButton;
     private final TextView pinStatus;
     // Pin-load state apart from base-map readiness, so the map
@@ -109,6 +112,7 @@ public final class TravelMapPanel extends FrameLayout {
         tripPending = trip != null;
         tripCamera = new TripCameraState(trip == null ? null : trip.route(),
             savedState != null && savedState.getBoolean(TRIP_CAMERA_USER_MOVED));
+        pendingLocate.restore(savedState != null && savedState.getBoolean(LOCATE_PENDING));
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
         locator = new HomeLocation(host);
         mapSurface = new FrameLayout(host);
@@ -399,6 +403,10 @@ public final class TravelMapPanel extends FrameLayout {
 
     public void pauseMap() {
         resumed = false;
+        // Cancelling the locator must not silently drop a fix the user
+        // asked for: it becomes pending and resumes on return, in this
+        // panel or the recreated one after rotation (#343).
+        pendingLocate.interrupted();
         locator.cancel();
         locateButton.setEnabled(true);
         removeCallbacks(loadTimeout);
@@ -408,6 +416,7 @@ public final class TravelMapPanel extends FrameLayout {
     public void saveMap(Bundle state) {
         state.putBoolean(PIN_OPEN, !pinPanelIsClosed());
         state.putBoolean(TRIP_CAMERA_USER_MOVED, tripCamera.userMoved());
+        state.putBoolean(LOCATE_PENDING, pendingLocate.savedPending());
         if (mapView == null) return;
         Bundle saved = new Bundle();
         mapView.onSaveInstanceState(saved);
@@ -432,6 +441,7 @@ public final class TravelMapPanel extends FrameLayout {
 
     private void release(TextureMapView view) {
         if (view == null) return;
+        pendingLocate.interrupted();
         locator.cancel();
         locationMarker.forget();
         markers.clear();
@@ -450,7 +460,7 @@ public final class TravelMapPanel extends FrameLayout {
                 Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATE_PERMISSION);
             return;
         }
-        locateOnResume = true;
+        pendingLocate.request();
         startLocationIfReady();
     }
 
@@ -462,17 +472,18 @@ public final class TravelMapPanel extends FrameLayout {
             locationNotice("未开启定位，仍可正常浏览地图。");
             return;
         }
-        locateOnResume = true;
+        pendingLocate.request();
         startLocationIfReady();
     }
 
     private void startLocationIfReady() {
-        if (!locateOnResume || !active() || !resumed || !ready || mapView == null) return;
-        locateOnResume = false;
+        if (!active() || !resumed || mapView == null) return;
+        if (!pendingLocate.tryStart(ready)) return;
         TextureMapView target = mapView;
         locateButton.setEnabled(false);
         locator.request(new HomeLocation.Callback() {
             @Override public void found(Location location, boolean precise) {
+                pendingLocate.finished();
                 locateButton.setEnabled(true);
                 if (!active() || !resumed || mapView != target) return;
                 try {
@@ -501,6 +512,7 @@ public final class TravelMapPanel extends FrameLayout {
             }
 
             @Override public void unavailable(String message) {
+                pendingLocate.finished();
                 locateButton.setEnabled(true);
                 if (mapView != target) return;
                 // Explicit failure: remove the previous dot so it cannot pose

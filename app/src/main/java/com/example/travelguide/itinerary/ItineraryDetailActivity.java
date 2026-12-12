@@ -38,6 +38,7 @@ public final class ItineraryDetailActivity extends Activity {
     private LinearLayout body;
     private long id;
     private Boolean scheduled;
+    private long loadGeneration;
 
     public static Intent open(Activity host, DeviceItineraryStore.Entry entry,
                               boolean legacy, Boolean scheduled) {
@@ -89,20 +90,35 @@ public final class ItineraryDetailActivity extends Activity {
     }
 
     private void loadDeviceTrip() {
-        render(null);
+        long generation = ++loadGeneration;
+        render(null, HistoryDetail.LoadState.LOADING);
         io.execute(() -> {
             DeviceItineraryStore.Entry found = null;
+            boolean failed = false;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 found = store.get(id);
-            } catch (RuntimeException ignored) { /* Stated below. */ }
+            } catch (RuntimeException error) {
+                // A finished-but-failed read is a terminal state with a
+                // retry, never an endless "loading" (#324).
+                failed = true;
+            }
             DeviceItineraryStore.Entry entry = found;
+            boolean loadFailed = failed;
             runOnUiThread(() -> {
-                if (!isFinishing() && !isDestroyed()) render(entry);
+                if (isFinishing() || isDestroyed() || generation != loadGeneration) return;
+                if (entry != null) render(entry);
+                else render(null, loadFailed
+                    ? HistoryDetail.LoadState.FAILED
+                    : HistoryDetail.LoadState.MISSING);
             });
         });
     }
 
     private void render(DeviceItineraryStore.Entry entry) {
+        render(entry, HistoryDetail.LoadState.MISSING);
+    }
+
+    private void render(DeviceItineraryStore.Entry entry, HistoryDetail.LoadState state) {
         body.removeAllViews();
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -111,11 +127,17 @@ public final class ItineraryDetailActivity extends Activity {
             new LinearLayout.LayoutParams(0, -2, 1));
         body.addView(titleRow);
         if (entry == null) {
-            TextView message = TravelUi.text(this,
-                id > 0 ? "正在读取这份行程…" : "这份行程已不在本机记录中。",
+            TextView message = TravelUi.text(this, state.message(),
                 15, TravelUi.SECONDARY, false);
             message.setPadding(0, dp(18), 0, 0);
             body.addView(message);
+            if (state.retryable()) {
+                Button retry = action("重新读取", true, v -> loadDeviceTrip());
+                LinearLayout.LayoutParams retryParams =
+                    new LinearLayout.LayoutParams(-1, -2);
+                retryParams.topMargin = dp(14);
+                body.addView(retry, retryParams);
+            }
             return;
         }
         List<String> stops = new ArrayList<>();

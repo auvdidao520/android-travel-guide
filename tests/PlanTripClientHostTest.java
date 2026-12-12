@@ -169,6 +169,11 @@ final class PlanTripClientHostTest {
         stalledPostRecoversOnOriginalReceipt();
         droppedPostRecoversOnOriginalReceipt();
         explicitSubmitRejectionIsNotPolled();
+        bareGatewaySubmitPollsOriginalReceipt(502);
+        bareGatewaySubmitPollsOriginalReceipt(503);
+        bareGatewaySubmitPollsOriginalReceipt(504);
+        explicitGatewaySubmitRejectionIsNotPolled();
+        bareClientErrorSubmitIsNotPolled();
         submit404IsMissingEndpointNotMissingReceipt();
         poll404ReceiptUnknownStaysReceiptUnknown();
         stalledPostUnknownReceiptIsNotClaimedAccepted();
@@ -855,6 +860,116 @@ final class PlanTripClientHostTest {
                 "explicit submit rejection surfaces immediately");
             check(posts.get() == 1 && gets.get() == 0,
                 "explicit submit rejection is not polled and not resent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #341: the gateway forwarded the POST and the backend kept
+     *  the receipt, but the reply path failed with a bare 502/503/504
+     *  (no {"error":...} body). That does not prove rejection: the same
+     *  receipt must be polled, with no second POST. */
+    private static void bareGatewaySubmitPollsOriginalReceipt(int gateway)
+            throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        AtomicReference<String> submittedReceipt = new AtomicReference<>();
+        AtomicReference<String> polledReceipt = new AtomicReference<>();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                submittedReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                byte[] body = "Bad Gateway".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/plain");
+                exchange.sendResponseHeaders(gateway, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            } else {
+                gets.incrementAndGet();
+                polledReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            check(posts.get() == 1 && gets.get() == 1,
+                "bare gateway " + gateway + " on submit polls the original receipt once, got POST "
+                    + posts.get() + " GET " + gets.get());
+            check(submittedReceipt.get() != null
+                    && submittedReceipt.get().equals(polledReceipt.get()),
+                "the GET after a bare gateway " + gateway + " uses the submitted receipt");
+            check(draft.route().stops().size() == 2,
+                "draft recovered after a bare gateway " + gateway + " on submit");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #341 control: a gateway status carrying an explicit
+     *  {"error":...} body is a definite rejection and is not polled. */
+    private static void explicitGatewaySubmitRejectionIsNotPolled() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 502, "{\"error\":\"plan_trip_failed\"}");
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            OvsaClient.Failure failure = null;
+            try {
+                new AsyncPlanTrip(twoStops(), "慢慢逛").await(
+                    new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            } catch (OvsaClient.Failure expected) {
+                failure = expected;
+            }
+            check(failure != null && failure.status == 502,
+                "explicit gateway rejection on submit surfaces immediately");
+            check(posts.get() == 1 && gets.get() == 0,
+                "explicit gateway rejection on submit is not polled and not resent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #341 control: a bare 400 is still a definite client-error
+     *  rejection, not gateway uncertainty, and is not polled. */
+    private static void bareClientErrorSubmitIsNotPolled() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                byte[] body = "Bad Request".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/plain");
+                exchange.sendResponseHeaders(400, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            OvsaClient.Failure failure = null;
+            try {
+                new AsyncPlanTrip(twoStops(), "慢慢逛").await(
+                    new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            } catch (OvsaClient.Failure expected) {
+                failure = expected;
+            }
+            check(failure != null && failure.status == 400,
+                "bare 400 on submit surfaces immediately");
+            check(posts.get() == 1 && gets.get() == 0,
+                "bare 400 on submit is not polled and not resent");
         } finally {
             server.stop(0);
         }

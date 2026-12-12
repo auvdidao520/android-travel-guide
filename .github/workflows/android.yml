@@ -232,6 +232,13 @@ jobs:
             app/src/main/java/com/example/travelguide/places/LocationMarkerState.java \
             tests/LocationMarkerStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.LocationMarkerStateHostTest
+      - name: Check interrupted locate resumes after recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/PendingLocate.java \
+            tests/PendingLocateHostTest.java
+          java -cp "$classes" com.example.travelguide.places.PendingLocateHostTest
       - name: Check places map preview keeps restored camera on rotation
         run: |
           classes="$(mktemp -d)"
@@ -405,6 +412,14 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryRouteLoad.java \
             tests/HistoryRouteLoadHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryRouteLoadHostTest
+      - name: Check note exchange file (incl. UTF-8 BOM)
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/NoteRules.java \
+            app/src/main/java/com/example/travelguide/notes/NoteExchange.java \
+            tests/NoteExchangeHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.NoteExchangeHostTest
       - name: Check failed trip draw retries on resume
         run: python3 tests/test_trip_draw_retry.py
       - name: Check replacement picker distinguishes same-name places
