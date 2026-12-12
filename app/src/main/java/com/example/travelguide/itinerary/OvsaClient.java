@@ -362,7 +362,7 @@ public final class OvsaClient {
                 // Only a pending GET on the original receipt can carry a native milestone.
                 String taskHeader = request == null && receipt != null && status == 202
                     ? connection.getHeaderField("X-Travel-Native-Task") : null;
-                return decoder.read(readResponse(in, connection, deadline, readMs), status,
+                return decoder.read(readResponse(in, connection, deadline, readMs, status), status,
                     connection.getHeaderField("Retry-After"), taskHeader);
             }
         } catch (Failure failure) {
@@ -384,14 +384,20 @@ public final class OvsaClient {
         return (int) millis;
     }
 
-    static String readResponse(InputStream in, HttpURLConnection connection, long deadline, int readMs) throws IOException {
+    /**
+     * Bounded body read. Overflow keeps the caller's actual HTTP
+     * status (#639): a chunked 202 waiting body over the cap is
+     * still a pending receipt to repoll, not a damaged final 200
+     * draft, exactly as the Content-Length path above reports it.
+     */
+    static String readResponse(InputStream in, HttpURLConnection connection, long deadline, int readMs, int status) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buffer = new byte[2048];
         while (true) {
             connection.setReadTimeout(Math.min(readMs, remaining(deadline)));
             int count = in.read(buffer);
             if (count == -1) break;
-            if (out.size() + count > MAX_RESPONSE) throw new Failure(Problem.INVALID_REPLY, 200);
+            if (out.size() + count > MAX_RESPONSE) throw new Failure(Problem.INVALID_REPLY, status);
             out.write(buffer, 0, count);
         }
         remaining(deadline);
@@ -476,7 +482,7 @@ public final class OvsaClient {
             InputStream in = connection.getErrorStream();
             if (in != null) {
                 try (in) {
-                    JSONTokener tokens = new JSONTokener(readResponse(in, connection, deadline, readMs));
+                    JSONTokener tokens = new JSONTokener(readResponse(in, connection, deadline, readMs, status));
                     Object root = tokens.nextValue();
                     if (root instanceof JSONObject object && tokens.nextClean() == 0
                             && object.opt("error") instanceof String value
