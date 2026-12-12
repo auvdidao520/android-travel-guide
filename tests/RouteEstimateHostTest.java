@@ -35,7 +35,8 @@ final class RouteEstimateHostTest {
         check(!estimates.finish(first, WALK, seconds(60)), "earlier provider result cannot be overwritten");
 
         var switched = estimates.begin(bc);
-        check(!estimates.finish(first, DRIVE, seconds(200)), "old segment cannot overwrite switched segment");
+        check(estimates.finish(first, DRIVE, seconds(200)),
+            "issue 221: earlier leg still finishes after a second leg starts");
         check(estimates.finish(switched, DRIVE, RouteEstimate.UNAVAILABLE), "invalid mode duration becomes unavailable");
         check(estimates.finish(switched, WALK, seconds(41)), "sub-minute result retained");
         check(!estimates.pending() && estimates.display().equals("乙 → 丙\n步行：不到 1 分钟 · 驾车：暂不可用"),
