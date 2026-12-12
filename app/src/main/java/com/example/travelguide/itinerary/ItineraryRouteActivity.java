@@ -384,8 +384,9 @@ public final class ItineraryRouteActivity extends Activity {
             ItineraryDays.timelineOrder(route, scheduleDays);
         for (int i = 0; i < displayStops.size(); i++) {
             ItineraryRoute.Stop stop = displayStops.get(i);
-            int index = 0;
-            while (!route.stops().get(index).id.equals(stop.id)) index++;
+            int routeIndex = 0;
+            while (!route.stops().get(routeIndex).id.equals(stop.id)) routeIndex++;
+            final int index = routeIndex;
             if (scheduleDays != null && scheduleDays.days.size() > 1
                     && (i == 0 || scheduleDays.dayOf(displayStops.get(i - 1).id)
                         != scheduleDays.dayOf(stop.id))) {
