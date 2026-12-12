@@ -494,6 +494,16 @@ final class TripMapPreviewHostTest {
                 .contains(PlanRow.transport("建议打车 · 路线待查询")),
             "issue 148: unchanged pending leg keeps its mode and pending state");
 
+        // Issue #330: a delivered draft whose optional road lookup never
+        // ran has no queued query (pendingRoads is empty for original
+        // legs), so its rows must not promise 路线待查询 forever; the leg
+        // is honestly unqueried. Only an edit-changed leg with a fresh
+        // query in flight (#162 below) may say 待查询.
+        check(pendingDraft.rows().contains(PlanRow.transport("建议打车 · 路线未查询"))
+                && pendingDraft.rows().stream().noneMatch(
+                    row -> row.text().contains("路线待查询")),
+            "issue 330: delivered unqueried leg is not labelled pending");
+
         // Issue #162: the changed leg's fresh road result must reach the
         // session rows, not only the map geometry. While it is pending the
         // session says so; once the query lands, the leg shows the mode it
