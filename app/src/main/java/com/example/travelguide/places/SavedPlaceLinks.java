@@ -150,6 +150,22 @@ public final class SavedPlaceLinks {
         return label.substring(0, end).trim();
     }
 
+    /**
+     * Saved places carrying coordinates, for supplementing a short
+     * planner candidate list (#331). Call on a worker thread. Demo /
+     * coordinate-less entries stay out via the caller's routeStop()
+     * check, exactly as in the ordinary places entry.
+     */
+    static List<Place> savedWithCoordinates(Context app) throws JSONException {
+        List<Place> places = new ArrayList<>();
+        try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
+            for (Place place : db.list()) {
+                if (place.hasCoordinates()) places.add(place);
+            }
+        }
+        return places;
+    }
+
     public static Intent openMap(Context app, String id) throws JSONException {
         if (id == null || id.isEmpty()) return null;
         try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {

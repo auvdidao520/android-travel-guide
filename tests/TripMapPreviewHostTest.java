@@ -207,7 +207,7 @@ final class TripMapPreviewHostTest {
             "issue 123: cancelling the edit leaves the drawn trip untouched");
 
         var swapped = abc.move(0, 1); // 龙井村 -> 西湖 -> 灵隐寺
-        check(TripMapPreview.publishEdited(swapped), "issue 123: edit published to the map");
+        check(TripMapPreview.publishEdited(swapped, "rev"), "issue 123: edit published to the map");
         var editedTrip = TripMapPreview.take();
         check(editedTrip != null && ids(editedTrip).equals(List.of("b", "a", "c")),
             "issue 123: map numbering follows the edited order");
@@ -254,9 +254,9 @@ final class TripMapPreviewHostTest {
         TripMapPreview.clear();
         TripMapPreview.publish(draft(abc));
         TripMapPreview.retain(TripMapPreview.take());
-        check(TripMapPreview.publishEdited(swapped), "issue 123: first edit published");
+        check(TripMapPreview.publishEdited(swapped, "rev"), "issue 123: first edit published");
         TripMapPreview.take();
-        check(TripMapPreview.publishEdited(swapped.move(2, 0)),
+        check(TripMapPreview.publishEdited(swapped.move(2, 0), "rev"),
             "issue 123: second edit before roads land published");
         var reEdited = TripMapPreview.take();
         check(ids(reEdited).equals(List.of("c", "b", "a")) && reEdited.lines().isEmpty()
@@ -270,7 +270,7 @@ final class TripMapPreviewHostTest {
         TripMapPreview.clear();
         TripMapPreview.publish(draft(abc));
         TripMapPreview.retain(TripMapPreview.take());
-        check(TripMapPreview.publishEdited(abc.move(2, 0)), "issue 123: rotation edit published");
+        check(TripMapPreview.publishEdited(abc.move(2, 0), "rev"), "issue 123: rotation edit published");
         var rotated = TripMapPreview.take();
         check(ids(rotated).equals(List.of("c", "a", "b"))
             && rotated.lines().size() == 1
@@ -286,17 +286,17 @@ final class TripMapPreviewHostTest {
         TripMapPreview.publish(draft(abc));
         TripMapPreview.retain(TripMapPreview.take());
         var movedB = abc.replace(1, new ItineraryRoute.Stop("b", "龙井村", 120.11, 30.23));
-        check(TripMapPreview.publishEdited(movedB), "issue 123: coordinate edit published");
+        check(TripMapPreview.publishEdited(movedB, "rev"), "issue 123: coordinate edit published");
         var movedTrip = TripMapPreview.take();
         check(movedTrip.lines().isEmpty() && movedTrip.pendingRoads().size() == 2,
             "issue 123: coordinate change withdraws both touching roads");
 
-        // A draft that was never auto-drawn (no preview) must not invent a
-        // map trip when edited.
+        // An unconfirmed draft (no revision) must not invent a map
+        // trip when edited.
         TripMapPreview.clear();
-        check(!TripMapPreview.publishEdited(swapped)
+        check(!TripMapPreview.publishEdited(swapped, null)
             && TripMapPreview.take() == null && TripMapPreview.retained() == null,
-            "issue 123: edit without a drawn preview publishes nothing");
+            "issue 123: unconfirmed edit publishes nothing");
 
         // Issue #238: a confirmed draft restored from saved state after
         // the process was reclaimed has no in-process preview left, yet
@@ -305,7 +305,7 @@ final class TripMapPreviewHostTest {
         // invented and no leg pretends a mode/duration is known; the
         // stops themselves (the markers) are the restored truth.
         TripMapPreview.clear();
-        check(TripMapPreview.publishEdited(swapped, true),
+        check(TripMapPreview.publishEdited(swapped, "rev"),
             "issue 238: restored confirmed draft edit published to the map");
         var restoredTrip = TripMapPreview.take();
         check(restoredTrip != null && ids(restoredTrip).equals(List.of("b", "a", "c")),
@@ -319,13 +319,13 @@ final class TripMapPreviewHostTest {
                 new TripMapPreview.Leg("a", "c", null, false))),
             "issue 238: legs carry no invented mode or duration");
         // Editing the restored trip again keeps publishing from it.
-        check(TripMapPreview.publishEdited(swapped.move(2, 0), true)
+        check(TripMapPreview.publishEdited(swapped.move(2, 0), "rev")
             && ids(TripMapPreview.take()).equals(List.of("c", "b", "a")),
             "issue 238: second edit of the restored draft still reaches the map");
-        // Without the confirmed-restored marker, no preview still means
-        // no invented map trip (#123 stands).
+        // Without a revision, no preview still means no invented map
+        // trip (#123 stands).
         TripMapPreview.clear();
-        check(!TripMapPreview.publishEdited(swapped, false)
+        check(!TripMapPreview.publishEdited(swapped, null)
             && TripMapPreview.take() == null && TripMapPreview.retained() == null,
             "issue 238: unconfirmed edit without a preview publishes nothing");
 
@@ -335,7 +335,7 @@ final class TripMapPreviewHostTest {
         TripMapPreview.Listener foregroundListener = foreground::add;
         TripMapPreview.listen(foregroundListener);
         TripMapPreview.retain(foreground.get(0));
-        check(TripMapPreview.publishEdited(swapped)
+        check(TripMapPreview.publishEdited(swapped, "rev")
             && foreground.size() == 2 && ids(foreground.get(1)).equals(List.of("b", "a", "c"))
             && TripMapPreview.retained() == foreground.get(1),
             "issue 123: foreground map receives the edit at publish time");
@@ -372,9 +372,9 @@ final class TripMapPreviewHostTest {
         TripMapPreview.clear();
         TripMapPreview.publish(draft(abc));
         TripMapPreview.retain(TripMapPreview.take());
-        check(TripMapPreview.publishEdited(swapped), "issue 147: first edit published");
+        check(TripMapPreview.publishEdited(swapped, "rev"), "issue 147: first edit published");
         var staleEdit = TripMapPreview.take();
-        check(TripMapPreview.publishEdited(swapped.move(2, 0)),
+        check(TripMapPreview.publishEdited(swapped.move(2, 0), "rev"),
             "issue 147: superseding edit published");
         var currentEdit = TripMapPreview.take();
         check(!TripMapPreview.publishRoadResult(staleEdit,
@@ -395,7 +395,7 @@ final class TripMapPreviewHostTest {
         TripMapPreview.clear();
         TripMapPreview.publish(draft(abc));
         TripMapPreview.retain(TripMapPreview.take());
-        check(TripMapPreview.publishEdited(swapped), "issue 161: edit published");
+        check(TripMapPreview.publishEdited(swapped, "rev"), "issue 161: edit published");
         var inFlight = TripMapPreview.take();
         var pendingBA = new TripMapPreview.Leg("b", "a", true, true);
         check(TripMapPreview.claimRoadQuery(inFlight, pendingBA),
@@ -415,13 +415,22 @@ final class TripMapPreviewHostTest {
         check(TripMapPreview.publishRoadResult(inFlight, pendingBA, List.of(lineBA), 600)
             && TripMapPreview.take().lines().equals(List.of(lineBA)),
             "issue 161: the one claimed query draws its road");
-        // A later edit is a new draft: its pending leg queries again even
-        // though the same directed leg was claimed for the previous edit.
-        check(TripMapPreview.publishEdited(swapped.move(2, 0)),
-            "issue 161: superseding edit published");
+        // The settled leg, made pending again by later edits that
+        // reverse it away and back, queries afresh: settling
+        // released its claim (#329).
+        check(TripMapPreview.publishEdited(abc, "rev"),
+            "issue 161: reversing edit published");
+        TripMapPreview.take();
+        check(TripMapPreview.publishEdited(swapped, "rev"),
+            "issue 161: edit back published");
         var nextEdit = TripMapPreview.take();
-        check(TripMapPreview.claimRoadQuery(nextEdit, pendingBA),
+        check(nextEdit.pendingRoads().contains(pendingBA)
+            && TripMapPreview.claimRoadQuery(nextEdit, pendingBA),
             "issue 161: a new edit may query the same directed leg again");
+        check(TripMapPreview.publishRoadResult(nextEdit, pendingBA,
+                List.of(lineBA), 600),
+            "issue 161: the re-queried leg settles");
+        TripMapPreview.take();
         TripMapPreview.clear();
 
         // Issue #148: replacing only the first stop must not strip the
@@ -483,16 +492,25 @@ final class TripMapPreviewHostTest {
                 .noneMatch(row -> row.kind() == PlanRow.Kind.TRANSPORT),
             "issue 148: a moved coordinate withdraws both touching labels");
 
-        // An unchanged leg whose road is still pending keeps that honest
-        // state instead of silently losing the mode, as the map keeps it
-        // pending (#123).
+        // An unchanged leg whose road was never queried keeps that honest
+        // state instead of silently losing the mode (#123, #330).
         var pendingDraft = new PlanTripClient.Draft("rev", westRoute, List.of("", "", ""),
             List.of(new PlanTripClient.Leg("walk", "ready", roadWest),
                     new PlanTripClient.Leg("taxi", "pending", null)),
             List.of());
         check(PlanRow.afterEdit(westRoute, pendingDraft.rows(), replacedFirst)
-                .contains(PlanRow.transport("建议打车 · 路线待查询")),
-            "issue 148: unchanged pending leg keeps its mode and pending state");
+                .contains(PlanRow.transport("建议打车 · 路线未查询")),
+            "issue 148: unchanged unqueried leg keeps its mode and state");
+
+        // Issue #330: a delivered draft whose optional road lookup never
+        // ran has no queued query (pendingRoads is empty for original
+        // legs), so its rows must not promise 路线待查询 forever; the leg
+        // is honestly unqueried. Only an edit-changed leg with a fresh
+        // query in flight (#162 below) may say 待查询.
+        check(pendingDraft.rows().contains(PlanRow.transport("建议打车 · 路线未查询"))
+                && pendingDraft.rows().stream().noneMatch(
+                    row -> row.text().contains("路线待查询")),
+            "issue 330: delivered unqueried leg is not labelled pending");
 
         // Issue #162: the changed leg's fresh road result must reach the
         // session rows, not only the map geometry. While it is pending the
@@ -503,7 +521,7 @@ final class TripMapPreviewHostTest {
         TripMapPreview.clear();
         TripMapPreview.publish(taxiDraft);
         TripMapPreview.retain(TripMapPreview.take());
-        check(TripMapPreview.publishEdited(replacedFirst), "issue 162: edit published");
+        check(TripMapPreview.publishEdited(replacedFirst, "rev"), "issue 162: edit published");
         var editedPreview = TripMapPreview.take();
         check(PlanRow.withRoadResults(replacedFirst, afterReplace, editedPreview).equals(List.of(
                 PlanRow.stop("杭州植物园"),
@@ -535,7 +553,7 @@ final class TripMapPreviewHostTest {
         TripMapPreview.clear();
         TripMapPreview.publish(taxiDraft);
         TripMapPreview.retain(TripMapPreview.take());
-        check(TripMapPreview.publishEdited(replacedFirst), "issue 162: edit republished");
+        check(TripMapPreview.publishEdited(replacedFirst, "rev"), "issue 162: edit republished");
         var failedPreview = TripMapPreview.take();
         check(TripMapPreview.publishRoadResult(failedPreview,
                 failedPreview.pendingRoads().get(0), List.of(), 0),
@@ -550,7 +568,7 @@ final class TripMapPreviewHostTest {
         TripMapPreview.clear();
         TripMapPreview.publish(taxiDraft);
         TripMapPreview.retain(TripMapPreview.take());
-        check(TripMapPreview.publishEdited(replacedFirst), "issue 227: edit republished");
+        check(TripMapPreview.publishEdited(replacedFirst, "rev"), "issue 227: edit republished");
         var noGeometryPreview = TripMapPreview.take();
         check(TripMapPreview.publishRoadResult(noGeometryPreview,
                 noGeometryPreview.pendingRoads().get(0), List.of(), 420),
@@ -600,6 +618,147 @@ final class TripMapPreviewHostTest {
             "issue 199: the new draft is not superseded once retained");
         TripMapPreview.clear();
 
+        // Issue #328: an old session's edit is bound to the draft that
+        // produced it (its revision). When another draft has since
+        // become the current map trip, applying the old edit must not
+        // use that draft as its baseline or inherit its modes -- even
+        // when both drafts happen to visit the same stops. The edit
+        // switches the map to the old draft's own state: its stops,
+        // no invented lines/modes/durations.
+        TripMapPreview.clear();
+        var draftA = new PlanTripClient.Draft("rev-a", abc, List.of("", "", ""),
+            List.of(new PlanTripClient.Leg("walk", "ready", roadABFor328()),
+                    new PlanTripClient.Leg("taxi", "ready", roadBCFor328())),
+            List.of());
+        var draftB = new PlanTripClient.Draft("rev-b", abc, List.of("", "", ""),
+            List.of(new PlanTripClient.Leg("taxi", "ready", roadABFor328()),
+                    new PlanTripClient.Leg("taxi", "ready", roadBCFor328())),
+            List.of());
+        TripMapPreview.publish(draftA);
+        TripMapPreview.retain(TripMapPreview.take());
+        TripMapPreview.publish(draftB);
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(swapped, "rev-a"),
+            "issue 328: old session edit still publishes its own draft");
+        var switched = TripMapPreview.take();
+        check(switched != null && ids(switched).equals(List.of("b", "a", "c")),
+            "issue 328: map switches to the edited old draft's stops");
+        check(switched.lines().isEmpty() && switched.pendingRoads().isEmpty()
+            && switched.legs().equals(List.of(
+                new TripMapPreview.Leg("b", "a", null, false),
+                new TripMapPreview.Leg("a", "c", null, false))),
+            "issue 328: no mode, line or duration inherited from the other draft");
+        check(TripMapPreview.retained() == switched,
+            "issue 328: switched draft becomes the retained trip");
+        // Editing the switched draft again stays bound to rev-a.
+        check(TripMapPreview.publishEdited(swapped.move(2, 0), "rev-a")
+            && ids(TripMapPreview.take()).equals(List.of("c", "b", "a")),
+            "issue 328: second edit of the old draft still publishes");
+        // Same-source edit still inherits its own draft's slot modes.
+        TripMapPreview.clear();
+        TripMapPreview.publish(draftA);
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(swapped, "rev-a"),
+            "issue 328: same-source edit published");
+        check(TripMapPreview.take().pendingRoads().equals(List.of(
+                new TripMapPreview.Leg("b", "a", true, true),
+                new TripMapPreview.Leg("a", "c", false, true))),
+            "issue 328: same-source edit keeps its own walk/taxi slot modes");
+        // No revision (unconfirmed draft) publishes nothing, even
+        // with a current trip present.
+        check(!TripMapPreview.publishEdited(swapped, null),
+            "issue 328: edit without a draft revision publishes nothing");
+        TripMapPreview.clear();
+
+        // Issue #329: a second edit that leaves a pending leg
+        // untouched must not re-query it. The in-flight query keeps
+        // its claim across the edit, and its success still lands on
+        // the newer route; only genuinely changed legs query anew.
+        TripMapPreview.clear();
+        var abc329 = abc.move(0, 1).move(1, 0);
+        var swapped329 = abc329.move(0, 1);
+        TripMapPreview.publish(draft(abc329));
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(swapped329, "rev"),
+            "issue 329: first edit published");
+        var firstEdit329 = TripMapPreview.take();
+        var pendingBA329 = new TripMapPreview.Leg("b", "a", true, true);
+        check(TripMapPreview.claimRoadQuery(firstEdit329, pendingBA329),
+            "issue 329: first edit claims the b->a query");
+        var stopD329 = new ItineraryRoute.Stop("d", "断桥", 120.15, 30.26);
+        check(TripMapPreview.publishEdited(swapped329.replace(2, stopD329), "rev"),
+            "issue 329: second edit changes only the third stop");
+        var secondEdit329 = TripMapPreview.take();
+        check(ids(secondEdit329).equals(List.of("b", "a", "d"))
+            && secondEdit329.pendingRoads().contains(pendingBA329),
+            "issue 329: unchanged b->a leg stays pending after second edit");
+        check(!TripMapPreview.claimRoadQuery(secondEdit329, pendingBA329),
+            "issue 329: unchanged leg is not queried a second time");
+        check(TripMapPreview.publishRoadResult(firstEdit329, pendingBA329,
+                List.of(lineBA), 600),
+            "issue 329: in-flight success lands on the newer route");
+        var landed329 = TripMapPreview.take();
+        check(landed329 != null && landed329.lines().equals(List.of(lineBA))
+            && landed329.pendingRoads().equals(List.of(
+                new TripMapPreview.Leg("a", "d", false, true))),
+            "issue 329: b->a resolved, only the changed a->d leg still pending");
+        // The changed leg queries and settles on its own.
+        var pendingAD329 = new TripMapPreview.Leg("a", "d", false, true);
+        check(TripMapPreview.claimRoadQuery(landed329, pendingAD329),
+            "issue 329: changed leg claims its own query");
+        check(TripMapPreview.publishRoadResult(landed329, pendingAD329,
+                List.of(), 0)
+            && TripMapPreview.take().pendingRoads().isEmpty(),
+            "issue 329: changed leg failure settles only itself");
+        // Once settled, a later edit that makes b->a pending again
+        // may query it afresh (the claim was released on settle).
+        check(TripMapPreview.publishEdited(
+                swapped329.replace(2, stopD329).move(1, 0), "rev"),
+            "issue 329: edit away published");
+        TripMapPreview.take();
+        check(TripMapPreview.publishEdited(swapped329.replace(2, stopD329), "rev"),
+            "issue 329: edit back published");
+        var rePending329 = TripMapPreview.take();
+        check(rePending329.pendingRoads().contains(pendingBA329)
+            && TripMapPreview.claimRoadQuery(rePending329, pendingBA329),
+            "issue 329: settled leg re-pended by a later edit queries again");
+        check(TripMapPreview.publishRoadResult(rePending329, pendingBA329,
+                List.of(lineBA), 600),
+            "issue 329: re-queried leg settles");
+        TripMapPreview.take();
+        // A different draft's identical leg is a different query: its
+        // claim is independent, and the other draft's result cannot
+        // settle this draft's leg.
+        TripMapPreview.clear();
+        var draftB329 = new PlanTripClient.Draft("rev-b329", abc329,
+            List.of("", "", ""),
+            List.of(new PlanTripClient.Leg("walk", "ready", roadABFor328()),
+                    new PlanTripClient.Leg("taxi", "ready", roadBCFor328())),
+            List.of());
+        TripMapPreview.publish(draftB329);
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(swapped329, "rev-b329"),
+            "issue 329: other draft edit published");
+        var otherEdit329 = TripMapPreview.take();
+        check(TripMapPreview.claimRoadQuery(otherEdit329, pendingBA329),
+            "issue 329: other draft claims its own b->a query");
+        TripMapPreview.clear();
+        TripMapPreview.publish(draft(abc329));
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(swapped329.move(0, 1).move(1, 0), "rev"),
+            "issue 329: current draft edit published");
+        var currentEdit329 = TripMapPreview.take();
+        check(TripMapPreview.claimRoadQuery(currentEdit329, pendingBA329),
+            "issue 329: current draft claim independent of other draft");
+        check(!TripMapPreview.publishRoadResult(otherEdit329, pendingBA329,
+                List.of(lineBA), 600),
+            "issue 329: other draft result cannot settle current leg");
+        check(TripMapPreview.publishRoadResult(currentEdit329, pendingBA329,
+                List.of(lineBA), 600),
+            "issue 329: current draft result settles its leg");
+        TripMapPreview.take();
+        TripMapPreview.clear();
+
         System.out.println("PASS_TRIP_MAP_PREVIEW " + assertions + " assertions");
     }
 
@@ -612,6 +771,18 @@ final class TripMapPreviewHostTest {
             List.of(new PlanTripClient.Leg("walk", "ready", roadAB),
                     new PlanTripClient.Leg("taxi", "ready", roadBC)),
             List.of());
+    }
+
+    private static RouteEstimate.Result roadABFor328() {
+        return new RouteEstimate.Result(600, List.of(List.of(
+            new RouteEstimate.Point(30.25, 120.15),
+            new RouteEstimate.Point(30.22, 120.10))));
+    }
+
+    private static RouteEstimate.Result roadBCFor328() {
+        return new RouteEstimate.Result(900, List.of(List.of(
+            new RouteEstimate.Point(30.22, 120.10),
+            new RouteEstimate.Point(30.24, 120.10))));
     }
 
     private static List<String> ids(TripMapPreview trip) {
