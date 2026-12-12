@@ -1055,6 +1055,12 @@ public final class TravelMapPanel extends FrameLayout {
                 save.setEnabled(false);
                 save.setText("正在保存…");
                 cancel.setEnabled(false);
+                // Freeze the inputs too (#605): edits made while the
+                // queued write runs cannot join it, and letting the
+                // form change only to close on the old content's
+                // success silently dropped them.
+                name.setEnabled(false);
+                note.setEnabled(false);
                 editor.setCancelable(false);
                 // Submitted, not abandoned (#440): the form stays in
                 // the draft fields, marked saving, so rotation carries
@@ -1104,6 +1110,10 @@ public final class TravelMapPanel extends FrameLayout {
                             save.setEnabled(true);
                             save.setText("保存");
                             cancel.setEnabled(true);
+                            // The write failed: hand the form back
+                            // editable so it can be fixed and retried.
+                            name.setEnabled(true);
+                            note.setEnabled(true);
                             editor.setCancelable(true);
                             toast("保存失败，请重试");
                         });
