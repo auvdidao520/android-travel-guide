@@ -697,14 +697,9 @@ public final class ItineraryActivity extends Activity {
         return decoded;
     }
 
-    /** Plain plan text stored as the history snapshot: row texts only, no kind markers. */
+    /** Plain plan text stored as the history snapshot, stop times kept (#457). */
     private String planText() {
-        StringBuilder text = new StringBuilder();
-        for (int i = 0; i < rows.size(); i++) {
-            if (i > 0) text.append('\n');
-            text.append(rows.get(i).text());
-        }
-        return text.toString();
+        return PlanRow.historyText(rows);
     }
 
     /** Stop names with each stop's note and the recommended mode for the leg that follows it. */
