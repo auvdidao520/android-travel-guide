@@ -670,6 +670,7 @@ public final class ItineraryRouteActivity extends Activity {
         io.execute(() -> {
             boolean committed = false;
             boolean frozenNow = false;
+            boolean conflictNow = false;
             DeviceItineraryStore.Entry updated = null;
             Set<String> persisted = null;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
@@ -692,7 +693,13 @@ public final class ItineraryRouteActivity extends Activity {
                 var decision = readCurrent
                     ? HistoryRouteSave.decide(false, current.routeJson, expected, proposed.toJson())
                     : HistoryRouteSave.Decision.WRITE;
-                if (decision == HistoryRouteSave.Decision.ALREADY_SAVED) {
+                if (decision == HistoryRouteSave.Decision.CONFLICT) {
+                    // Stored route is neither the baseline nor the
+                    // proposal (#444): retrying with the stale baseline
+                    // can never write, so report a conflict, not a
+                    // retryable failure. The edit stays on this page.
+                    conflictNow = true;
+                } else if (decision == HistoryRouteSave.Decision.ALREADY_SAVED) {
                     committed = true;
                     updated = current.route == null ? null : current;
                 } else if (decision == HistoryRouteSave.Decision.WRITE) {
@@ -702,11 +709,18 @@ public final class ItineraryRouteActivity extends Activity {
                         // the CAS (the pre-rotation save); re-check once.
                         try {
                             DeviceItineraryStore.Entry landed = store.get(id);
-                            if (landed != null && HistoryRouteSave.decide(false,
-                                    landed.routeJson, expected, proposed.toJson())
+                            var landedDecision = landed == null ? null
+                                : HistoryRouteSave.decide(false,
+                                    landed.routeJson, expected, proposed.toJson());
+                            if (landedDecision
                                     == HistoryRouteSave.Decision.ALREADY_SAVED) {
                                 committed = true;
                                 updated = landed.route == null ? null : landed;
+                            } else if (landedDecision
+                                    == HistoryRouteSave.Decision.CONFLICT) {
+                                // Another edit landed between the read
+                                // and the CAS (#444): same conflict.
+                                conflictNow = true;
                             }
                         } catch (RuntimeException ignored) { /* Report the failure below. */ }
                     }
@@ -734,6 +748,7 @@ public final class ItineraryRouteActivity extends Activity {
             DeviceItineraryStore.Entry result = updated;
             Set<String> progress = persisted;
             boolean frozen = frozenNow;
+            boolean conflict = conflictNow;
             runOnUiThread(() -> {
                 if (!active()) return;
                 saving = false;
@@ -749,7 +764,7 @@ public final class ItineraryRouteActivity extends Activity {
                     status.setText("已保存。原始安排时间不会随手动编辑更新。");
                 } else {
                     render();
-                    status.setText("未能保存。请重试，或从历史行程重新打开。");
+                    status.setText(HistoryRouteSave.failureMessage(conflict));
                 }
             });
         });

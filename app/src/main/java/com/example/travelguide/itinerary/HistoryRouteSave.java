@@ -25,4 +25,20 @@ final class HistoryRouteSave {
             return Decision.WRITE;
         return Decision.CONFLICT;
     }
+
+    /**
+     * Status line for a save that did not commit (#444). A real
+     * conflict -- baseline, stored and proposed routes all differ --
+     * can never succeed by retrying with the stale baseline, so it
+     * must not wear the retryable wording: name the conflict, keep
+     * the unsaved edit on the page, and send the user back to reopen
+     * the newer stored route before re-applying. Only a transient
+     * storage failure is retryable.
+     */
+    static String failureMessage(boolean conflict) {
+        return conflict
+            ? "行程已被其他编辑更新，本次修改未保存、仍保留在本页。"
+                + "请从历史行程重新打开核对新版，再重新应用修改；直接重试不会覆盖新版。"
+            : "未能保存。请重试，或从历史行程重新打开。";
+    }
 }
