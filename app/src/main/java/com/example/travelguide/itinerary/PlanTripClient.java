@@ -256,7 +256,7 @@ final class PlanTripClient {
                     return new Reply(null,retryAfterMs);
                 }
             } catch (JSONException | CharacterCodingException | StackOverflowError unreadable) {
-                if(waitingPoll) return null;
+                if(waitingPoll) return new Reply(null,retryAfterMs);
                 throw unreadable;
             } catch (OvsaClient.Failure unreadable) {
                 // fields() and the oversized-body guard report a damaged
