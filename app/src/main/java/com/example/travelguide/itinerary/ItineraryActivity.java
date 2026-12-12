@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.widget.Toast;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.text.InputFilter;
 import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -222,7 +221,10 @@ public final class ItineraryActivity extends Activity {
         composer.setHintTextColor(MUTED);
         composer.setSingleLine(true);
         composer.setImeOptions(EditorInfo.IME_ACTION_SEND);
-        composer.setFilters(new InputFilter[]{new InputFilter.LengthFilter(120)});
+        // No LengthFilter: it would silently cut a pasted preference at
+        // 120 characters even though the draft entries accept 240 (#213).
+        // submit() checks the receiving entry's limit and asks the user
+        // to trim instead of dropping the tail without a word.
         composer.setPadding(dp(16), dp(10), dp(16), dp(10));
         composer.setBackground(TravelUi.outline(this, 0x99ffffff, 16));
         composer.setMinimumHeight(dp(52));
@@ -295,12 +297,22 @@ public final class ItineraryActivity extends Activity {
         // conversation exactly as it was. Only an explicit new selection
         // from the map/list replaces the places.
         if (!intent.hasExtra(PLACES)) return;
+        var selection = PlaceSelection.normalize(intent.getStringArrayListExtra(PLACES),
+            intent.getStringArrayListExtra(IDS), 3);
+        // Re-picking exactly the same places (IDs, coordinates, order)
+        // re-enters this conversation; it must not discard the draft,
+        // messages or unsent input (#250). Only a real change below
+        // starts a new draft.
+        if (PlaceSelection.sameSelection(places, originalIds,
+                selectedRoute == null ? null : selectedRoute.toJson(),
+                selection, intent.getStringExtra(SELECTED_ROUTE))) {
+            setIntent(intent);
+            return;
+        }
         cancelPlanWork();
         // The new selection supersedes any unconsumed preview from the old one.
         TripMapPreview.clear();
         setIntent(intent);
-        var selection = PlaceSelection.normalize(intent.getStringArrayListExtra(PLACES),
-            intent.getStringArrayListExtra(IDS), 3);
         places = selection.names();
         originalIds = selection.ids();
         selectedRoute = ItineraryRoute.parse(intent.getStringExtra(SELECTED_ROUTE));
@@ -355,6 +367,12 @@ public final class ItineraryActivity extends Activity {
         }
         if (!hasPlannerEndpoint()) {
             composer.setError("未连接行程服务，暂时无法生成行程。");
+            return;
+        }
+        int limit = PlannerEntry.decide(
+            draftEndpoint, mapDraftEndpoint, BuildConfig.OVSA_ASYNC_MAP_DRAFT).preferenceLimit();
+        if (text.length() > limit) {
+            composer.setError("偏好最多 " + limit + " 字，请删减后再发送。");
             return;
         }
         requestPlan(text);
@@ -672,7 +690,10 @@ public final class ItineraryActivity extends Activity {
         // The map gets the same edited route (#123): changed legs lose their
         // old-direction road at once and are re-queried when the map shows
         // them. Cancelling returns above, leaving the drawn trip untouched.
-        TripMapPreview.publishEdited(edit);
+        // The edit entry only exists for a confirmed draft (draftRevision),
+        // so after process death the restored stops still reach the map
+        // even though the in-process preview is gone (#238).
+        TripMapPreview.publishEdited(edit, draftRevision != null);
         // Changed legs now show their pending road state in the session
         // too, not only on the map (#162).
         syncRoadRows();
