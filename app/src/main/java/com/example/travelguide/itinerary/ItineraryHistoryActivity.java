@@ -32,12 +32,17 @@ public final class ItineraryHistoryActivity extends Activity {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final int PICK_IMPORT = 31, PICK_EXPORT = 32;
     private static final String PENDING_EXPORT = "history_pending_export";
+    private static final String PREPARING_EXPORT = "history_preparing_export";
     private static final String HELD_EXPORT = "history_held_export";
     private static final String HELD_EXPORT_FAILED = "history_held_export_failed";
     private boolean legacy, importingOrExporting, loadingOlder;
     private List<DeviceItineraryStore.Entry> shown;
     private int shownTotal = -1;
     private byte[] pendingExport;
+    // An export still being prepared (picker not yet shown), so rotation
+    // during preparation re-prepares the same trip instead of silently
+    // swallowing the tap (#342).
+    private HistoryPendingExport preparingExport;
     // A prepared export (or its failure) waiting for this page to come
     // back to the front before the picker/notice may show (#242).
     private final HistoryExportGate exportGate = new HistoryExportGate();
@@ -56,6 +61,10 @@ public final class ItineraryHistoryActivity extends Activity {
             // resume; without this the restored payload would block
             // every later import/export with no picker ever showing.
             if (state.getBoolean(HELD_EXPORT)) exportGate.prepared();
+            preparingExport = HistoryPendingExport.restore(state.getLong(PREPARING_EXPORT));
+            // A prepared payload already saved means the picker handoff
+            // owns the export; never prepare a second copy.
+            if (pendingExport != null) preparingExport = null;
         }
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
@@ -70,6 +79,10 @@ public final class ItineraryHistoryActivity extends Activity {
         setContentView(root);
         TravelUi.reveal(tabs, 3 * TravelUi.STAGGER_STEP_MS);
         render(null, "正在读取本机行程…", -1);
+        // Rotation during preparation: this instance re-prepares the
+        // same confirmed export; the destroyed instance drops its own
+        // payload, so the picker still opens at most once (#342).
+        if (preparingExport != null) prepareExport(preparingExport.tripId);
     }
 
     @Override protected void onResume() {
@@ -386,6 +399,8 @@ public final class ItineraryHistoryActivity extends Activity {
 
     private void prepareExport(long id) {
         if (legacy || importingOrExporting || pendingExport != null) return;
+        preparingExport = HistoryPendingExport.begin(id);
+        if (preparingExport == null) return;
         importingOrExporting = true;
         IO.execute(() -> {
             byte[] data = null;
@@ -411,6 +426,9 @@ public final class ItineraryHistoryActivity extends Activity {
             runOnUiThread(() -> {
                 if (!active()) return;
                 importingOrExporting = false;
+                // Preparation finished here: the payload (or failure)
+                // below is the saved state from now on, not the id.
+                preparingExport = null;
                 // The user may have opened another trip while this was
                 // preparing: hold the picker (or the failure notice)
                 // until the history page is in front again instead of
@@ -514,6 +532,7 @@ public final class ItineraryHistoryActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         if (pendingExport != null) state.putByteArray(PENDING_EXPORT, pendingExport);
+        if (preparingExport != null) state.putLong(PREPARING_EXPORT, preparingExport.tripId);
         // Held = prepared but not yet launched; a picker already
         // showing is not held, its result clears the payload instead.
         state.putBoolean(HELD_EXPORT, exportGate.held());
