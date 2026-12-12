@@ -32,7 +32,7 @@ class RefreshFailureKeepsExpanded(unittest.TestCase):
         # the boundary the retry refresh derives from `shown`).
         self.assertRegex(
             refresh,
-            r'if \(display == null && shown != null && !shown\.isEmpty\(\)\) \{'
+            r'(?s)if \(display == null && shown != null && !shown\.isEmpty\(\)\) \{'
             r'.*?refreshFailed = true;'
             r'.*?render\(shown, empty, shownOlder\);'
             r'.*?return;\s*\}'
@@ -47,14 +47,14 @@ class RefreshFailureKeepsExpanded(unittest.TestCase):
                       'kept list carries a named retry (#573)')
         self.assertRegex(
             render,
-            r'if \(refreshFailed\) \{.*?setOnClickListener\(v -> refresh\(\)\)',
+            r'(?s)if \(refreshFailed\) \{.*?setOnClickListener\(v -> refresh\(\)\)',
             'retry re-runs refresh against the retained cursor (#573)')
 
     def test_first_open_failure_still_shows_error_card(self):
         render = method('renderContent')
         # Nothing loaded yet: null still reaches the error card with
         # its own retry, not an empty retained list.
-        self.assertRegex(render, r'entries == null.*?重试.*?v -> refresh\(\)',
+        self.assertRegex(render, r'(?s)entries == null.*?重试.*?v -> refresh\(\)',
                          'first-open failure keeps the error card (#573)')
 
 
