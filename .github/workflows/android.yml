@@ -193,5 +193,12 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingPhotoImport.java \
             tests/PendingPhotoImportHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingPhotoImportHostTest
+      - name: Check save operation identity includes the route
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/ItinerarySaveIdentity.java \
+            tests/ItinerarySaveIdentityHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.ItinerarySaveIdentityHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
