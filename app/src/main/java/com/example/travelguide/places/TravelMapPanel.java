@@ -684,9 +684,20 @@ public final class TravelMapPanel extends FrameLayout {
             empty.setPadding(dp(4), dp(10), dp(4), dp(10));
             pinRows.addView(empty);
         }
+        // Same-name markers must be tellable apart before the tap
+        // jumps to one of them (#663): duplicate names carry their
+        // note/address, else coordinates; unique names stay plain.
+        // The tap still focuses the row's own place.
+        List<PinLabels.Row> pinRowsForLabels = new ArrayList<>();
         for (Place place : pins) {
-            String label = place.demo ? place.name + "（示例）" : place.name;
-            Button row = button(label, v -> focusPin(place));
+            pinRowsForLabels.add(new PinLabels.Row(place.name,
+                place.description, place.address, place.latitude,
+                place.longitude, place.demo));
+        }
+        List<String> pinLabels = PinLabels.drawer(pinRowsForLabels);
+        for (int i = 0; i < pins.size(); i++) {
+            Place place = pins.get(i);
+            Button row = button(pinLabels.get(i), v -> focusPin(place));
             glassButton(row, 16, TravelUi.INK);
             row.setTextSize(15);
             row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
