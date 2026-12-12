@@ -47,6 +47,16 @@ final class ItineraryRoads {
             && overlaysAdded.stream().allMatch(Boolean.TRUE::equals);
     }
 
+    /**
+     * Whether the first visible road result may frame the whole
+     * route (#425): only while the user has not moved the camera.
+     * A manually zoomed-in view keeps its framing and merely gains
+     * the polyline; later results never refit either way.
+     */
+    static boolean fitOnFirstRoad(boolean firstVisible, boolean userMovedCamera) {
+        return firstVisible && !userMovedCamera;
+    }
+
     /** Road status separating "route found" from "road drawn" (#255). */
     static String drawStatus(int drawn, int found, int total, String transport) {
         if (found <= 0) return "未绘制" + transport + "路线，地图只显示站点。";
