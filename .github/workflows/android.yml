@@ -666,5 +666,7 @@ jobs:
         run: python3 tests/test_days_picker_range.py
       - name: Check history route conflict is not retryable
         run: python3 tests/test_history_route_conflict.py
+      - name: Check second pin draft survives late save outcome
+        run: python3 tests/test_pin_save_second_draft.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

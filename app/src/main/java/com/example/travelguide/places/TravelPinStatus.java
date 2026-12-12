@@ -129,6 +129,8 @@ final class TravelPinStatus {
 
     /** Outcome of one submitted add-pin save, handed to the surviving panel. */
     static final class PinSaveOutcome {
+        /** The save operation this outcome settles (#570). */
+        final long id;
         final boolean success;
         final boolean inserted;
         final double latitude;
@@ -136,8 +138,9 @@ final class TravelPinStatus {
         final String name;
         final String note;
 
-        PinSaveOutcome(boolean success, boolean inserted, double latitude,
+        PinSaveOutcome(long id, boolean success, boolean inserted, double latitude,
                        double longitude, String name, String note) {
+            this.id = id;
             this.success = success;
             this.inserted = inserted;
             this.latitude = latitude;
@@ -147,33 +150,70 @@ final class TravelPinStatus {
         }
     }
 
-    // Process-wide handoff for a submitted pin save (#440), mirroring
-    // the import outcome above: rotation recreates the panel while the
-    // old panel's write is still queued, so the outcome is posted here
-    // for the successor to consume exactly once. pinSaveRunning tells
-    // a still-queued write apart from process death, where no outcome
-    // will ever arrive and the form must be offered back unconfirmed.
-    private static boolean pinSaveRunning;
-    private static PinSaveOutcome pendingPinSaveOutcome;
+    // Process-wide handoff for submitted pin saves (#440), mirroring
+    // the import outcome above: rotation recreates the panel while
+    // the old panel's write is still queued, so the outcome is
+    // posted here for the successor to consume exactly once. Each
+    // save carries an operation id (#570): starting a second pin
+    // used to overwrite the single running flag and pending
+    // outcome, so the first save's late success cleared the second
+    // pin's draft and reset its saving flag. Running ids and
+    // pending outcomes are per-operation now; an outcome only ever
+    // settles its own save, and pinSaveRunning(id) tells a
+    // still-queued write apart from process death, where no
+    // outcome will ever arrive and the form must be offered back
+    // unconfirmed.
+    private static final java.util.Set<Long> runningPinSaves =
+        new java.util.HashSet<>();
+    private static final java.util.ArrayDeque<PinSaveOutcome> pendingPinSaveOutcomes =
+        new java.util.ArrayDeque<>();
+    private static long nextPinSaveId;
 
-    static synchronized void pinSaveStarted() {
-        pinSaveRunning = true;
-        pendingPinSaveOutcome = null;
+    /** Begin a pin save; returns its operation id. */
+    static synchronized long pinSaveStarted() {
+        long id = ++nextPinSaveId;
+        runningPinSaves.add(id);
+        return id;
     }
 
-    static synchronized boolean pinSaveRunning() {
-        return pinSaveRunning;
+    static synchronized boolean pinSaveRunning(long id) {
+        return id != 0 && runningPinSaves.contains(id);
+    }
+
+    /** Whether any pin save is still in flight (#570). */
+    static synchronized boolean anyPinSaveRunning() {
+        return !runningPinSaves.isEmpty();
+    }
+
+    /**
+     * Settle save {@code id} without a handed-over outcome (the
+     * submitting panel applied it itself); false if not running.
+     */
+    static synchronized boolean finishPinSave(long id) {
+        return id != 0 && runningPinSaves.remove(id);
     }
 
     static synchronized void postPinSaveOutcome(PinSaveOutcome outcome) {
-        pinSaveRunning = false;
-        pendingPinSaveOutcome = outcome;
+        runningPinSaves.remove(outcome.id);
+        pendingPinSaveOutcomes.addLast(outcome);
     }
 
+    /** Oldest pending outcome, or null; each is consumed once. */
     static synchronized PinSaveOutcome consumePinSaveOutcome() {
-        PinSaveOutcome outcome = pendingPinSaveOutcome;
-        pendingPinSaveOutcome = null;
-        return outcome;
+        return pendingPinSaveOutcomes.pollFirst();
+    }
+
+    /** Pending outcome for save {@code id} only, leaving others queued. */
+    static synchronized PinSaveOutcome consumePinSaveOutcome(long id) {
+        for (java.util.Iterator<PinSaveOutcome> it = pendingPinSaveOutcomes.iterator();
+                it.hasNext();) {
+            PinSaveOutcome outcome = it.next();
+            if (outcome.id == id) {
+                it.remove();
+                return outcome;
+            }
+        }
+        return null;
     }
 
     String text() {
