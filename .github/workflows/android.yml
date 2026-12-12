@@ -29,6 +29,8 @@ jobs:
         run: python3 tests/test_saved_place_links.py
       - name: Check history pages order by original trip date
         run: python3 tests/test_history_order.py
+      - name: Check edit-trip returns to existing chat
+        run: python3 tests/test_edit_trip_reuse.py
       - name: Check Amap route URI contract
         run: |
           classes="$(mktemp -d)"
