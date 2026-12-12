@@ -16,7 +16,7 @@ CAMERA = (ROOT / 'app/src/main/java/com/example/travelguide/places'
 
 class PlacesMapPartialFrameRecovery(unittest.TestCase):
     def test_partial_frame_does_not_claim_camera(self):
-        self.assertIn('PlacesMapCamera.Framing', CAMERA)
+        self.assertIn('static final class Framing', CAMERA)
         self.assertIn('framing.moveFor(hasDifferentPoint[0])', ACTIVITY)
         self.assertIn('framing.framed(drawn, names.size(), cameraFailed)',
                       ACTIVITY)
