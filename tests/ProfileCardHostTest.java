@@ -97,7 +97,7 @@ public final class ProfileCardHostTest {
 
     private static void check(String name, Object expected, Object actual) {
         cases++;
-        if (!expected.equals(actual))
+        if (!java.util.Objects.equals(expected, actual))
             throw new AssertionError(name + ": expected <" + expected + "> but was <" + actual + ">");
     }
 }
