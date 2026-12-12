@@ -405,6 +405,15 @@ export function createBridge({
                 // Valid original reply drains the occupied slot without publishing.
                 lastDeliveredId = id;
                 settle(410, CANCELLED, true);
+              } else if (!parsed.draft.legs.length) {
+                // No leg exists to query (single-stop draft, #464):
+                // the trusted started notice authorizes provider
+                // calls, and there is nothing to authorize. Deliver
+                // now and free the dispatch slot instead of holding
+                // the receipt to the deadline. The artifact's taskId
+                // is still not authority for anything.
+                lastDeliveredId = id;
+                settle(200, { draft: parsed.draft });
               } else if (slot.roadAbort && native?.state === 'started') {
                 // Only opt-in asynchronous receipts take this path. Accept the
                 // validated artifact now; road lookup must not hold the stdin loop.
