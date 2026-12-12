@@ -546,5 +546,7 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PinLabels.java \
             tests/PinLabelsHostTest.java
           java -cp "$classes" com.example.travelguide.places.PinLabelsHostTest
+      - name: Check late notebook launch waits for profile page
+        run: python3 tests/test_profile_notes_deferred.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
