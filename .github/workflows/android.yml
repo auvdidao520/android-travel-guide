@@ -423,6 +423,15 @@ jobs:
             app/src/main/java/com/example/travelguide/accounts/ProfileCard.java \
             tests/ProfileCardHostTest.java
           java -cp "$classes" com.example.travelguide.accounts.ProfileCardHostTest
+      - name: Check avatar save outcome survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/accounts/PendingAvatarSave.java \
+            tests/PendingAvatarSaveHostTest.java
+          java -cp "$classes" com.example.travelguide.accounts.PendingAvatarSaveHostTest
+      - name: Check avatar save notice wiring across recreation
+        run: python3 tests/test_avatar_save_rotation.py
       - name: Check guest form draft survives recreation
         run: |
           classes="$(mktemp -d)"
