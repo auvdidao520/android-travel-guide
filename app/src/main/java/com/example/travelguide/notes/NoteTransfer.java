@@ -43,8 +43,15 @@ final class NoteTransfer {
     }
 
     void importFrom(Uri source) throws IOException {
-        InputStream input = app.getContentResolver().openInputStream(source);
-        if (input == null) throw new IOException("无法打开游记。");
+        InputStream input;
+        try {
+            input = app.getContentResolver().openInputStream(source);
+        } catch (IOException | RuntimeException cannotOpen) {
+            // The provider refused or vanished before any byte was
+            // read (#467): a read failure, not an invalid file.
+            throw new NoteExchange.ReadFailed(cannotOpen);
+        }
+        if (input == null) throw new NoteExchange.ReadFailed("无法打开游记。");
         // Read and close the provider stream completely before
         // committing (#399): a close() failure after a complete,
         // validated read is cleanup noise, and must never surface
@@ -55,8 +62,10 @@ final class NoteTransfer {
     }
 
     void importFrom(InputStream input) throws IOException {
-        // Phase one validates the file itself; its failures keep the
-        // plain IOException the UI reports as an invalid file (#361).
+        // Phase one validates the file itself; malformed content keeps
+        // the plain IOException the UI reports as an invalid file
+        // (#361), while a provider read failure propagates as
+        // NoteExchange.ReadFailed (#467).
         saveReceived(NoteExchange.read(input));
     }
 
