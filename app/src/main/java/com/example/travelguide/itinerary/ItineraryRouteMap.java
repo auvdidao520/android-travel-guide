@@ -60,6 +60,7 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     private boolean userMovedCamera;
     private static final String MAP_STATE = "history_route_map";
     private static final String MODE_STATE = "history_route_map_mode";
+    private static final String USER_MOVED_STATE = "history_route_map_user_moved";
     // SDK map state from the previous instance (camera included) and
     // whether the first draw still owes it an un-refitted frame (#340).
     private final Bundle restoredMapState;
@@ -79,6 +80,14 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         // across recreation like the camera (#460). A fresh open has no
         // saved mode and keeps the walking default; no road data is
         // persisted, only which mode to ask for again.
+        // The restored camera is the user's framing only if they
+        // moved it (#637): carry that fact with the camera, or the
+        // first road result after recreation frames the whole route
+        // and yanks the restored local view away, unlike the same
+        // query without rotation (#425). State saved before this
+        // key existed defaults to preserving the restored framing.
+        userMovedCamera = savedState != null && savedState.getBoolean(
+            USER_MOVED_STATE, restoredMapState != null);
         String savedMode = savedState == null ? null : savedState.getString(MODE_STATE);
         if (RouteEstimate.Mode.DRIVE.name().equals(savedMode)) {
             mode = RouteEstimate.Mode.DRIVE;
@@ -183,8 +192,12 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         if (route == next && shownSegments.equals(segments)
                 && labels.equals(stopLabels) && mapView != null) return;
         // A different trip frames afresh; re-rendering this one
-        // keeps the user's camera (#425).
-        if (route != next) userMovedCamera = false;
+        // keeps the user's camera (#425). The first show after
+        // recreation also carries a fresh route object for the
+        // same trip, so it must not clear the restored manual
+        // framing (#637); only switching away from a trip this
+        // instance already showed resets it.
+        if (route != null && route != next) userMovedCamera = false;
         route = next;
         shownSegments = List.copyOf(segments);
         labels = java.util.Map.copyOf(stopLabels);
@@ -280,6 +293,7 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     /** Carries the SDK camera across recreation, like the home map. */
     void saveMap(Bundle state) {
         state.putString(MODE_STATE, mode.name());
+        state.putBoolean(USER_MOVED_STATE, userMovedCamera);
         if (mapView == null) return;
         Bundle saved = new Bundle();
         mapView.onSaveInstanceState(saved);
