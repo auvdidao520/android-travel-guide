@@ -278,7 +278,8 @@ jobs:
             if dump_ui && python /tmp/find_ui.py '返回' >/dev/null; then
               account_open=true; break
             fi
-            tap_text '旧版账号资料' || true
+            # #60/#64: the account entry is the profile card action.
+            tap_text '登录' || tap_text '账户资料' || true
             sleep 2
           done
           if [ "$account_open" != true ]; then
@@ -298,11 +299,11 @@ jobs:
           # #64: per-record previews replaced the entry grid; the
           # category header carries the 查看全部 entry as its accessible name.
           find_text '查看全部历史行程'
-          tap_text '历史行程'
+          tap_text '查看全部历史行程'
           find_text '还没有保存过行程。'
           adb exec-out screencap -p > preview/05-history.png
           tap_text '返回我的'
-          tap_text '游记'
+          tap_text '查看全部游记'
           find_text '旅行笔记'
           tap_text '新建'
           tap_text '标题'
@@ -312,7 +313,7 @@ jobs:
           adb shell am force-stop com.example.travelguide
           adb shell am start -W -n com.example.travelguide/.MainActivity
           tap_text '我的'
-          tap_text '游记'
+          tap_text '查看全部游记'
           find_text 'Lake_walk_demo'
           adb exec-out screencap -p > preview/07-notes.png
           # Verify core navigation and legibility at 320 dp after the full-size flow.
