@@ -114,6 +114,31 @@ public final class PendingPhotoImportHostTest {
         equal(Arrays.asList("content://a", "content://b"), exact.uris);
         cases++;
 
+        // #220: re-picking the same source file in a later picker round
+        // copies it again under a fresh internal id, so id de-duplication
+        // alone saved it twice and charged two slots. Content fingerprints
+        // of the private copies decide instead: a copy whose content is
+        // already in the draft (or earlier in this batch) is dropped for
+        // cleanup, never attached; unknown fingerprints are kept.
+        PendingPhotoImport.ContentDedup repicked = PendingPhotoImport.dropAlreadyInDraft(
+                Arrays.asList("fp-a", "fp-b"),
+                Arrays.asList("copy-of-a", "copy-of-c", "another-copy-of-c", "unknown"),
+                Arrays.asList("fp-a", "fp-c", "fp-c", null));
+        equal(Arrays.asList("copy-of-c", "unknown"), repicked.kept);
+        equal(Arrays.asList("copy-of-a", "another-copy-of-c"), repicked.duplicates);
+        cases++;
+
+        // #220 control: a genuinely new photo is kept, and empty inputs
+        // stay empty.
+        PendingPhotoImport.ContentDedup fresh = PendingPhotoImport.dropAlreadyInDraft(
+                Arrays.asList("fp-a"), Arrays.asList("copy-of-z"),
+                Arrays.asList("fp-z"));
+        equal(Arrays.asList("copy-of-z"), fresh.kept);
+        equal(Collections.emptyList(), fresh.duplicates);
+        equal(Collections.emptyList(), PendingPhotoImport.dropAlreadyInDraft(
+                null, null, null).kept);
+        cases++;
+
         System.out.println("PendingPhotoImportHostTest: " + cases + " cases passed");
     }
 
