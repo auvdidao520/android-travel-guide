@@ -204,8 +204,12 @@ public final class AccountActivity extends Activity {
         addJumpRow("旧版账号行程", v -> startActivity(new Intent(this, ItineraryHistoryActivity.class)
             .putExtra(ItineraryHistoryActivity.LEGACY_ACCOUNT, true)));
         TravelUi.separator(this, entries);
+        // This entry promises the account's own local marks, so it
+        // opens on the saved screen (#486) instead of running an
+        // Amap search first; switching to 地点搜索 keeps that flow.
         addJumpRow("旧版地图标记", v -> startActivity(new Intent(this, PlacesActivity.class)
-            .putExtra(PlacesActivity.EXTRA_ACCOUNT_ID, Long.toString(account.id))));
+            .putExtra(PlacesActivity.EXTRA_ACCOUNT_ID, Long.toString(account.id))
+            .putExtra(PlacesActivity.EXTRA_START_SAVED, true)));
         page.addView(TravelUi.section(this, "个人资料"));
         form = TravelUi.card(this);
         page.addView(form, row());
