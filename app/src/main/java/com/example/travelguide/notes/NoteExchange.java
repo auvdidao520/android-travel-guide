@@ -78,6 +78,37 @@ final class NoteExchange {
         return utf8;
     }
 
+    /**
+     * Read a whole note file and close the stream, distinguishing a
+     * read failure from a cleanup failure (#399). {@link #read} only
+     * returns after consuming the stream to EOF and validating the
+     * payload, so a provider that then throws from {@code close()}
+     * has not invalidated anything: the payload stands and the caller
+     * may commit it. A read failure still propagates as-is (the close
+     * error, if any, never masks it), and nothing is committed.
+     */
+    static Payload readAndClose(InputStream stream) throws IOException {
+        Payload data;
+        try {
+            data = read(stream);
+        } catch (IOException | RuntimeException readFailure) {
+            try {
+                stream.close();
+            } catch (IOException | RuntimeException cleanup) {
+                readFailure.addSuppressed(cleanup);
+            }
+            throw readFailure;
+        }
+        try {
+            stream.close();
+        } catch (IOException | RuntimeException cleanupAfterCompleteRead) {
+            // The file was fully read and validated; closing is
+            // cleanup only and must not turn a good import into a
+            // reported failure (which invites a duplicate retry).
+        }
+        return data;
+    }
+
     static Payload read(InputStream stream) throws IOException {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         byte[] chunk = new byte[8192];

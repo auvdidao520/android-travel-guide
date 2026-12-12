@@ -128,12 +128,26 @@ final class RouteEstimate {
     static <T> Result providerResult(boolean success, List<T> paths, ToLongFunction<T> duration,
             Function<T, List<List<Point>>> geometry) {
         if (success && paths != null) {
+            Result durationOnly = null;
             for (T path : paths) {
-                if (path != null) {
-                    long seconds = duration.applyAsLong(path);
-                    if (seconds > 0) return new Result(seconds, geometry.apply(path));
+                if (path == null) continue;
+                long seconds = duration.applyAsLong(path);
+                if (seconds <= 0) continue;
+                List<List<Point>> lines = geometry.apply(path);
+                if (lines != null && !lines.isEmpty()) {
+                    // A drawable candidate wins over an earlier
+                    // duration-only one in the same response, with its
+                    // own duration (#398); never splice one candidate's
+                    // time onto another's geometry.
+                    return new Result(seconds, lines);
+                }
+                if (durationOnly == null) {
+                    durationOnly = new Result(seconds, Collections.emptyList());
                 }
             }
+            // Every candidate was duration-only: keep the first
+            // credible duration and invent no line.
+            if (durationOnly != null) return durationOnly;
         }
         return UNAVAILABLE;
     }

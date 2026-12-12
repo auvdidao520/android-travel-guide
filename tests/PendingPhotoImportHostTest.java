@@ -159,6 +159,22 @@ public final class PendingPhotoImportHostTest {
         equal(false, PendingPhotoImport.alreadyPresent(null, "fp-a"));
         cases++;
 
+        // #403: eight picks into an empty note, the first two
+        // unreadable. The candidate pool handed over must include
+        // the eighth pick so six can still attach; truncating the
+        // picker result at MAX_PHOTOS+1 left only five.
+        equal(12, PendingPhotoImport.candidateLimit(0, 6));
+        equal(7, PendingPhotoImport.candidateLimit(5, 6));
+        equal(0, PendingPhotoImport.candidateLimit(6, 6));
+        PendingPhotoImport eight = PendingPhotoImport.begin("draft-1",
+                Arrays.asList("content://1", "content://2", "content://3",
+                        "content://4", "content://5", "content://6",
+                        "content://7", "content://8"), 0, 6);
+        equal(8, eight.uris.size());
+        equal("content://8", eight.uris.get(7));
+        equal(6, eight.slots);
+        cases++;
+
         System.out.println("PendingPhotoImportHostTest: " + cases + " cases passed");
     }
 
