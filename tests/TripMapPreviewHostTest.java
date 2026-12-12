@@ -381,7 +381,7 @@ final class TripMapPreviewHostTest {
                 new TripMapPreview.Leg("b", "a", false, true)),
             "issue 161: a different mode is a different query");
         // The single claimed query's success is the result that lands.
-        check(TripMapPreview.publishRoadResult(inFlight, pendingBA, List.of(lineBA))
+        check(TripMapPreview.publishRoadResult(inFlight, pendingBA, List.of(lineBA), 600)
             && TripMapPreview.take().lines().equals(List.of(lineBA)),
             "issue 161: the one claimed query draws its road");
         // A later edit is a new draft: its pending leg queries again even
