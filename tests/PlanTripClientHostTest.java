@@ -185,6 +185,8 @@ final class PlanTripClientHostTest {
         endpointSchemeCaseIsIgnored();
         stalledPollRecoversOnOriginalReceipt();
         gateway503RecoversOnOriginalReceipt();
+        status429RecoversOnOriginalReceipt();
+        explicitTerminalCodeOn429IsTerminal();
         awaiting202RetryAfterIsHonoured();
         gateway503HttpDateRetryAfterIsHonoured();
         gatewayTransientWithoutErrorBodyRecovers(502);
@@ -1292,6 +1294,98 @@ final class PlanTripClientHostTest {
                     + (failure == null ? "no failure" : failure.problem + "/" + failure.status));
             check(posts.get() == 1 && gets.get() == 1,
                 "unknown receipt is queried once and the POST is not resent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #494: the POST was accepted (202), then one status GET is
+     *  rate-limited (429 + Retry-After). That is not a submit-time queue
+     *  rejection: polling must continue on the same receipt after the
+     *  advertised delay, with no second POST, and return the draft.
+     *  Covers a bare/generic gateway body and a recognised busy code. */
+    private static void status429RecoversOnOriginalReceipt() throws Exception {
+        for (String body : List.of(
+                "{\"error\":\"busy\"}",
+                "{\"error\":\"itinerary_busy\"}")) {
+            AtomicInteger posts = new AtomicInteger();
+            AtomicInteger gets = new AtomicInteger();
+            AtomicReference<String> submittedReceipt = new AtomicReference<>();
+            AtomicReference<String> polledReceipt = new AtomicReference<>();
+            AtomicReference<Long> firstGetAt = new AtomicReference<>();
+            AtomicReference<Long> secondGetAt = new AtomicReference<>();
+            HttpServer server = server(exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                if ("POST".equals(exchange.getRequestMethod())) {
+                    posts.incrementAndGet();
+                    submittedReceipt.set(
+                        exchange.getRequestHeaders().getFirst("Authorization"));
+                    reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+                } else if (gets.incrementAndGet() == 1) {
+                    polledReceipt.set(
+                        exchange.getRequestHeaders().getFirst("Authorization"));
+                    firstGetAt.set(System.nanoTime());
+                    exchange.getResponseHeaders().set("Retry-After", "3");
+                    reply(exchange, 429, body);
+                } else {
+                    polledReceipt.set(
+                        exchange.getRequestHeaders().getFirst("Authorization"));
+                    secondGetAt.set(System.nanoTime());
+                    reply(exchange, 200, roadDraft());
+                }
+            });
+            try {
+                var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                    .await(new PlanTripClient(endpoint(server), true),
+                        () -> true, stage -> { });
+                check(posts.get() == 1 && gets.get() == 2,
+                    "status 429 " + body + " repolls the same receipt once, "
+                        + "POST once, got POST " + posts.get()
+                        + " GET " + gets.get());
+                check(submittedReceipt.get() != null
+                        && submittedReceipt.get().equals(polledReceipt.get()),
+                    "the repoll after a status 429 uses the submitted receipt");
+                check(draft.route().stops().size() == 2,
+                    "draft recovered after a status 429 " + body);
+                long gapMs = (secondGetAt.get() - firstGetAt.get()) / 1_000_000L;
+                check(gapMs >= 2_500,
+                    "429 Retry-After honoured before repolling, gap was "
+                        + gapMs + " ms");
+            } finally {
+                server.stop(0);
+            }
+        }
+    }
+
+    /** Issue #494 control: a 429 carrying an explicit terminal code is
+     *  the receipt's real outcome, not rate limiting, and ends the wait. */
+    private static void explicitTerminalCodeOn429IsTerminal() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 429, "{\"error\":\"plan_trip_failed\"}");
+            }
+        });
+        try {
+            OvsaClient.Failure failure = null;
+            try {
+                new AsyncPlanTrip(twoStops(), "慢慢逛").await(
+                    new PlanTripClient(endpoint(server), true),
+                    () -> true, stage -> { });
+            } catch (OvsaClient.Failure expected) {
+                failure = expected;
+            }
+            check(failure != null && failure.status == 429
+                    && failure.problem == OvsaClient.Problem.UNAVAILABLE,
+                "explicit terminal code on 429 surfaces as a terminal failure");
+            check(posts.get() == 1 && gets.get() == 1,
+                "explicit terminal code on 429 is not retried, POST not resent");
         } finally {
             server.stop(0);
         }
