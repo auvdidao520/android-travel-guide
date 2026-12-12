@@ -39,6 +39,18 @@ public final class NicknameDraftHostTest {
             "nickname cleared to empty survives rotation");
         cases++;
 
+        // Issue #655: after a landed save whose re-read failed, the
+        // draft baseline is the submitted input. Text unchanged from
+        // it gives way to the stored (normalised) value; a newer
+        // nickname typed into the still-visible field after the
+        // failure differs from the baseline and survives the
+        // recovered render, unsaved.
+        check("新昵称".equals(NicknameDraft.resolve(7, "新昵称", 7, " 新昵称 ", " 新昵称 ")),
+            "submitted input unchanged shows the stored normalised nickname");
+        check("又改的".equals(NicknameDraft.resolve(7, "新昵称", 7, " 新昵称 ", "又改的")),
+            "nickname typed after the failed re-read survives recovery");
+        cases++;
+
         // A draft from another account never leaks into this profile.
         check("乙昵称".equals(NicknameDraft.resolve(8, "乙昵称", 7, "旧昵称", "新昵称")),
             "another account's draft is not restored");
