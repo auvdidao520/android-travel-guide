@@ -25,7 +25,13 @@ final class Place {
 
     ItineraryRoute.Stop routeStop() {
         if (demo || !hasCoordinates()) return null;
-        try { return new ItineraryRoute.Stop(id, name, longitude, latitude); }
+        // Rescue names saved before import normalization (#219): a stored
+        // newline must not make a real coordinate read as missing. The
+        // stop carries the one-line form; coordinates are untouched.
+        String routeName = name == null ? null
+            : name.replaceAll("[\\s\\p{Cc}]+", " ").trim();
+        if (routeName == null || routeName.isEmpty()) return null;
+        try { return new ItineraryRoute.Stop(id, routeName, longitude, latitude); }
         catch (IllegalArgumentException invalid) { return null; }
     }
 
