@@ -46,8 +46,26 @@ public final class ItineraryHistoryActivity extends Activity {
     // restored page instead of the destroyed instance.
     private static final HistoryTransferMailbox TRANSFER = new HistoryTransferMailbox();
     private final HistoryTransferMailbox.Listener transferListener =
-        this::deliverTransfer;
+        new HistoryTransferMailbox.Listener() {
+            @Override public void onOutcome(String status, boolean reload) {
+                deliverTransfer(status, reload);
+            }
+
+            @Override public void onSettled(long token) {
+                // Settling runs on the transfer's IO thread; the
+                // adopted occupation is UI state (#635).
+                runOnUiThread(() -> releaseAdoptedTransfer(token));
+            }
+        };
     private boolean legacy, importingOrExporting, loadingOlder;
+    // Token of another page's transfer whose shared occupation
+    // this page adopted (#606), or 0. Recorded so settling that
+    // exact transfer releases this page's copy (#635) instead of
+    // leaving import/export dead here; this page's own picker,
+    // preparing export and import outcome keep their own guards.
+    private long adoptedTransfer;
+    private boolean pickerOpen;
+    private boolean exportPreparationRunning;
     // The last refresh failed over a list already read (#573): the
     // retained list renders with a retry instead of being dropped.
     private boolean refreshFailed;
@@ -139,6 +157,7 @@ public final class ItineraryHistoryActivity extends Activity {
         // overwrite the flag prepareExport sets and reopen the
         // import/export entries over the preparing export (#574).
         if (!legacy) importingOrExporting = TRANSFER.inFlight();
+        if (!legacy) adoptedTransfer = TRANSFER.activeToken();
         // Rotation during preparation: this instance re-prepares the
         // same confirmed export; the destroyed instance drops its own
         // payload, so the picker still opens at most once (#342).
@@ -180,7 +199,14 @@ public final class ItineraryHistoryActivity extends Activity {
         // set, never clear, so this page's own local busy states
         // (preparing export, picker open) survive; the outcome
         // delivered via attach below releases it when settled.
+        // An adopted transfer that settled while this page was
+        // paused released the shared flag but not this page's
+        // copy (#635): give the copy back before re-adopting
+        // whatever is in flight now.
+        if (!legacy) releaseAdoptedTransfer(adoptedTransfer);
         if (!legacy && TRANSFER.inFlight()) importingOrExporting = true;
+        if (!legacy && TRANSFER.inFlight())
+            adoptedTransfer = TRANSFER.activeToken();
         // Collect a transfer outcome that settled while this page
         // was recreated or paused (#424); delivered exactly once.
         if (!legacy) TRANSFER.attach(transferListener);
@@ -673,8 +699,10 @@ public final class ItineraryHistoryActivity extends Activity {
             .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES,
                 new String[]{"application/json", "text/plain", "application/octet-stream"});
         importingOrExporting = true;
+        pickerOpen = true;
         try { startActivityForResult(picker, PICK_IMPORT); }
         catch (ActivityNotFoundException | SecurityException unavailable) {
+            pickerOpen = false;
             importingOrExporting = false;
             notifyUser("无法打开系统文件选择器。");
         }
@@ -685,6 +713,7 @@ public final class ItineraryHistoryActivity extends Activity {
         preparingExport = HistoryPendingExport.begin(id);
         if (preparingExport == null) return;
         importingOrExporting = true;
+        exportPreparationRunning = true;
         IO.execute(() -> {
             byte[] data = null;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
@@ -707,6 +736,7 @@ public final class ItineraryHistoryActivity extends Activity {
             } catch (IOException | RuntimeException ignored) { /* Report without exposing saved text. */ }
             byte[] prepared = data;
             runOnUiThread(() -> {
+                exportPreparationRunning = false;
                 if (!active()) return;
                 importingOrExporting = false;
                 // Preparation finished here: the payload (or failure)
@@ -732,8 +762,10 @@ public final class ItineraryHistoryActivity extends Activity {
     private void launchExportPicker() {
         Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
             .setType("application/json").putExtra(Intent.EXTRA_TITLE, "旅行行程.json");
+        pickerOpen = true;
         try { startActivityForResult(picker, PICK_EXPORT); }
         catch (ActivityNotFoundException | SecurityException unavailable) {
+            pickerOpen = false;
             pendingExport = null;
             notifyUser("无法打开系统文件选择器。");
         }
@@ -742,6 +774,7 @@ public final class ItineraryHistoryActivity extends Activity {
     @Override protected void onActivityResult(int request, int outcome, Intent result) {
         super.onActivityResult(request, outcome, result);
         if (legacy) return;
+        pickerOpen = false;
         Uri file = outcome == RESULT_OK && result != null ? result.getData() : null;
         if (request == PICK_IMPORT) {
             importingOrExporting = false;
@@ -817,7 +850,17 @@ public final class ItineraryHistoryActivity extends Activity {
         if (retainedHistoryImport == attachedHistoryImport)
             retainedHistoryImport = null;
         attachedHistoryImport = null;
-        importingOrExporting = false;
+        // A newer transfer may already own the shared occupation
+        // (started after this import settled, before its outcome
+        // showed): adopt that occupation instead of clearing it.
+        long active = TRANSFER.activeToken();
+        if (active != 0) {
+            adoptedTransfer = active;
+            importingOrExporting = true;
+        } else {
+            adoptedTransfer = 0;
+            importingOrExporting = false;
+        }
         switch (outcome) {
             case SUCCESS:
                 notifyUser("已导入为新的本机行程，原有记录未更改。");
@@ -873,8 +916,47 @@ public final class ItineraryHistoryActivity extends Activity {
         runOnUiThread(() -> TRANSFER.publish(transfer, status, reload));
     }
 
-    private void deliverTransfer(String status, boolean reload) {
+    /**
+     * Release this page's copy of an adopted transfer occupation
+     * once that transfer has settled (#635). The import outcome
+     * itself goes to the page that started it; a page that merely
+     * waited must still get its import/export entries back. Only
+     * the adopted occupation is released: a still-running adopted
+     * transfer keeps blocking, a newer transfer's occupation is
+     * adopted in its place, and this page's own import outcome,
+     * open picker and preparing export are never cleared here.
+     */
+    private void releaseAdoptedTransfer(long token) {
+        if (token == 0 || adoptedTransfer == 0) return;
+        long active = TRANSFER.activeToken();
+        if (active == adoptedTransfer) return; // still running
+        if (active != 0) {
+            adoptedTransfer = active;
+            importingOrExporting = true;
+            return;
+        }
+        adoptedTransfer = 0;
+        if (attachedHistoryImport != null || pickerOpen) return;
+        if (preparingExport != null) {
+            if (exportPreparationRunning) return;
+            // Preparation was confirmed but never started because
+            // the adopted occupation blocked it in onCreate; now
+            // that the occupation is gone, start it rather than
+            // dropping the confirmed export.
+            importingOrExporting = false;
+            prepareExport(preparingExport.tripId);
+            return;
+        }
         importingOrExporting = false;
+    }
+
+    private void deliverTransfer(String status, boolean reload) {
+        // If this page adopted an occupation, onSettled releases
+        // exactly that token right after this outcome; clearing
+        // here could reopen the entries over a different, still
+        // running transfer. With no adoption this outcome is the
+        // page's own and releases it as before.
+        if (adoptedTransfer == 0) importingOrExporting = false;
         notifyUser(status);
         if (reload) {
             // An import keeps its original date (#200): reload the
