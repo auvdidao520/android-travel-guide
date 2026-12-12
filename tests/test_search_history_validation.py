@@ -17,5 +17,26 @@ class SearchHistoryValidation(unittest.TestCase):
         self.assertGreater(record, body.index('hasConfiguredKey'))
         self.assertLess(record, body.index('submitSearch'))
 
+    def test_consent_dispatch_records_but_restore_and_retry_do_not(self):
+        # Issue #429: the first search actually sent after the user
+        # taps 同意并搜索 was dispatched through the no-record
+        # restore entry, so it never entered recent searches. The
+        # consent dispatch is that query's first real submission and
+        # must record once; recreation restore and failure retry of
+        # an already-dispatched query must not record again.
+        consent = re.search(
+            r'setPositiveButton\("同意并搜索", \(d, w\) -> \{(.*?)\}\)',
+            PLACES, re.S)
+        self.assertIsNotNone(consent)
+        self.assertIn('searchCommitted(true)', consent.group(1))
+        self.assertIn('else if (state != null) searchCommitted(false);', PLACES)
+        self.assertIn('"重试搜索", v -> searchCommitted(false)', PLACES)
+        committed = re.search(
+            r'private void searchCommitted\(boolean recordHistory\) \{.*?\n    }',
+            PLACES, re.S)
+        self.assertIsNotNone(committed,
+            'searchCommitted must take the record-history decision')
+        self.assertIn('category, recordHistory)', committed.group(0))
+
 if __name__ == '__main__':
     unittest.main()

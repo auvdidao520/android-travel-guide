@@ -1,8 +1,10 @@
 package com.example.travelguide.itinerary;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -75,8 +77,13 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
     // and its mode are the same, so no duplicate query races the
     // in-flight one. Settling the leg releases the claim, so a
     // later edit that makes the same leg pending again queries
-    // afresh.
-    private static final Set<String> roadQueriesInFlight=new HashSet<>();
+    // afresh. The claim is bound to the trip instance that claimed
+    // it, and an edit that removes the leg invalidates it (#441):
+    // a leg deleted and later re-added (same endpoints, same mode)
+    // is a new query, so the old query can neither block the fresh
+    // claim nor settle the re-added leg with its timeout. Only a
+    // leg present in every edit since the claim keeps it (#329).
+    private static final Map<String,TripMapPreview> roadQueriesInFlight=new HashMap<>();
 
     /** A preview without leg bookkeeping (no edit can be derived from it). */
     public TripMapPreview(ItineraryRoute route,List<Line> lines) {
@@ -181,7 +188,28 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
                 nextLegs.add(new Leg(from.id,to.id,walking,walking!=null));
             }
         }
-        return new TripMapPreview(edit,List.copyOf(kept),List.copyOf(nextLegs),draftRevision);
+        TripMapPreview next=new TripMapPreview(edit,List.copyOf(kept),
+            List.copyOf(nextLegs),draftRevision);
+        // Continuity proof for in-flight claims (#441): a pending leg
+        // this edit removed (or changed endpoints/mode, which changes
+        // its signature) loses its claim now, so re-adding the same
+        // leg in a later edit claims afresh instead of being blocked
+        // by — and then settled by — the deleted leg's old query.
+        Set<String> surviving=new HashSet<>();
+        for(Leg leg:nextLegs){
+            if(!leg.roadPending())continue;
+            String signature=legSignature(next,leg);
+            if(signature!=null)surviving.add(signature);
+        }
+        synchronized(roadQueriesInFlight){
+            for(Leg leg:legs){
+                if(!leg.roadPending())continue;
+                String signature=legSignature(this,leg);
+                if(signature!=null&&!surviving.contains(signature))
+                    roadQueriesInFlight.remove(signature);
+            }
+        }
+        return next;
     }
 
     /** The previous leg for this directed pair, only if both endpoints kept their coordinates. */
@@ -239,7 +267,13 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
             String signature=legSignature(expected,leg);
             boolean inFlight;
             synchronized(roadQueriesInFlight){
-                inFlight=signature!=null&&roadQueriesInFlight.contains(signature);
+                // Only the claiming trip's own query may land across
+                // edits (#441): after a delete-and-re-add the claim
+                // belongs to the re-added leg's fresh query, so the
+                // old query's result is stale even though its leg
+                // signature matches again.
+                inFlight=signature!=null
+                    &&roadQueriesInFlight.get(signature)==expected;
             }
             boolean sameDraftLeg=inFlight
                 &&expected.draftRevision()!=null
@@ -253,8 +287,11 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
             return true;
         }finally{
             String signature=expected==null||leg==null?null:legSignature(expected,leg);
+            // Release only this trip's own claim: a stale query
+            // settling late must not release the fresh claim a
+            // re-added leg took meanwhile (#441).
             if(signature!=null)synchronized(roadQueriesInFlight){
-                roadQueriesInFlight.remove(signature);
+                roadQueriesInFlight.remove(signature,expected);
             }
         }
     }
@@ -329,7 +366,7 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
         String signature=legSignature(trip,leg);
         if(signature==null)return false;
         synchronized(roadQueriesInFlight){
-            return roadQueriesInFlight.add(signature);
+            return roadQueriesInFlight.putIfAbsent(signature,trip)==null;
         }
     }
 
