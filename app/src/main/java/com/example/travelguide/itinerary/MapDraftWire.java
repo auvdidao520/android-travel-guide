@@ -112,9 +112,8 @@ final class MapDraftWire {
         JSONObject root = parseObject(raw);
         fields(root, "state");
         if (!"awaiting_reply".equals(root.get("state"))) throw badPlan();
-        int seconds = retryAfter != null && retryAfter.matches("[1-9][0-9]?")
-            ? Math.min(15, Integer.parseInt(retryAfter)) : 2;
-        return new Step(null, seconds * 1_000, NativeTask.parse(taskHeader));
+        int waitMs = OvsaClient.retryAfterMs(retryAfter, 0, System.currentTimeMillis());
+        return new Step(null, waitMs > 0 ? waitMs : 2_000, NativeTask.parse(taskHeader));
     }
 
     static String request(ItineraryRoute selected, String goal) throws JSONException {

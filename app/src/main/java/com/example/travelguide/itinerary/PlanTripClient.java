@@ -255,13 +255,17 @@ final class PlanTripClient {
         } finally {c.disconnect();}
     }
 
-    // Retry-After in whole seconds, capped like the map-draft receipt
-    // wait; an absent, zero, negative or HTTP-date value yields 0 and the
-    // caller falls back to its regular poll pause.
+    // Retry-After in delay-seconds or HTTP-date form (#364), capped
+    // at 15 s; 0 means absent/unusable and the caller falls back to
+    // its regular poll pause. The response Date anchors a date-form
+    // value against clock skew.
+    static int retryAfterMs(String value, long responseDateMs, long nowMs) {
+        return OvsaClient.retryAfterMs(value, responseDateMs, nowMs);
+    }
+
     private static int retryAfterMs(HttpURLConnection c) {
-        String value=c.getHeaderField("Retry-After");
-        if(value==null || !value.matches("[1-9][0-9]{0,5}")) return 0;
-        return Math.min(15,Integer.parseInt(value))*1_000;
+        return retryAfterMs(c.getHeaderField("Retry-After"),
+            c.getHeaderFieldDate("Date", 0), System.currentTimeMillis());
     }
 
     static String newCapability() {
