@@ -22,7 +22,7 @@ final class ItineraryRoadsHostTest {
         var unknown = RouteEstimate.UNAVAILABLE;
         var roads = new ItineraryRoads();
 
-        roads.show(route);
+        roads.show(RouteEstimate.segments(route, null));
         check(roads.legCount() == 2 && roads.visible(WALK).isEmpty(), "no fake lines before query");
         check(roads.receive(bc, WALK, walkedBC) && roads.receive(ab, WALK, walkedAB),
             "separate legs are cached despite result order");
@@ -33,27 +33,27 @@ final class ItineraryRoadsHostTest {
             "driving mode uses exclusively its own result");
         check(!roads.receive(ac, WALK, walkedAB), "non-adjacent result cannot reach canvas");
 
-        roads.show(route.move(0, 2)); // B → C still adjacent and directed, A → B is gone.
+        roads.show(RouteEstimate.segments(route.move(0, 2), null)); // B → C still adjacent and directed, A → B is gone.
         check(roads.visible(WALK).equals(List.of(walkedBC)) && roads.visible(DRIVE).isEmpty(),
             "reordering retains only surviving directed legs");
         check(!roads.receive(ab, DRIVE, droveAB), "late result for removed leg ignored");
-        roads.show(route);
+        roads.show(RouteEstimate.segments(route, null));
         check(roads.visible(WALK).equals(List.of(walkedBC)), "undo does not resurrect pruned geometry");
         roads.receive(ab, WALK, walkedAB);
 
         var renamed = new ItineraryRoute.Stop(b.id, "乙的新名字", b.longitude, b.latitude);
-        roads.show(route.replace(1, renamed));
+        roads.show(RouteEstimate.segments(route.replace(1, renamed), null));
         check(roads.visible(WALK).equals(List.of(walkedAB, walkedBC)),
             "coordinate snapshot identity survives replacement object / label changes");
         var moved = new ItineraryRoute.Stop(c.id, c.name, c.longitude + 0.01, c.latitude);
-        roads.show(route.replace(2, moved));
+        roads.show(RouteEstimate.segments(route.replace(2, moved), null));
         check(roads.visible(WALK).equals(List.of(walkedAB)) && !roads.receive(bc, WALK, walkedBC),
             "an edited coordinate invalidates only touching legs, even with the same id");
         var otherPoi = new ItineraryRoute.Stop("another", a.name, a.longitude, a.latitude);
-        roads.show(route.replace(2, moved).replace(0, otherPoi));
+        roads.show(RouteEstimate.segments(route.replace(2, moved).replace(0, otherPoi), null));
         check(roads.visible(WALK).isEmpty(), "same coordinates with replacement POI do not inherit results");
 
-        roads.show(route);
+        roads.show(RouteEstimate.segments(route, null));
         roads.receive(ab, WALK, walkedAB);
         roads.receive(ab, DRIVE, droveAB);
         roads.receive(bc, WALK, walkedBC);
@@ -77,9 +77,23 @@ final class ItineraryRoadsHostTest {
             "departure invalidation clears every leg and mode but keeps the route");
         check(roads.receive(ab, WALK, walkedAB) && roads.visible(WALK).equals(List.of(walkedAB)),
             "an explicit query after invalidation can draw again");
-        roads.show(ItineraryRoute.ordered(List.of(a), List.of("A")));
+        roads.show(RouteEstimate.segments(ItineraryRoute.ordered(List.of(a), List.of("A")), null));
         check(roads.legCount() == 0 && roads.visible(WALK).isEmpty() && roads.visible(DRIVE).isEmpty(),
             "single stop has no road overlays");
+        // Issue #210: with B moved to another day, the query offers only
+        // A -> C; the map registers that same list, so its geometry is
+        // drawn and the cross-day original legs stay rejected.
+        var walkedAC = road(0.04);
+        roads.show(List.of(ac));
+        check(roads.legCount() == 1 && roads.receive(ac, WALK, walkedAC)
+            && roads.visible(WALK).equals(List.of(walkedAC)),
+            "issue 210: same-day new-neighbour geometry is drawn");
+        check(!roads.receive(ab, WALK, walkedAB) && !roads.receive(bc, WALK, walkedBC),
+            "issue 210: cross-day original legs are not registered");
+        roads.show(List.of());
+        check(roads.legCount() == 0 && roads.visible(WALK).isEmpty()
+            && !roads.receive(ac, WALK, walkedAC),
+            "issue 210: no offered leg means no drawn leg");
         check(new ItineraryRoads().visible(WALK).isEmpty(), "cache does not persist to a new screen");
         System.out.println("PASS_ITINERARY_ROADS " + assertions + " assertions");
     }

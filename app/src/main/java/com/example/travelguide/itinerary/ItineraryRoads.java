@@ -6,7 +6,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** This screen's AMap geometry, keyed by directed adjacent coordinates and transport mode. */
+/**
+ * This screen's AMap geometry, keyed by directed leg coordinates and
+ * transport mode. The registered legs are exactly the legs the road
+ * query offers (same-day neighbours once a day layout is saved), so a
+ * valid result for a queried leg is never discarded here (#210).
+ */
 final class ItineraryRoads {
     private record Endpoint(String id, double latitude, double longitude) {
         static Endpoint of(ItineraryRoute.Stop stop) {
@@ -20,16 +25,16 @@ final class ItineraryRoads {
         }
     }
 
-    private final List<Leg> adjacent = new ArrayList<>();
+    private final List<Leg> legs = new ArrayList<>();
     private final Map<Leg, EnumMap<RouteEstimate.Mode, RouteEstimate.Result>> results = new HashMap<>();
 
-    void show(ItineraryRoute route) {
-        adjacent.clear();
-        for (int i = 1; i < route.stops().size(); i++) adjacent.add(Leg.of(RouteEstimate.segment(route, i - 1)));
-        results.keySet().retainAll(adjacent);
+    void show(List<RouteEstimate.Segment> segments) {
+        legs.clear();
+        for (RouteEstimate.Segment segment : segments) legs.add(Leg.of(segment));
+        results.keySet().retainAll(legs);
     }
 
-    int legCount() { return adjacent.size(); }
+    int legCount() { return legs.size(); }
 
     /** Drop every queried road; the route itself stays so a new explicit query can redraw. */
     void clear() { results.clear(); }
@@ -41,7 +46,7 @@ final class ItineraryRoads {
 
     boolean receive(RouteEstimate.Segment segment, RouteEstimate.Mode mode, RouteEstimate.Result result) {
         Leg leg = Leg.of(segment);
-        if (!adjacent.contains(leg)) return false;
+        if (!legs.contains(leg)) return false;
         if (result.lines().isEmpty()) {
             var modes = results.get(leg);
             if (modes == null) return false;
@@ -55,7 +60,7 @@ final class ItineraryRoads {
 
     List<RouteEstimate.Result> visible(RouteEstimate.Mode mode) {
         List<RouteEstimate.Result> ordered = new ArrayList<>();
-        for (Leg leg : adjacent) {
+        for (Leg leg : legs) {
             var modes = results.get(leg);
             if (modes != null && modes.containsKey(mode)) ordered.add(modes.get(mode));
         }

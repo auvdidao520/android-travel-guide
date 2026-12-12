@@ -154,6 +154,23 @@ public final class ItineraryDaysHostTest {
             && sameDay.get(0).to() == longjing
             && sameDay.get(0).label().equals("西湖 → 龙井村"),
             "issue 195: only the same-day adjacent leg is offered");
+        // Issue #210: the map must accept geometry for exactly the legs
+        // the query offers. 西湖 -> 龙井村 are same-day neighbours only
+        // after 灵隐寺 moves to day 2; a valid walking result for that
+        // leg must reach the canvas, while the cross-day original legs
+        // must not.
+        var scheduledRoads = new ItineraryRoads();
+        scheduledRoads.show(sameDay);
+        var sameDayWalk = new RouteEstimate.Result(420, List.of(List.of(
+            new RouteEstimate.Point(30.1, 120.1), new RouteEstimate.Point(30.3, 120.3))));
+        check(scheduledRoads.receive(sameDay.get(0), RouteEstimate.Mode.WALK, sameDayWalk)
+            && scheduledRoads.visible(RouteEstimate.Mode.WALK).equals(List.of(sameDayWalk)),
+            "issue 210: same-day leg geometry is drawn, not discarded");
+        check(!scheduledRoads.receive(RouteEstimate.segment(trip, 0),
+                RouteEstimate.Mode.WALK, sameDayWalk)
+            && !scheduledRoads.receive(RouteEstimate.segment(trip, 1),
+                RouteEstimate.Mode.WALK, sameDayWalk),
+            "issue 210: cross-day original legs never reach the canvas");
         // A saved single-day layout keeps the original adjacent legs.
         var oneDay = RouteEstimate.segments(trip, ItineraryDays.initial(trip));
         check(oneDay.size() == 2 && oneDay.get(0).from() == west
