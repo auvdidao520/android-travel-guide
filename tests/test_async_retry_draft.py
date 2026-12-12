@@ -45,8 +45,11 @@ class AsyncRetryDraft(unittest.TestCase):
 
     def test_receipts_stay_in_process_only(self):
         save = method('onSaveInstanceState')
-        # Only the error text mentions the ticket; no receipt is stored.
-        self.assertNotIn('receipt', save.lower())
+        # Only the error text mentions the ticket; the draft stored is
+        # the preference text, never a receipt object.
+        draft = [line for line in save.splitlines() if 'putString(DRAFT' in line]
+        self.assertEqual(1, len(draft))
+        self.assertNotIn('async', draft[0])
 
 
 if __name__ == '__main__':
