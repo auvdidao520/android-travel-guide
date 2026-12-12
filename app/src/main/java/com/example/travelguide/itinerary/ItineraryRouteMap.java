@@ -240,8 +240,10 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
             List<RouteEstimate.Result> visible = roads.visible(mode);
             boolean distinct = points.stream().distinct().count() > 1;
             LatLng first = points.get(0);
+            int drawnLegs = 0;
             for (RouteEstimate.Result result : visible) {
                 // One overlay per provider line. Do not connect steps or bridge missing data.
+                List<Boolean> overlaysAdded = new ArrayList<>();
                 for (List<RouteEstimate.Point> line : result.lines()) {
                     List<LatLng> coordinates = new ArrayList<>(line.size());
                     for (RouteEstimate.Point coordinate : line) {
@@ -252,16 +254,20 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
                             distinct |= !first.equals(point);
                         }
                     }
-                    map.addPolyline(new PolylineOptions().addAll(coordinates).color(color).width(dp(5)));
+                    // addPolyline returns null when the SDK swallows a
+                    // renderer failure (#255); only added overlays count.
+                    overlaysAdded.add(map.addPolyline(
+                        new PolylineOptions().addAll(coordinates).color(color).width(dp(5))) != null);
                 }
+                if (ItineraryRoads.legDrawn(overlaysAdded)) drawnLegs++;
             }
             if (fit) {
                 if (distinct) map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(), dp(26)));
                 else map.moveCamera(CameraUpdateFactory.newLatLngZoom(first, 15f));
             }
             String transport = mode == RouteEstimate.Mode.WALK ? "步行" : "驾车";
-            roadStatus.setText(visible.isEmpty() ? "未绘制" + transport + "路线，地图只显示站点。"
-                : "已绘制 " + visible.size() + " / " + roads.legCount() + " 段高德" + transport + "路线。");
+            roadStatus.setText(ItineraryRoads.drawStatus(
+                drawnLegs, visible.size(), roads.legCount(), transport));
             mapView.setVisibility(View.VISIBLE);
             state.setVisibility(View.GONE);
         } catch (RuntimeException | LinkageError ignored) {
