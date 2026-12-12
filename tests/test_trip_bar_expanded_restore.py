@@ -31,6 +31,16 @@ class TripBarExpandedRestore(unittest.TestCase):
         self.assertIn('tripBarExpanded = false', show,
                       'a new draft starts folded; same draft keeps state')
 
+    def test_same_draft_edit_keeps_expanded(self):
+        # Issue #469: reordering stops inside the same draft produces
+        # a new route instance that keeps the draft revision; judging
+        # newness by route identity folded the bar the user had open.
+        # Same-draft must be decided by draft revision (the same route
+        # instance also counts, e.g. a late road result).
+        show = re.search(r'public void showTrip\(.*?\n    }', PANEL, re.S).group(0)
+        self.assertIn('draftRevision', show,
+                      'same draft is recognised by revision, not instance')
+
 
 if __name__ == '__main__':
     unittest.main()

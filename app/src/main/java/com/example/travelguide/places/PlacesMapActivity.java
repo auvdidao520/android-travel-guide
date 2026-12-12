@@ -50,6 +50,11 @@ public final class PlacesMapActivity extends Activity {
     private final Runnable loadTimeout = this::slowLoad;
     private ArrayList<String> names, labels, ids;
     private static final String STATE_PICKER_SELECTION = "places_map_picker_selection";
+    private static final String STATE_PLANNER_PENDING = "places_map_planner_pending";
+    // Unfinished supplement open (#475): saved so rotation during the
+    // saved-places read resumes it instead of swallowing the tap.
+    private final PendingPlannerOpen plannerOpen = new PendingPlannerOpen();
+    private Button itineraryButton;
     // Unsubmitted picker checks (place IDs), saved across recreation (#241).
     private final ArrayList<String> pickerSelection = new ArrayList<>();
     private double[] coords;
@@ -97,6 +102,7 @@ public final class PlacesMapActivity extends Activity {
             ArrayList<String> restoredSelection =
                 state.getStringArrayList(STATE_PICKER_SELECTION);
             if (restoredSelection != null) pickerSelection.addAll(restoredSelection);
+            plannerOpen.restore(state.getBoolean(STATE_PLANNER_PENDING, false));
         }
         names = getIntent().getStringArrayListExtra("names");
         labels = getIntent().getStringArrayListExtra("labels");
@@ -149,10 +155,9 @@ public final class PlacesMapActivity extends Activity {
             0xe60a6e7e, TravelUi.WHITE, v -> openExternal(0));
         external.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         actions.addView(external, new LinearLayout.LayoutParams(0, -2, 1));
-        Button[] itineraryHolder = new Button[1];
         Button itinerary = glassPill("AI 行程", TravelUi.BLUE,
-            v -> openPlanner(itineraryHolder[0]));
-        itineraryHolder[0] = itinerary;
+            v -> openPlanner());
+        itineraryButton = itinerary;
         itinerary.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         LinearLayout.LayoutParams itineraryParams = new LinearLayout.LayoutParams(-2, -2);
         itineraryParams.leftMargin = dp(10);
@@ -168,6 +173,10 @@ public final class PlacesMapActivity extends Activity {
         // Map page: only the floating chrome enters, never the map surface.
         TravelUi.reveal(infoWrap);
         TravelUi.reveal(bottomBar, TravelUi.STAGGER_STEP_MS);
+        // Rotation swallowed this tap mid-read (#475): resume the same
+        // supplement open once the page is up; it only opens the
+        // picker (or reports the read failure), never submits a plan.
+        if (plannerOpen.savedPending()) page.post(this::openPlanner);
         if (!getIntent().getBooleanExtra("configured", false)) {
             status.setText("未配置高德 Android 地图 Key。可在高德地图查看坐标。");
             return;
@@ -209,14 +218,19 @@ public final class PlacesMapActivity extends Activity {
      * picker's own three-stop explanation. No place is invented and
      * the single-point map framing is untouched.
      */
-    private void openPlanner(Button trigger) {
+    private void openPlanner() {
+        if (isFinishing() || isDestroyed()) return;
         ArrayList<ItineraryRoute.Stop> own = routeCandidates();
         if (own.size() >= 3) {
+            plannerOpen.finished();
             // labels already carries each place's address (marker snippet).
             ItineraryActivity.chooseFrom(this, names, ids, labels, routeCandidates(),
                     pickerSelection);
             return;
         }
+        plannerOpen.request();
+        if (!plannerOpen.tryStart()) return;
+        Button trigger = itineraryButton;
         if (trigger != null) trigger.setEnabled(false);
         new Thread(() -> {
             List<Place> saved = null;
@@ -225,7 +239,10 @@ public final class PlacesMapActivity extends Activity {
             List<Place> supplement = saved;
             runOnUiThread(() -> {
                 if (trigger != null) trigger.setEnabled(true);
+                // Destroyed mid-read: stay pending in saved state so
+                // the recreated page resumes this open (#475).
                 if (isFinishing() || isDestroyed()) return;
+                plannerOpen.finished();
                 if (supplement == null) {
                     Toast.makeText(this, "无法读取收藏，暂时不能补选地点。",
                         Toast.LENGTH_SHORT).show();
@@ -244,10 +261,18 @@ public final class PlacesMapActivity extends Activity {
                     if (stop != null) stops.add(stop);
                 }
                 // The place this map is about starts checked, so
-                // supplementing never drops it from the trip.
-                for (ItineraryRoute.Stop stop : own) {
-                    if (!pickerSelection.contains(stop.id) && pickerSelection.size() < 3)
-                        pickerSelection.add(stop.id);
+                // supplementing never drops it from the trip — but
+                // only on a first open. An unsubmitted selection
+                // (restored after rotation, #241) is the user's own:
+                // re-adding a place they explicitly unchecked would
+                // smuggle it back into the trip (#428). An empty
+                // selection means first open, or a cancel that
+                // cleared it (#401), so pre-checking is right there.
+                if (pickerSelection.isEmpty()) {
+                    for (ItineraryRoute.Stop stop : own) {
+                        if (!pickerSelection.contains(stop.id) && pickerSelection.size() < 3)
+                            pickerSelection.add(stop.id);
+                    }
                 }
                 ItineraryActivity.chooseFrom(this, allNames, allIds, allLabels, stops,
                         pickerSelection);
@@ -457,6 +482,7 @@ public final class PlacesMapActivity extends Activity {
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putStringArrayList(STATE_PICKER_SELECTION, new ArrayList<>(pickerSelection));
+        state.putBoolean(STATE_PLANNER_PENDING, plannerOpen.savedPending());
         super.onSaveInstanceState(state);
         if (mapView != null) {
             mapView.onSaveInstanceState(state);
