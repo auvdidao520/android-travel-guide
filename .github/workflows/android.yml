@@ -101,6 +101,8 @@ jobs:
             tests/ItineraryDaysHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.ItineraryDaysHostTest
+      - name: Check day editor restores the viewed day on recreation
+        run: python3 tests/test_days_selected_day_restore.py
       - name: Check itinerary road geometry registry
         run: |
           # Same pinned, checksum-verified JSON-java test JAR as above.
