@@ -677,7 +677,8 @@ public final class TravelMapPanel extends FrameLayout {
                 Marker marker = map.addMarker(new MarkerOptions().position(p).title(stop.name)
                     .anchor(0.5f,1f).icon(BitmapDescriptorFactory.fromBitmap(
                         GlassDetails.glassPin(host,Integer.toString(++number),false))));
-                if (marker != null) tripMarkers.add(marker);
+                if (marker == null) throw new IllegalStateException("No stop marker");
+                tripMarkers.add(marker);
             }
             for (var line : route.lines()) {
                 var points = new java.util.ArrayList<LatLng>(line.points().size());
@@ -696,6 +697,12 @@ public final class TravelMapPanel extends FrameLayout {
             }
         } catch (RuntimeException | LinkageError error) {
             removeTripOverlays();
+            // One failed draw is not a completed draw (#230): the
+            // retained draft stays pending so the next resume/size/
+            // show trigger retries it once the SDK recovers. Retry is
+            // bounded by those existing triggers, never a loop, and
+            // no partial overlays are left behind.
+            tripPending = trip != null;
             Toast.makeText(host,"路线暂时未能画在地图上，行程仍可在会话查看。",Toast.LENGTH_SHORT).show();
         }
     }

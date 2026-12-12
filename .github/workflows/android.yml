@@ -340,5 +340,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryDetail.java \
             tests/HistoryDetailHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryDetailHostTest
+      - name: Check failed trip draw retries on resume
+        run: python3 tests/test_trip_draw_retry.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
