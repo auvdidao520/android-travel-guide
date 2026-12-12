@@ -1,0 +1,98 @@
+package com.example.travelguide;
+
+import java.util.List;
+
+/**
+ * Regression for issue #64 (with #66's left icons): 「我的」 showed only
+ * three counts, so no record was visible before tapping through. The
+ * preview decision is pure logic: each category keeps its newest three
+ * real records, loading / empty / failed are distinct states, blank
+ * titles fall back honestly, and expanding one row collapses the rest.
+ */
+public final class ProfilePreviewHostTest {
+    private static int cases;
+
+    public static void main(String[] args) {
+        // Newest three only, order preserved, no invented rows.
+        List<ProfilePreview.Row> five = List.of(
+            row("1"), row("2"), row("3"), row("4"), row("5"));
+        ProfilePreview.Section section = ProfilePreview.Section.of(five, false);
+        check("state rows", ProfilePreview.State.ROWS, section.state);
+        check("recent count", 3, section.rows.size());
+        check("recent first", "1", section.rows.get(0).id);
+        check("recent last", "3", section.rows.get(2).id);
+
+        // Empty is not loading and not failure; a fresh install shows no
+        // fabricated records.
+        check("empty state", ProfilePreview.State.EMPTY,
+            ProfilePreview.Section.of(List.of(), false).state);
+        check("failed state", ProfilePreview.State.FAILED,
+            ProfilePreview.Section.of(List.of(), true).state);
+        check("loading state", ProfilePreview.State.LOADING,
+            ProfilePreview.Section.loading().state);
+        // A failed read must not present stale rows as current.
+        check("failed hides rows", 0,
+            ProfilePreview.Section.of(five, true).rows.size());
+
+        // History row: real title chain, date + demo summary, snapshot detail.
+        ProfilePreview.Row history = ProfilePreview.history(
+            7, "西湖 · 雷峰塔", "12月3日 09:30", true, "第一天……", "慢节奏");
+        check("history id", "7", history.id);
+        check("history title", "西湖 → 雷峰塔", history.title);
+        if (!history.summary.contains("本地示例"))
+            throw new AssertionError("demo summary: " + history.summary);
+        cases++;
+        if (!history.detail.contains("第一天") || !history.detail.contains("慢节奏"))
+            throw new AssertionError("history detail: " + history.detail);
+        cases++;
+
+        // Saved row: address summary wins, category stands in when blank.
+        check("saved summary", "西湖区龙井路",
+            ProfilePreview.saved("p1", "龙井村", "景点", "西湖区龙井路", "").summary);
+        check("saved fallback", "景点",
+            ProfilePreview.saved("p1", "龙井村", "景点", " ", "").summary);
+        check("saved blank name", "未命名地点",
+            ProfilePreview.saved("p1", " ", "景点", "", "").title);
+
+        // Note row: untitled fallback, pin summary, body detail.
+        ProfilePreview.Row note = ProfilePreview.note(
+            "n1", "", "湖边风大。", "西湖", "12月3日", false);
+        check("note title", "未命名游记", note.title);
+        if (!note.summary.contains("西湖"))
+            throw new AssertionError("note summary: " + note.summary);
+        cases++;
+        check("note detail", "湖边风大。", note.detail);
+        check("note empty body", "（没有正文）",
+            ProfilePreview.note("n2", "题", " ", null, "12月3日", false).detail);
+        if (!ProfilePreview.note("n3", "题", "文", null, "12月3日", true)
+                .summary.contains("收到的游记"))
+            throw new AssertionError("imported note summary");
+        cases++;
+
+        // One expanded row per section: tapping another switches, tapping
+        // the open row collapses it.
+        check("expand first", "a", ProfilePreview.toggle(null, "a"));
+        check("expand switch", "b", ProfilePreview.toggle("a", "b"));
+        check("expand collapse", null, ProfilePreview.toggle("a", "a"));
+
+        // Every category carries a left icon glyph and an accessible name
+        // (#66), and the right side only hints expansion.
+        for (ProfilePreview.Kind kind : ProfilePreview.Kind.values()) {
+            if (kind.glyph.isEmpty() || kind.label.isEmpty())
+                throw new AssertionError("kind icon/label: " + kind);
+            cases++;
+        }
+
+        System.out.println("ProfilePreviewHostTest: " + cases + " cases passed");
+    }
+
+    private static ProfilePreview.Row row(String id) {
+        return ProfilePreview.note(id, "题" + id, "文", null, "12月3日", false);
+    }
+
+    private static void check(String name, Object expected, Object actual) {
+        cases++;
+        if (expected == null ? actual != null : !expected.equals(actual))
+            throw new AssertionError(name + ": expected <" + expected + "> but was <" + actual + ">");
+    }
+}

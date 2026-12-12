@@ -62,7 +62,7 @@ public final class ItineraryRouteActivity extends Activity {
     private boolean rowsEntered;
     private boolean sheetCollapsed;
 
-    static Intent open(Activity host, long id) {
+    public static Intent open(Activity host, long id) {
         return new Intent(host, ItineraryRouteActivity.class).putExtra(ID, id);
     }
 

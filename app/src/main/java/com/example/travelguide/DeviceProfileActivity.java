@@ -8,6 +8,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.text.TextUtils;
+import android.text.format.DateFormat;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -22,6 +23,7 @@ import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.accounts.ProfileCard;
 import com.example.travelguide.itinerary.DeviceItineraryStore;
 import com.example.travelguide.itinerary.ItineraryHistoryActivity;
+import com.example.travelguide.itinerary.ItineraryRouteActivity;
 import com.example.travelguide.notes.NotesStore;
 import com.example.travelguide.notes.TravelNotesActivity;
 import com.example.travelguide.places.PlacesActivity;
@@ -29,13 +31,18 @@ import com.example.travelguide.places.SavedPlaceLinks;
 import com.example.travelguide.ui.GlassDetails;
 import com.example.travelguide.ui.TravelUi;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
  * 我的页: hero cover with a glass profile card over its lower edge, a
- * three-cell overview (history / saved places / notes), then a two-column
- * entry grid. All data is device-local; no login is required.
+ * three-cell overview (history / saved places / notes), then per-record
+ * previews of the newest three in each category (issue #64). All data is
+ * device-local; no login is required.
  */
 public final class DeviceProfileActivity extends Activity {
     private static final int NOTE_SCREEN = 95;
@@ -46,6 +53,10 @@ public final class DeviceProfileActivity extends Activity {
     private TextView profileSubtitle;
     private TextView profileAction;
     private Bitmap shownAvatar;
+    private final LinearLayout[] previewBodies =
+        new LinearLayout[ProfilePreview.Kind.values().length];
+    private final String[] expandedIds =
+        new String[ProfilePreview.Kind.values().length];
     private TextView historyCount;
     private TextView placesCount;
     private TextView notesCount;
@@ -59,7 +70,7 @@ public final class DeviceProfileActivity extends Activity {
         body.addView(heroWithProfile());
         body.addView(overview(), spaced(dp(16)));
         body.addView(TravelUi.section(this, "旅行记录"));
-        body.addView(entryGrid());
+        body.addView(previews());
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.addView(body);
@@ -196,59 +207,171 @@ public final class DeviceProfileActivity extends Activity {
         parent.addView(line, params);
     }
 
-    /** Two-column entry grid; every card jumps, so every card carries ›. */
-    private View entryGrid() {
-        LinearLayout grid = TravelUi.column(this);
-        LinearLayout first = gridRow();
-        first.addView(entry("历", "历史行程", "查看保存的行程", ItineraryHistoryActivity.class), cellParams(true));
-        first.addView(entry("记", "游记", "记录沿途见闻", TravelNotesActivity.class), cellParams(false));
-        grid.addView(first);
-        LinearLayout second = gridRow();
-        second.addView(entry("藏", "收藏地点", "地图上的标记", PlacesActivity.class), cellParams(true));
-        second.addView(entry("账", "旧版账号资料", "本机账号与头像", AccountActivity.class), cellParams(false));
-        grid.addView(second, spaced(dp(12)));
-        return grid;
-    }
-
-    private LinearLayout gridRow() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        return row;
-    }
-
-    private LinearLayout.LayoutParams cellParams(boolean left) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-        if (left) params.rightMargin = dp(6); else params.leftMargin = dp(6);
-        return params;
-    }
-
-    private View entry(String glyph, String name, String subtitle, Class<? extends Activity> screen) {
+    /**
+     * One shared glass surface for all three categories (#66): a header
+     * with the category icon and 查看全部， then the newest three records,
+     * each with its left icon and only an expansion hint on the right
+     * (#64). Tapping a row expands that single row in place.
+     */
+    private View previews() {
         LinearLayout card = TravelUi.card(this);
-        card.setMinimumHeight(dp(118));
-        card.setForeground(new RippleDrawable(ColorStateList.valueOf(0x190a6e7e),
-                TravelUi.fill(0x00000000, dp(24)), TravelUi.fill(TravelUi.WHITE, dp(24))));
-        card.setClickable(true);
-        card.setFocusable(true);
-        LinearLayout top = new LinearLayout(this);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        TextView icon = TravelUi.text(this, glyph, 17, TravelUi.BLUE, true);
-        icon.setGravity(Gravity.CENTER);
-        icon.setBackground(TravelUi.fill(TravelUi.PALE_BLUE, dp(20)));
-        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        top.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-        TextView arrow = TravelUi.text(this, "›", 20, TravelUi.SECONDARY, false);
-        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        top.addView(arrow);
-        card.addView(top);
-        TextView title = TravelUi.text(this, name, 17, TravelUi.INK, true);
-        title.setPadding(0, dp(12), 0, 0);
-        card.addView(title);
-        TextView sub = TravelUi.text(this, subtitle, 13, TravelUi.SECONDARY, false);
-        sub.setPadding(0, dp(3), 0, 0);
-        card.addView(sub);
-        card.setOnClickListener(v -> open(screen, v));
+        card.setPadding(dp(18), dp(6), dp(18), dp(10));
+        ProfilePreview.Kind[] kinds = ProfilePreview.Kind.values();
+        for (int i = 0; i < kinds.length; i++) {
+            if (i > 0) TravelUi.separator(this, card);
+            card.addView(previewHeader(kinds[i]));
+            LinearLayout body = TravelUi.column(this);
+            previewBodies[i] = body;
+            card.addView(body);
+            renderSection(kinds[i], ProfilePreview.Section.loading(), Map.of());
+        }
         return card;
+    }
+
+    private View previewHeader(ProfilePreview.Kind kind) {
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(10), 0, dp(4));
+        header.addView(kindIcon(kind, 36));
+        TextView name = TravelUi.text(this, kind.label, 16, TravelUi.INK, true);
+        name.setPadding(dp(10), 0, 0, 0);
+        header.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView all = TravelUi.text(this, "查看全部 ›", 14, TravelUi.BLUE, true);
+        all.setGravity(Gravity.CENTER);
+        all.setMinHeight(dp(48));
+        all.setPadding(dp(10), 0, dp(2), 0);
+        all.setClickable(true);
+        all.setFocusable(true);
+        all.setContentDescription("查看全部" + kind.label);
+        all.setOnClickListener(v -> openAll(kind, v));
+        header.addView(all);
+        return header;
+    }
+
+    private TextView kindIcon(ProfilePreview.Kind kind, int sizeDp) {
+        TextView icon = TravelUi.text(this, kind.glyph, sizeDp > 32 ? 16 : 14,
+                TravelUi.BLUE, true);
+        icon.setGravity(Gravity.CENTER);
+        icon.setBackground(TravelUi.fill(TravelUi.PALE_BLUE, dp(sizeDp / 2)));
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        icon.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
+        return icon;
+    }
+
+    private void openAll(ProfilePreview.Kind kind, View trigger) {
+        switch (kind) {
+            case HISTORY: open(ItineraryHistoryActivity.class, trigger); break;
+            case SAVED: open(PlacesActivity.class, trigger); break;
+            case NOTE: openNotes(null, trigger); break;
+        }
+    }
+
+    /** Direct entry for one preview row; label and action travel together. */
+    private static final class Direct {
+        final String label;
+        final Runnable action;
+        Direct(String label, Runnable action) { this.label = label; this.action = action; }
+    }
+
+    private void renderSection(ProfilePreview.Kind kind, ProfilePreview.Section section,
+                               Map<String, Direct> directById) {
+        LinearLayout body = previewBodies[kind.ordinal()];
+        body.setTag(new Object[]{section, directById});
+        body.removeAllViews();
+        if (section.state != ProfilePreview.State.ROWS) {
+            String message;
+            switch (section.state) {
+                case LOADING: message = "正在读取…"; break;
+                case FAILED: message = "暂时无法读取" + kind.label + "，点「查看全部」重试。"; break;
+                default: message = "还没有" + kind.label + "。"; break;
+            }
+            TextView empty = TravelUi.text(this, message, 14, TravelUi.SECONDARY, false);
+            empty.setPadding(dp(46), dp(6), 0, dp(12));
+            body.addView(empty);
+            return;
+        }
+        for (int i = 0; i < section.rows.size(); i++) {
+            if (i > 0) {
+                View line = new View(this);
+                line.setBackgroundColor(TravelUi.LINE);
+                line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                LinearLayout.LayoutParams lineParams =
+                    new LinearLayout.LayoutParams(-1, dp(1));
+                lineParams.leftMargin = dp(46);
+                body.addView(line, lineParams);
+            }
+            body.addView(previewRow(kind, section.rows.get(i),
+                directById.get(section.rows.get(i).id)));
+        }
+    }
+
+    private View previewRow(ProfilePreview.Kind kind, ProfilePreview.Row row, Direct direct) {
+        LinearLayout wrap = TravelUi.column(this);
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setMinimumHeight(dp(56));
+        head.setPadding(0, dp(8), 0, dp(8));
+        head.addView(kindIcon(kind, 32));
+        LinearLayout words = TravelUi.column(this);
+        words.setPadding(dp(12), 0, dp(8), 0);
+        TextView title = TravelUi.text(this, row.title, 15, TravelUi.INK, true);
+        title.setMaxLines(1);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        words.addView(title);
+        TextView summary = TravelUi.text(this, row.summary, 13, TravelUi.SECONDARY, false);
+        summary.setMaxLines(1);
+        summary.setEllipsize(TextUtils.TruncateAt.END);
+        summary.setPadding(0, dp(2), 0, 0);
+        words.addView(summary);
+        head.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView chevron = TravelUi.text(this, "⌄", 18, TravelUi.SECONDARY, false);
+        chevron.setGravity(Gravity.CENTER);
+        chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        head.addView(chevron, new LinearLayout.LayoutParams(dp(32), dp(48)));
+        head.setClickable(true);
+        head.setFocusable(true);
+        head.setContentDescription(kind.label + "：" + row.title + "，" + row.summary);
+        wrap.addView(head);
+
+        LinearLayout detail = TravelUi.column(this);
+        detail.setPadding(dp(44), 0, dp(4), dp(12));
+        detail.setVisibility(View.GONE);
+        TextView detailText = TravelUi.text(this, row.detail, 14, TravelUi.INK, false);
+        detailText.setLineSpacing(0, 1.25f);
+        detail.addView(detailText);
+        if (direct != null) {
+            TextView go = TravelUi.text(this, direct.label + " ›", 14, TravelUi.BLUE, true);
+            go.setMinHeight(dp(48));
+            go.setGravity(Gravity.CENTER_VERTICAL);
+            go.setClickable(true);
+            go.setFocusable(true);
+            go.setContentDescription(direct.label + "：" + row.title);
+            go.setOnClickListener(v -> direct.action.run());
+            LinearLayout.LayoutParams goParams = new LinearLayout.LayoutParams(-2, -2);
+            goParams.topMargin = dp(4);
+            detail.addView(go, goParams);
+        }
+        wrap.addView(detail);
+
+        boolean expanded = row.id.equals(expandedIds[kind.ordinal()]);
+        detail.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        chevron.setRotation(expanded ? 180f : 0f);
+        head.setOnClickListener(v -> {
+            expandedIds[kind.ordinal()] =
+                ProfilePreview.toggle(expandedIds[kind.ordinal()], row.id);
+            // Re-render only this section so the previously open row
+            // collapses; rows and direct actions are rebuilt from the
+            // last loaded section kept in the view tags.
+            LinearLayout sectionBody = previewBodies[kind.ordinal()];
+            Object saved = sectionBody.getTag();
+            if (saved instanceof Object[]) {
+                Object[] pair = (Object[]) saved;
+                @SuppressWarnings("unchecked")
+                Map<String, Direct> directs = (Map<String, Direct>) pair[1];
+                renderSection(kind, (ProfilePreview.Section) pair[0], directs);
+            }
+        });
+        return wrap;
     }
 
     private LinearLayout.LayoutParams spaced(int top) {
@@ -259,38 +382,108 @@ public final class DeviceProfileActivity extends Activity {
 
     private void refreshCounts() {
         links.execute(() -> {
-            String history = count(() -> {
-                try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                    // Exact total; list() is only the newest page (issue #98).
-                    return store.count();
+            // Counts and previews read the same device-local stores in one
+            // pass; each category fails on its own so one broken store
+            // does not blank the others (issue #64).
+            String history = "—";
+            ProfilePreview.Section historySection;
+            Map<String, Direct> historyDirect = new HashMap<>();
+            try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
+                // Exact total; list() is only the newest page (issue #98).
+                history = Integer.toString(store.count());
+                List<ProfilePreview.Row> rows = new ArrayList<>();
+                for (DeviceItineraryStore.Entry entry : store.list()) {
+                    if (rows.size() >= ProfilePreview.RECENT_LIMIT) break;
+                    rows.add(ProfilePreview.history(entry.id, entry.title,
+                        DateFormat.format("M月d日 HH:mm", entry.createdAt).toString(),
+                        entry.demo, entry.snapshot, entry.preferences));
+                    long id = entry.id;
+                    boolean hasRoute = entry.hasRoute();
+                    historyDirect.put(Long.toString(id), new Direct("打开行程", () -> {
+                        if (hasRoute) startActivity(ItineraryRouteActivity.open(this, id));
+                        else open(ItineraryHistoryActivity.class, null);
+                    }));
                 }
-            });
-            // Exact total; forNotebook() is the capped pin-candidate list (#172).
-            String places = count(() -> SavedPlaceLinks.savedCount(this));
-            String notes = count(() -> {
-                try (NotesStore store = new NotesStore(getApplicationContext())) {
-                    return store.list().size();
+                historySection = ProfilePreview.Section.of(rows, false);
+            } catch (RuntimeException failed) {
+                historySection = ProfilePreview.Section.of(List.of(), true);
+            }
+
+            String places = "—";
+            ProfilePreview.Section savedSection;
+            Map<String, Direct> savedDirect = new HashMap<>();
+            try {
+                // Exact total; forNotebook() is the capped pin-candidate list (#172).
+                places = Integer.toString(SavedPlaceLinks.savedCount(this));
+                List<ProfilePreview.Row> rows = new ArrayList<>();
+                for (SavedPlaceLinks.SavedPreview place
+                        : SavedPlaceLinks.recentSaved(this, ProfilePreview.RECENT_LIMIT)) {
+                    rows.add(ProfilePreview.saved(place.id, place.name, place.category,
+                        place.address, place.description));
+                    String id = place.id;
+                    savedDirect.put(id, place.hasCoordinates
+                        ? new Direct("在地图查看", () -> openSavedOnMap(id))
+                        : new Direct("查看收藏", () -> open(PlacesActivity.class, null)));
                 }
-            });
+                savedSection = ProfilePreview.Section.of(rows, false);
+            } catch (Exception failed) {
+                savedSection = ProfilePreview.Section.of(List.of(), true);
+            }
+
+            String notes = "—";
+            ProfilePreview.Section noteSection;
+            Map<String, Direct> noteDirect = new HashMap<>();
+            try (NotesStore store = new NotesStore(getApplicationContext())) {
+                List<NotesStore.Note> all = store.list();
+                notes = Integer.toString(all.size());
+                List<ProfilePreview.Row> rows = new ArrayList<>();
+                for (NotesStore.Note note : all) {
+                    if (rows.size() >= ProfilePreview.RECENT_LIMIT) break;
+                    rows.add(ProfilePreview.note(note.id, note.title, note.body,
+                        note.pin == null ? null : note.pin.label,
+                        DateFormat.format("M月d日", note.updatedAt).toString(),
+                        note.imported));
+                    String id = note.id;
+                    noteDirect.put(id, new Direct("打开游记", () -> openNotes(id, null)));
+                }
+                noteSection = ProfilePreview.Section.of(rows, false);
+            } catch (RuntimeException failed) {
+                noteSection = ProfilePreview.Section.of(List.of(), true);
+            }
+
+            String historyTotal = history, placesTotal = places, notesTotal = notes;
+            ProfilePreview.Section historyRows = historySection;
+            ProfilePreview.Section savedRows = savedSection;
+            ProfilePreview.Section noteRows = noteSection;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                historyCount.setText(history);
-                placesCount.setText(places);
-                notesCount.setText(notes);
+                historyCount.setText(historyTotal);
+                placesCount.setText(placesTotal);
+                notesCount.setText(notesTotal);
+                renderSection(ProfilePreview.Kind.HISTORY, historyRows, historyDirect);
+                renderSection(ProfilePreview.Kind.SAVED, savedRows, savedDirect);
+                renderSection(ProfilePreview.Kind.NOTE, noteRows, noteDirect);
             });
         });
     }
 
-    private interface Counter { int run() throws Exception; }
-
-    private String count(Counter counter) {
-        try { return Integer.toString(counter.run()); }
-        catch (Exception ignored) { return "—"; }
+    private void openSavedOnMap(String id) {
+        links.execute(() -> {
+            Intent map = null;
+            try { map = SavedPlaceLinks.openMap(this, id); }
+            catch (Exception ignored) { /* An invalid or removed pin is not opened. */ }
+            Intent target = map;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (target != null) startActivity(target);
+                else Toast.makeText(this, "这个地点已不在本机收藏中。", Toast.LENGTH_SHORT).show();
+            });
+        });
     }
 
     private void open(Class<? extends Activity> screen, View trigger) {
         if (screen == PlacesActivity.class) {
-            // Both "收藏地点" entries (overview stat and entry card) land
+            // Every "收藏地点" entry (overview stat, preview header) lands
             // here; open the saved-marks screen directly, not search
             // (issue #173). Search stays one tap away on that page.
             startActivity(new Intent(this, PlacesActivity.class)
@@ -302,14 +495,20 @@ public final class DeviceProfileActivity extends Activity {
             startActivity(new Intent(this, screen));
             return;
         }
-        trigger.setEnabled(false);
+        openNotes(null, trigger);
+    }
+
+    /** Notebook entry, optionally straight into one note (issue #64). */
+    private void openNotes(String noteId, View trigger) {
+        if (trigger != null) trigger.setEnabled(false);
         links.execute(() -> {
             Intent notes = new Intent(this, TravelNotesActivity.class);
+            if (noteId != null) notes.putExtra(TravelNotesActivity.EXTRA_OPEN_NOTE, noteId);
             try { TravelNotesActivity.withSavedPins(notes, SavedPlaceLinks.forNotebook(this)); }
             catch (Exception ignored) { /* Notebook still opens without pins. */ }
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                trigger.setEnabled(true);
+                if (trigger != null) trigger.setEnabled(true);
                 startActivityForResult(notes, NOTE_SCREEN);
             });
         });
