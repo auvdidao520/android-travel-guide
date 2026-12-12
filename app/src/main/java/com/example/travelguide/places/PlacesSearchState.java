@@ -33,6 +33,7 @@ final class PlacesSearchState {
 
     private int generation;
     private boolean destroyed;
+    private boolean loading;
 
     private PlacesSearchState(String city, String keyword, String category,
                               String committedCity, String committedKeyword,
@@ -99,7 +100,29 @@ final class PlacesSearchState {
 
     /** Start a query, superseding every earlier one; returns its token. */
     int beginQuery() {
+        loading = true;
         return ++generation;
+    }
+
+    /**
+     * The query carrying {@code token} settled: results rendered, an
+     * empty result, a failure, or a terminal state reached without a
+     * response (no key/consent/city). A superseded query settling
+     * does not settle the current one.
+     */
+    void finishQuery(int token) {
+        if (token == generation) loading = false;
+    }
+
+    /**
+     * Whether 从当前列表选地点排行程 may open. While a query is loading
+     * the displayed list has already been cleared, so opening the
+     * planner would claim there are no places to pick even though
+     * results are on their way (issue #246); only a settled empty
+     * result may say that.
+     */
+    boolean plannerEntryEnabled() {
+        return !loading;
     }
 
     /** Whether a response carrying {@code token} may still be rendered. */

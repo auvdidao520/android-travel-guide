@@ -66,7 +66,7 @@ public final class PlacesActivity extends Activity {
     private View controlsWrap;
     private EditText city, keyword;
     private TextView status;
-    private Button mapButton, searchButton, savedButton;
+    private Button mapButton, searchButton, savedButton, itineraryButton;
     private LinearLayout suggestions;
     private static final String SEARCH_PREFS = "place_search";
     private static final String SEARCH_HISTORY = "history";
@@ -195,7 +195,13 @@ public final class PlacesActivity extends Activity {
         mapButton.setTextSize(14);
         mapButton.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         weight(actions, mapButton);
-        Button itinerary = action("从当前列表选地点排行程", () -> {
+        itineraryButton = action("从当前列表选地点排行程", () -> {
+            // Belt and braces beside the disabled state: never open
+            // the planner on the cleared list mid-search (#246).
+            if (!pageState.plannerEntryEnabled()) {
+                notice("正在搜索", "等这次结果出来，再从当前列表选地点排行程。");
+                return;
+            }
             ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
             ArrayList<String> addresses = new ArrayList<>();
             List<ItineraryRoute.Stop> stops = new ArrayList<>();
@@ -208,8 +214,8 @@ public final class PlacesActivity extends Activity {
             }
             ItineraryActivity.chooseFrom(this, names, ids, addresses, stops);
         });
-        itinerary.setTextSize(14);
-        weight(actions, itinerary);
+        itineraryButton.setTextSize(14);
+        weight(actions, itineraryButton);
         LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(-1, -2);
         actionsParams.setMargins(dp(16), 0, dp(16), dp(12));
         page.addView(actions, actionsParams);
@@ -332,16 +338,19 @@ public final class PlacesActivity extends Activity {
         if (suggestions != null) suggestions.setVisibility(View.GONE);
         if (!AmapGate.hasConfiguredKey(this)) {
             status.setText("高德地点搜索未配置。");
+            settleQuery(token);
             return;
         }
         if (!sdkConsent()) {
             status.setText("启用高德后才能搜索真实地点。");
             results.addView(GlassDetails.emptyCard(this, "", "搜索会发送您输入的城市和关键词。",
                     "启用高德搜索", v -> askSearchConsent()), cardParams());
+            settleQuery(token);
             return;
         }
         if (wantedCity.isEmpty()) {
             status.setText("请输入城市");
+            settleQuery(token);
             return;
         }
         status.setText("正在搜索高德地点…");
@@ -350,16 +359,17 @@ public final class PlacesActivity extends Activity {
         query = work.submitSearch(() -> {
             try {
                 List<Place> places = PoiSearch.live(getApplicationContext(), wantedCategory, wantedCity, words);
-                deliver(token, () -> render(places, "高德搜索：" + wantedCity + " · " + wantedCategory.label));
+                deliver(token, () -> render(places, "高德搜索：" + wantedCity + " · " + wantedCategory.label, token));
             } catch (com.amap.api.services.core.AMapException error) {
-                deliver(token, () -> searchFailed("高德搜索失败（错误码 " + error.getErrorCode() + "）。"));
+                deliver(token, () -> searchFailed("高德搜索失败（错误码 " + error.getErrorCode() + "）。", token));
             } catch (Exception | LinkageError error) {
-                deliver(token, () -> searchFailed("无法读取高德搜索结果。请检查网络或配置。"));
+                deliver(token, () -> searchFailed("无法读取高德搜索结果。请检查网络或配置。", token));
             }
         });
     }
 
-    private void searchFailed(String reason) {
+    private void searchFailed(String reason, int token) {
+        settleQuery(token);
         results.removeAllViews();
         status.setText(reason);
         results.addView(GlassDetails.emptyCard(this, "", "本次没有拿到地点结果。",
@@ -371,7 +381,18 @@ public final class PlacesActivity extends Activity {
         displayed.clear();
         results.removeAllViews();
         mapButton.setEnabled(false);
-        return pageState.beginQuery();
+        int token = pageState.beginQuery();
+        // The list is cleared while results load: the planner entry
+        // must not open on zero candidates and claim there are no
+        // places to pick (#246). settleQuery re-enables it.
+        itineraryButton.setEnabled(pageState.plannerEntryEnabled());
+        return token;
+    }
+
+    /** The current query settled; the planner entry may open again. */
+    private void settleQuery(int token) {
+        pageState.finishQuery(token);
+        itineraryButton.setEnabled(pageState.plannerEntryEnabled());
     }
 
     private void deliver(int token, Runnable action) {
@@ -387,14 +408,15 @@ public final class PlacesActivity extends Activity {
         database.submit(() -> {
             try {
                 List<Place> marks = store.list();
-                deliver(token, () -> render(marks, "我的地图标记点 · 本账号"));
+                deliver(token, () -> render(marks, "我的地图标记点 · 本账号", token));
             } catch (Exception e) {
-                deliver(token, this::savedLoadFailed);
+                deliver(token, () -> savedLoadFailed(token));
             }
         });
     }
 
-    private void savedLoadFailed() {
+    private void savedLoadFailed(int token) {
+        settleQuery(token);
         // End the loading state like searchFailed() does: without this the
         // two skeleton cards stayed under the failure status, and the
         // selected saved tab is disabled, so there was no in-place retry
@@ -405,7 +427,8 @@ public final class PlacesActivity extends Activity {
                 "重试读取", v -> loadSaved()), cardParams());
     }
 
-    private void render(List<Place> places, String title) {
+    private void render(List<Place> places, String title, int token) {
+        settleQuery(token);
         // Drop the loading skeletons search()/loadSaved() put in results;
         // without this they stayed stacked above the real cards.
         results.removeAllViews();
