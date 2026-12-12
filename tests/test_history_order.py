@@ -152,8 +152,7 @@ class LoadedRangeSurvivesRecreation(unittest.TestCase):
         self.assertIn('listLoadedFrom(', refresh)
         # An import still reloads page one (#200): it clears the restored
         # boundary together with the loaded rows.
-        finish = re.search(r'private void finishTransfer\(.*?
-    }',
+        finish = re.search(r'private void finishTransfer\(.*?\n    }',
                            activity, re.S).group(0)
         self.assertIn('restoredOldestId = -1;', finish)
 
