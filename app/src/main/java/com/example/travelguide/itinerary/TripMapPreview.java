@@ -120,10 +120,35 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
      * consumes it, a recreated page must not resurrect the pre-edit order.
      */
     static boolean publishEdited(ItineraryRoute edit) {
+        return publishEdited(edit,false);
+    }
+
+    /**
+     * As {@link #publishEdited(ItineraryRoute)}, for a confirmed draft
+     * restored from saved state after the process was reclaimed (#238):
+     * the session recovered its stops and revision, but the in-process
+     * preview (and its road geometry) died with the old process. The
+     * edited order still goes to the map so the markers redraw; no road
+     * line, mode or duration is invented for geometry that is gone, and
+     * no receipt is persisted to make this work. Without a preview and
+     * without that confirmed-restored marker, nothing is published, so
+     * editing a draft that was never auto-drawn invents no map trip
+     * (#123).
+     */
+    static boolean publishEdited(ItineraryRoute edit,boolean restoredConfirmed) {
         TripMapPreview base=pending.get();
         if(base==null)base=retained.get();
-        if(base==null||base.route()==null||edit==null)return false;
-        TripMapPreview next=base.edited(edit);
+        if(edit==null)return false;
+        TripMapPreview next;
+        if(base!=null&&base.route()!=null){
+            next=base.edited(edit);
+        }else if(restoredConfirmed){
+            List<Leg> legs=new ArrayList<>();
+            List<ItineraryRoute.Stop> stops=edit.stops();
+            for(int i=0;i+1<stops.size();i++)
+                legs.add(new Leg(stops.get(i).id,stops.get(i+1).id,null,false));
+            next=new TripMapPreview(edit,List.of(),List.copyOf(legs));
+        }else return false;
         retained.set(next);
         publish(next);
         return true;
