@@ -535,6 +535,14 @@ jobs:
           java -cp "$classes" com.example.travelguide.accounts.PendingLogoutHostTest
       - name: Check logout wiring across recreation
         run: python3 tests/test_logout_rotation.py
+      - name: Check nickname save outcome survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/accounts/PendingNicknameSave.java \
+            tests/PendingNicknameSaveHostTest.java
+          java -cp "$classes" com.example.travelguide.accounts.PendingNicknameSaveHostTest
+          python3 tests/test_nickname_save_rotation.py
       - name: Check guest form draft survives recreation
         run: |
           classes="$(mktemp -d)"
