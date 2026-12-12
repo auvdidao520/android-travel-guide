@@ -25,6 +25,21 @@ class HistoryImportRotation(unittest.TestCase):
         self.assertNotIn('finishTransfer(status, imported)', import_copy,
                          'import outcome no longer goes only to the old instance')
 
+    def test_finished_import_releases_shared_transfer_state(self):
+        # Issue #616: importCopy occupies the shared mailbox, so
+        # every completion path must settle that token; clearing
+        # only the current page's flag left a reopened history page
+        # permanently busy. The outcome itself still travels via
+        # HistoryPendingImport exactly once.
+        import_copy = ACTIVITY[ACTIVITY.index('private void importCopy('):]
+        import_copy = import_copy[:import_copy.index('\n    /** Show the retained import outcome')]
+        self.assertIn('long transfer = TRANSFER.begin();', import_copy)
+        self.assertIn('TRANSFER.settle(transfer);', import_copy)
+        # Settle precedes completing the retained outcome, so the
+        # page woken by the outcome already sees the release.
+        self.assertLess(import_copy.index('TRANSFER.settle(transfer);'),
+                        import_copy.index('pending.complete('))
+
     def test_pending_import_rides_in_saved_state(self):
         self.assertIn('PENDING_HISTORY_IMPORT', ACTIVITY)
         save = ACTIVITY[ACTIVITY.index('protected void onSaveInstanceState('):]
