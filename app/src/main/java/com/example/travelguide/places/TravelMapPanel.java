@@ -675,9 +675,20 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     public void showTrip(com.example.travelguide.itinerary.TripMapPreview next) {
-        // A genuinely new draft starts folded; the same route (late
-        // road result, recreation redelivery) keeps the user's state.
-        if ((trip == null ? null : trip.route()) != (next == null ? null : next.route()))
+        // A genuinely new draft starts folded; the same draft keeps
+        // the user's state. Sameness is the draft revision, not the
+        // route instance: reordering stops inside one draft yields a
+        // new route object under the same revision and must not fold
+        // the bar (#469), and a late road result / recreation
+        // redelivery of the same route likewise keeps it. A preview
+        // with no revision is the same draft only when it is the
+        // very same route instance.
+        boolean sameDraft = trip != null && next != null
+            && (trip.route() == next.route()
+                || (trip.draftRevision() != null
+                    && trip.draftRevision().equals(next.draftRevision())));
+        if (!sameDraft && (trip != null || next != null)
+                && !(trip == null && next == null))
             tripBarExpanded = false;
         trip = next;
         tripPending = true;

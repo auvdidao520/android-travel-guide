@@ -1,7 +1,6 @@
 package com.example.travelguide.places;
 
 import android.content.Context;
-import android.net.Uri;
 import com.amap.api.services.core.AMapException;
 import com.amap.api.services.core.LatLonPoint;
 import com.amap.api.services.core.PoiItemV2;
@@ -12,7 +11,6 @@ import com.amap.api.services.poisearch.PoiResultV2;
 import com.amap.api.services.poisearch.PoiSearchV2;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 final class PoiSearch {
     enum Category {
@@ -39,29 +37,31 @@ final class PoiSearch {
             if (id == null || id.trim().isEmpty() || name.isEmpty()) continue;
             LatLonPoint point = p.getLatLonPoint();
             Business business = p.getBusiness();
-            String photo = photoUrl(p.getPhotos());
+            List<String> photos = photoUrls(p.getPhotos());
             String hours = business == null ? "" :
                     first(clean(business.getOpentimeToday()), clean(business.getOpentimeWeek()));
             String cost = category == Category.SIGHT || business == null ? "" : clean(business.getCost());
             results.add(new Place(id, category.label, name, "", clean(p.getSnippet()),
-                    clean(p.getTypeDes()), hours, cost, "", photo,
+                    clean(p.getTypeDes()), hours, cost, "", photos,
                     point == null ? Double.NaN : point.getLongitude(),
                     point == null ? Double.NaN : point.getLatitude(), false));
         }
         return results;
     }
 
-    private static String photoUrl(List<Photo> photos) {
-        if (photos == null) return "";
-        for (Photo photo : photos) {
-            if (photo == null) continue;
-            String candidate = clean(photo.getUrl());
-            Uri uri = Uri.parse(candidate);
-            String host = clean(uri.getHost()).toLowerCase(Locale.ROOT);
-            if ("https".equalsIgnoreCase(uri.getScheme()) && (host.equals("amap.com") || host.endsWith(".amap.com")
-                    || host.equals("autonavi.com") || host.endsWith(".autonavi.com"))) return candidate;
+    /**
+     * Every compliant photo candidate the search carried (#454), in
+     * order -- not just the first, so the detail can fall through to
+     * the next when the first is dead. Same HTTPS Amap/Autonavi
+     * source rule as before, applied in PlacePhotoOutcome.
+     */
+    private static List<String> photoUrls(List<Photo> photos) {
+        List<String> urls = new ArrayList<>();
+        if (photos != null) {
+            for (Photo photo : photos)
+                if (photo != null) urls.add(clean(photo.getUrl()));
         }
-        return "";
+        return PlacePhotoOutcome.candidates(urls);
     }
 
     private static String clean(String value) { return value == null ? "" : value.trim(); }
