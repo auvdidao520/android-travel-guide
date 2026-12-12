@@ -169,15 +169,24 @@ final class PlanTripClient {
      * awaiting, never a terminal invalid reply (#168); only a damaged
      * 200 draft body is {@code INVALID_REPLY}.
      */
-    Draft poll(ItineraryRoute route, String authorization, long deadline,
+    /** One status poll's outcome: the draft, or null while awaiting
+     *  with the 202's advertised Retry-After pacing the next poll
+     *  of the same receipt (#456); 0 means no usable hint. */
+    record Poll(Draft draft, int retryAfterMs) {}
+
+    Poll poll(ItineraryRoute route, String authorization, long deadline,
             Consumer<String> progress) throws IOException {
         try {
-            JSONObject result = call(status,authorization,null,deadline,progress);
-            return result == null ? null : parse(result,route);
+            Reply reply = call(status,authorization,null,deadline,progress);
+            return new Poll(reply.json == null ? null : parse(reply.json,route),
+                reply.retryAfterMs);
         } catch (JSONException | StackOverflowError e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REPLY,200);
         }
     }
+
+    /** A 200/202 reply body; retryAfterMs only on a waiting 202 poll. */
+    private record Reply(JSONObject json, int retryAfterMs) {}
 
     private JSONObject call(URL url, String authorization, byte[] body, long deadline, Consumer<String> progress)
             throws IOException, JSONException {
