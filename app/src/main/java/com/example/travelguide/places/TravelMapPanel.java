@@ -98,6 +98,10 @@ public final class TravelMapPanel extends FrameLayout {
     private View header;
     private AlertDialog dialog;
     private boolean resumed, destroyed, ready;
+    // The panel now on screen, so an import finishing on a panel
+    // destroyed by rotation can hand its outcome to its successor
+    // instead of dropping it (#350). Weak: never keeps a panel alive.
+    private static java.lang.ref.WeakReference<TravelMapPanel> currentPanel;
 
     public TravelMapPanel(Activity host, Bundle savedState) {
         super(host);
@@ -110,6 +114,7 @@ public final class TravelMapPanel extends FrameLayout {
         tripCamera = new TripCameraState(trip == null ? null : trip.route(),
             savedState != null && savedState.getBoolean(TRIP_CAMERA_USER_MOVED));
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
+        currentPanel = new java.lang.ref.WeakReference<>(this);
         locator = new HomeLocation(host);
         mapSurface = new FrameLayout(host);
         mapSurface.setBackground(TravelUi.mapBackdrop());
@@ -365,6 +370,7 @@ public final class TravelMapPanel extends FrameLayout {
 
     public void resumeMap() {
         resumed = true;
+        currentPanel = new java.lang.ref.WeakReference<>(this);
         // A new plan/selection clear()ed the retained trip while this
         // panel was away: drop the old draft's numbered markers and lines
         // instead of presenting them as the current draft (#199). Only the
@@ -377,6 +383,10 @@ public final class TravelMapPanel extends FrameLayout {
             removeTripOverlays();
         }
         refreshPins();
+        // An import that finished on the pre-rotation panel left its
+        // outcome here; show it and refresh once, without re-importing
+        // or making the user leave and return (#350).
+        consumeImportOutcome();
         // A recreated panel picks up the retained edited trip; its changed
         // legs still need their fresh roads queried (#123).
         queryPendingRoads(trip);
@@ -420,6 +430,7 @@ public final class TravelMapPanel extends FrameLayout {
 
     public void destroyMap() {
         destroyed = true;
+        if (currentPanel != null && currentPanel.get() == this) currentPanel = null;
         locator.cancel();
         dismissDialog();
         pinIo.execute(pinStore::close);
@@ -926,36 +937,51 @@ public final class TravelMapPanel extends FrameLayout {
                 incoming = MapPinCodec.read(in);
             }
         } catch (MapPinCodec.InvalidFile error) {
-            host.runOnUiThread(() -> {
-                if (!active()) return;
-                importButton.setEnabled(true);
-                toast("未导入：" + error.getMessage());
-            });
+            deliverImportOutcome(false, "未导入：" + error.getMessage());
             return;
         } catch (IOException | RuntimeException error) {
-            host.runOnUiThread(() -> {
-                if (!active()) return;
-                importButton.setEnabled(true);
-                toast("未导入：无法访问文件");
-            });
+            deliverImportOutcome(false, "未导入：无法访问文件");
             return;
         }
         try {
             int count = pinStore.saveAll(incoming);
-            host.runOnUiThread(() -> {
-                if (!active()) return;
-                importButton.setEnabled(true);
-                togglePins(true);
-                toast("新增 " + count + " 个，已存在 " + (incoming.size() - count) + " 个");
-                refreshPins();
-            });
+            deliverImportOutcome(true,
+                    "新增 " + count + " 个，已存在 " + (incoming.size() - count) + " 个");
         } catch (Exception error) {
-            host.runOnUiThread(() -> {
-                if (!active()) return;
-                importButton.setEnabled(true);
-                toast("未导入：保存标记失败");
-            });
+            deliverImportOutcome(false, "未导入：保存标记失败");
         }
+    }
+
+    /**
+     * Shows an import outcome on this panel if it is still the live
+     * one; if rotation destroyed it mid-import, hands the outcome to
+     * the successor panel (or leaves it for that panel's resume)
+     * instead of dropping it with the old callback (#350).
+     */
+    private void deliverImportOutcome(boolean success, String message) {
+        host.runOnUiThread(() -> {
+            if (active()) {
+                applyImportOutcome(success, message);
+                return;
+            }
+            TravelPinStatus.postImportOutcome(success, message);
+            TravelMapPanel current = currentPanel == null ? null : currentPanel.get();
+            if (current != null && current != this)
+                current.host.runOnUiThread(current::consumeImportOutcome);
+        });
+    }
+
+    private void consumeImportOutcome() {
+        if (!active()) return;
+        TravelPinStatus.ImportOutcome outcome = TravelPinStatus.consumeImportOutcome();
+        if (outcome != null) applyImportOutcome(outcome.success, outcome.message);
+    }
+
+    private void applyImportOutcome(boolean success, String message) {
+        importButton.setEnabled(true);
+        if (success) togglePins(true);
+        toast(message);
+        if (success) refreshPins();
     }
 
     /** Translucent glass pill with specular edge; ripple kept over the material. */
