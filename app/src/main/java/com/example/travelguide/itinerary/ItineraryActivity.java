@@ -563,7 +563,13 @@ public final class ItineraryActivity extends Activity {
     }
 
     private static String planFailure(OvsaClient.Failure failure, boolean receipt) {
-        if (receipt && failure.status == 404) return "找不到上次回执，无法确认任务结果。未重新发送。";
+        // A missing planning endpoint (#252) is not a missing receipt:
+        // nothing was accepted, so point at the service, not the ticket.
+        if (failure.problem == OvsaClient.Problem.ENDPOINT_NOT_FOUND)
+            return "行程服务没有提供规划接口，请检查服务地址。未重新发送。";
+        if (failure.problem == OvsaClient.Problem.RECEIPT_UNKNOWN
+                || (receipt && failure.status == 404))
+            return "找不到上次回执，无法确认任务结果。未重新发送。";
         switch (failure.problem) {
             case BUSY: return "行程服务正忙，稍后再试。";
             case TIMED_OUT: return receipt ? "等待已超时，任务可能仍在执行。未重新发送。" : "这次规划超时了。";
