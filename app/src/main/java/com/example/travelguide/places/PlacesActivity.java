@@ -59,6 +59,7 @@ public final class PlacesActivity extends Activity {
     private static final String STATE_COMMITTED_CATEGORY = "places_committed_category";
     private static final String STATE_SAVED = "places_saved";
     private static final String STATE_PICKER_SELECTION = "places_picker_selection";
+    private static final String STATE_DETAIL_PLACE = "places_detail_place";
     private Future<?> query;
     private Future<?> photoQuery;
     private boolean saved;
@@ -84,6 +85,10 @@ public final class PlacesActivity extends Activity {
     private final PlaceSaveMailbox.Listener<Place> saveListener =
         this::handlePlaceSaveOutcome;
     private String accountId;
+    /** Place whose detail dialog is open, saved across recreation
+     *  so rotation reopens it instead of dropping to the list
+     *  (#689); cleared when the user closes the detail. */
+    private Place openDetail;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -115,6 +120,20 @@ public final class PlacesActivity extends Activity {
             ArrayList<String> restoredSelection =
                 state.getStringArrayList(STATE_PICKER_SELECTION);
             if (restoredSelection != null) pickerSelection.addAll(restoredSelection);
+        }
+        // The detail open at rotation time rides the saved state
+        // (#689): parse it now, reopen it once the page is built.
+        // A place that no longer parses falls back to the list
+        // with an explanation, never a silent close.
+        Place restoredDetail = null;
+        boolean detailUnavailable = false;
+        if (state != null && state.containsKey(STATE_DETAIL_PLACE)) {
+            try {
+                restoredDetail = Place.fromSaved(new org.json.JSONObject(
+                    state.getString(STATE_DETAIL_PLACE)));
+            } catch (Exception unrestorable) {
+                detailUnavailable = true;
+            }
         }
         accountId = account;
         store = new PlaceStore(getApplicationContext(), account);
@@ -264,6 +283,13 @@ public final class PlacesActivity extends Activity {
         if (pageState.saved) loadSaved();
         else if (state != null) searchCommitted(false);
         else search();
+        // Reopen the detail rotation interrupted (#689), over the
+        // reloading list; its data travelled in the saved state,
+        // so it does not wait for the list outcome.
+        if (restoredDetail != null) details(restoredDetail);
+        else if (detailUnavailable)
+            notice("地点详情无法恢复",
+                "转屏前的地点详情已不可用，已回到地点列表。");
     }
 
     @Override protected void onResume() {
@@ -291,6 +317,15 @@ public final class PlacesActivity extends Activity {
             out.putBoolean(STATE_SAVED, saved);
         }
         out.putStringArrayList(STATE_PICKER_SELECTION, new ArrayList<>(pickerSelection));
+        if (openDetail != null) {
+            try {
+                out.putString(STATE_DETAIL_PLACE, openDetail.json().toString());
+            } catch (Exception unserializable) {
+                // Empty marker: recreation explains the fallback
+                // instead of silently dropping the detail (#689).
+                out.putString(STATE_DETAIL_PLACE, "");
+            }
+        }
         super.onSaveInstanceState(out);
     }
 
@@ -540,6 +575,7 @@ public final class PlacesActivity extends Activity {
     }
 
     private void details(Place place) {
+        openDetail = place;
         photoQuery = null;
         LinearLayout detail = column();
         detail.setPadding(dp(20), dp(10), dp(20), dp(12));
@@ -583,6 +619,11 @@ public final class PlacesActivity extends Activity {
         Future<?> openedPhoto = photoQuery;
         alert.setOnDismissListener(d -> {
             if (openedPhoto != null) openedPhoto.cancel(true);
+            // A user close stays closed across recreation; the
+            // dismiss caused by rotation itself must not clear
+            // the detail being restored (#689).
+            if (!isChangingConfigurations() && openDetail == place)
+                openDetail = null;
         });
         alert.setOnShowListener(d -> {
             Button locate = alert.getButton(AlertDialog.BUTTON_NEUTRAL);

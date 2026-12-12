@@ -801,6 +801,8 @@ jobs:
         run: python3 tests/test_note_list_browsing_anchor_rotation.py
       - name: Check pending notes restore survives second rotation
         run: python3 tests/test_note_list_anchor_pending_restore.py
+      - name: Check open place detail survives rotation
+        run: python3 tests/test_place_detail_rotation_restore.py
       - name: Check day date picker reseeds past system year cap
         run: python3 tests/test_day_date_picker_reseed.py
       - name: Build and lint
