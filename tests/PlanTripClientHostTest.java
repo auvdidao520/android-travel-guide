@@ -675,6 +675,9 @@ final class PlanTripClientHostTest {
                     failure.compareAndSet(null, error);
                 }
             });
+            // Daemon: a failed assertion must end the JVM at once, not wait
+            // out the request deadline in a surviving polling thread.
+            oldPage.setDaemon(true);
             oldPage.start();
             long waitDeadline = System.currentTimeMillis() + 15_000;
             while (gets.get() < 1 && System.currentTimeMillis() < waitDeadline) Thread.sleep(25);
@@ -691,6 +694,7 @@ final class PlanTripClientHostTest {
                     failure.compareAndSet(null, error);
                 }
             });
+            newPage.setDaemon(true);
             newPage.start();
             waitDeadline = System.currentTimeMillis() + 15_000;
             while (!"t1 started".equals(request.stage())

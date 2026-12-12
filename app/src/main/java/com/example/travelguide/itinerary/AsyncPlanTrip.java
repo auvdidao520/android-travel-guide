@@ -58,10 +58,8 @@ final class AsyncPlanTrip {
             PlanTripClient.Draft draft;
             int waitMs = 2_000;
             try {
-                draft = client.poll(selected, authorization, deadline, stage -> {
-                    this.stage = stage;
-                    progress.accept(stage);
-                });
+                draft = client.poll(selected, authorization, deadline,
+                    stage -> reportStage(stage, progress));
             } catch (OvsaClient.Failure terminal) {
                 // A received HTTP status with an explicit outcome
                 // (cancelled, failed, invalid reply) is the receipt's
@@ -112,14 +110,34 @@ final class AsyncPlanTrip {
         if (!active.getAsBoolean()) return false;
         started = true;
         try {
-            return client.submit(selected, goal, authorization, deadline, stage -> {
-                this.stage = stage;
-                progress.accept(stage);
-            });
+            return client.submit(selected, goal, authorization, deadline,
+                stage -> reportStage(stage, progress));
         } catch (IOException failure) {
             submitFailure = failure;
             throw failure;
         }
+    }
+
+    // Stage reports only ever advance (#175). After rotation the recreated
+    // page can see "started" while the destroyed page's earlier GET is
+    // still in flight; when that stale reply finally reports "created" it
+    // must neither move the shared stage backwards nor reach the page as
+    // progress. Serialized so concurrent submit/poll callbacks compare and
+    // forward in one order; reentrant under startOnce's monitor.
+    private synchronized void reportStage(String next, Consumer<String> progress) {
+        if (stageRank(next) < stageRank(stage)) return;
+        stage = next;
+        progress.accept(next);
+    }
+
+    // The native-task stage vocabulary is "t<id> created|started"
+    // (PlanTripClient). Anything unrecognized ranks below both, so it can
+    // be a first report but never overwrites a known stage.
+    private static int stageRank(String value) {
+        if (value == null) return -1;
+        if (value.endsWith(" started")) return 1;
+        if (value.endsWith(" created")) return 0;
+        return -1;
     }
 
     private void pause() throws InterruptedException, OvsaClient.Failure {
