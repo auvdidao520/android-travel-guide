@@ -102,8 +102,8 @@ final class AsyncPlanTrip {
             // The other owner's poll may have settled this receipt
             // while this one was still waiting: serve that one
             // terminal outcome instead of polling again.
-            PlanTripClient.Draft settled = settledDraft();
-            if (settled != null) return settled;
+            PlanTripClient.Draft settledNow = settledDraft();
+            if (settledNow != null) return settledNow;
             if (!active.getAsBoolean()) return null;
             PlanTripClient.Draft done = pause(waitMs);
             if (done != null) return done;
