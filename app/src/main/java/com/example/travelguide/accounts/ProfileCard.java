@@ -14,15 +14,34 @@ public final class ProfileCard {
     /** Default-avatar glyph shown when there is no photo. */
     public final String glyph;
     public final boolean showPhoto;
+    /** Account read failed; distinct from a confirmed signed-out state (#235). */
+    public final boolean unavailable;
 
     private ProfileCard(boolean signedIn, String title, String subtitle,
                         String action, String glyph, boolean showPhoto) {
+        this(signedIn, title, subtitle, action, glyph, showPhoto, false);
+    }
+
+    private ProfileCard(boolean signedIn, String title, String subtitle,
+                        String action, String glyph, boolean showPhoto,
+                        boolean unavailable) {
         this.signedIn = signedIn;
         this.title = title;
         this.subtitle = subtitle;
         this.action = action;
         this.glyph = glyph;
         this.showPhoto = showPhoto;
+        this.unavailable = unavailable;
+    }
+
+    /**
+     * The account store could not be read (#235). Never presented as
+     * 未登录： a still-valid local session must not look logged out, and
+     * no previous nickname/avatar is carried into this state.
+     */
+    public static ProfileCard unavailable() {
+        return new ProfileCard(false, "账号暂时无法读取",
+                "本机账号未退出，请稍后重试。", "重试", "旅", false, true);
     }
 
     /**
