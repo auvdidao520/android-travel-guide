@@ -222,13 +222,13 @@ final class RouteEstimateHostTest {
         // are the same leg; moved coordinates are not.
         var reparsed = new RouteEstimate();
         var bcAgain = reparsed.begin(bc);
-        var freshB = new ItineraryRoute.Stop("B", "乙", b.longitude, b.latitude);
+        var rereadB = new ItineraryRoute.Stop("B", "乙", b.longitude, b.latitude);
         var freshC = new ItineraryRoute.Stop("C", "丙", c.longitude, c.latitude);
-        check(reparsed.retainLegs(List.of(new RouteEstimate.Segment(freshB, freshC)))
+        check(reparsed.retainLegs(List.of(new RouteEstimate.Segment(rereadB, freshC)))
                 .isEmpty() && reparsed.finish(bcAgain, WALK, seconds(420)),
             "issue 568: same id/coordinate endpoints survive re-parse");
         var movedC = new ItineraryRoute.Stop("C", "丙", c.longitude + 0.01, c.latitude);
-        check(reparsed.retainLegs(List.of(new RouteEstimate.Segment(freshB, movedC)))
+        check(reparsed.retainLegs(List.of(new RouteEstimate.Segment(rereadB, movedC)))
                 .equals(List.of(bcAgain)),
             "issue 568: moved endpoint drops the query");
 
@@ -241,28 +241,28 @@ final class RouteEstimateHostTest {
         // newer query's road line while its duration stays shown.
         var reread = new RouteEstimate();
         var firstLeg = reread.begin(ab);
-        var freshA = new ItineraryRoute.Stop("A", "甲", a.longitude, a.latitude);
-        var freshB = new ItineraryRoute.Stop("B", "乙", b.longitude, b.latitude);
-        var freshAb = new RouteEstimate.Segment(freshA, freshB);
-        check(reread.retainLegs(List.of(freshAb)).isEmpty(),
+        var rereadA = new ItineraryRoute.Stop("A", "甲", a.longitude, a.latitude);
+        var rereadB = new ItineraryRoute.Stop("B", "乙", b.longitude, b.latitude);
+        var rereadAb = new RouteEstimate.Segment(rereadA, rereadB);
+        check(reread.retainLegs(List.of(rereadAb)).isEmpty(),
             "issue 620: unchanged leg query survives the storage re-read");
-        check(reread.begin(freshAb) == null,
+        check(reread.begin(rereadAb) == null,
             "issue 620: same directed endpoints cannot be queried twice in flight");
         check(reread.finish(firstLeg, WALK, seconds(420)) && reread.pending(),
             "issue 620: the retained query still lands its walk result");
-        check(reread.begin(freshAb) == null,
+        check(reread.begin(rereadAb) == null,
             "issue 620: a half-settled leg still bars a duplicate query");
         check(reread.finish(firstLeg, DRIVE, RouteEstimate.UNAVAILABLE)
                 && !reread.pending(),
             "issue 620: retained query settles both modes");
-        var freshRetry = reread.begin(freshAb);
-        check(freshRetry != null && freshRetry != firstLeg,
+        var rereadRetry = reread.begin(rereadAb);
+        check(rereadRetry != null && rereadRetry != firstLeg,
             "issue 620: a settled leg can be queried again under fresh stops");
         check(!reread.finish(firstLeg, WALK, seconds(60)),
             "issue 620: superseded query cannot overwrite the retry");
         // Direction still matters: B->A is a different leg.
-        var freshBa = new RouteEstimate.Segment(freshB, freshA);
-        check(reread.begin(freshBa) != null,
+        var rereadBa = new RouteEstimate.Segment(rereadB, rereadA);
+        check(reread.begin(rereadBa) != null,
             "issue 620: the reverse leg is its own query");
 
         System.out.println("PASS_ROUTE_ESTIMATE " + assertions + " assertions");
