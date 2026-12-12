@@ -297,6 +297,14 @@ jobs:
             tests/PlannerEntryHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.PlannerEntryHostTest
+      - name: Check planner blank input stops in composer
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/PlannerInput.java \
+            tests/PlannerInputHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.PlannerInputHostTest
+          python3 tests/test_planner_blank_input.py
       - name: Check OVSA client contract
         run: |
           json_jar="$(mktemp -d)/json-20240303.jar"
