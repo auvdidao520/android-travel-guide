@@ -26,14 +26,22 @@ final class NoteTransfer {
     }
 
     void importFrom(Uri source) throws IOException {
-        try (InputStream input = app.getContentResolver().openInputStream(source)) {
-            if (input == null) throw new IOException("无法打开游记。");
-            importFrom(input);
-        }
+        InputStream input = app.getContentResolver().openInputStream(source);
+        if (input == null) throw new IOException("无法打开游记。");
+        // Read and close the provider stream completely before
+        // committing (#399): a close() failure after a complete,
+        // validated read is cleanup noise, and must never surface
+        // after saveReceived() as a false "未能导入" that invites a
+        // duplicate retry. A genuine read failure still throws here,
+        // before anything is saved.
+        saveReceived(NoteExchange.readAndClose(input));
     }
 
     void importFrom(InputStream input) throws IOException {
-        NoteExchange.Payload data = NoteExchange.read(input);
+        saveReceived(NoteExchange.read(input));
+    }
+
+    private void saveReceived(NoteExchange.Payload data) throws IOException {
         try (NotesStore store = new NotesStore(app)) {
             store.saveReceived(data.content, data.place,
                     index -> decode(data.photo(index)));
