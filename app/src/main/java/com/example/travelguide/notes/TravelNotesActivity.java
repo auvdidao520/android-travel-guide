@@ -788,27 +788,36 @@ public final class TravelNotesActivity extends Activity {
             int rejected = 0;
             int duplicateCount = 0;
             try (NotesStore store = new NotesStore(getApplicationContext())) {
+                // Content fingerprints already in the draft, so a
+                // re-picked source file is recognised by its copy
+                // (#220); kept copies join the set as they land.
+                java.util.HashSet<String> presentPrints = new java.util.HashSet<>();
+                for (String id : alreadyInDraft) {
+                    String print = store.photoFingerprint(id);
+                    if (print != null && !print.trim().isEmpty()) presentPrints.add(print);
+                }
                 for (String uri : pending.uris) {
-                    // Slots are spent by successes only (#217): keep
-                    // trying fallbacks after a read failure, stop as
-                    // soon as the free slots are actually filled.
+                    // Slots are spent only by photos that will actually
+                    // attach: keep trying fallbacks after a read
+                    // failure (#217) and after a duplicate (#352),
+                    // stop as soon as the free slots are filled.
                     if (pending.full(added.size())) break;
+                    String copy;
                     try {
-                        added.add(store.importPhoto(Uri.parse(uri)));
+                        copy = store.importPhoto(Uri.parse(uri));
                     } catch (IOException | RuntimeException e) {
                         rejected++;
+                        continue;
                     }
+                    String print = store.photoFingerprint(copy);
+                    if (PendingPhotoImport.alreadyPresent(presentPrints, print)) {
+                        duplicateCount++;
+                        store.cleanupPhotos(java.util.Collections.singletonList(copy));
+                        continue;
+                    }
+                    if (print != null && !print.trim().isEmpty()) presentPrints.add(print);
+                    added.add(copy);
                 }
-                ArrayList<String> draftPrints = new ArrayList<>();
-                for (String id : alreadyInDraft) draftPrints.add(store.photoFingerprint(id));
-                ArrayList<String> addedPrints = new ArrayList<>();
-                for (String id : added) addedPrints.add(store.photoFingerprint(id));
-                PendingPhotoImport.ContentDedup dedup =
-                        PendingPhotoImport.dropAlreadyInDraft(draftPrints, added, addedPrints);
-                duplicateCount = dedup.duplicates.size();
-                store.cleanupPhotos(dedup.duplicates);
-                added.clear();
-                added.addAll(dedup.kept);
             } catch (RuntimeException e) {
                 rejected++;
             }
