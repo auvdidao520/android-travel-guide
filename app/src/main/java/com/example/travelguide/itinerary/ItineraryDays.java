@@ -218,10 +218,15 @@ final class ItineraryDays {
             // Removing a day before the visited one shifts its index without
             // moving the stop. Only days holding no visited stop can disappear
             // (empty, or emptied of unvisited stops), so the shift must be
-            // explained by such days; and a day must actually be gone, unless
-            // the visited day kept its name (empty removed, another appended).
-            // Without a date nothing pins the visited day's identity, so only
-            // truly empty days may explain the shift: a non-empty earlier day
+            // explained by such days. A preserved date pins the visited
+            // day's identity by itself: removing a blank day before it,
+            // renaming it and appending a new blank day restores the day
+            // count without moving the stop or changing its date (#365),
+            // and a genuine move into an earlier dated day already fails
+            // the date check above at the step it is attempted. Without a
+            // date the name is the only identity pin, so only truly empty
+            // days may explain the shift and a day must actually be gone
+            // unless the visited day kept its name: a non-empty earlier day
             // vanishing means the visited stop was merged into another day
             // (e.g. restoring the single day), not merely re-indexed.
             // Anything else is the stop landing in a different day.
@@ -232,7 +237,8 @@ final class ItineraryDays {
             }
             if (after > before || before - after > removable
                     || (was.date == null && before - after > empty)
-                    || (days.size() >= original.days.size() && !now.name.equals(was.name))) return false;
+                    || (was.date == null && days.size() >= original.days.size()
+                        && !now.name.equals(was.name))) return false;
         }
         return true;
     }
