@@ -53,7 +53,7 @@ public final class ItineraryRouteActivity extends Activity {
     // ItineraryEstimatePanel queries; absent legs show "—", never an estimate.
     private final Map<String, RouteEstimate.Result> legWalk = new HashMap<>();
     private final Map<String, RouteEstimate.Result> legDrive = new HashMap<>();
-    private String queryingLeg;
+    private final Set<String> queryingLegs = new java.util.HashSet<>();
     private long id;
     private boolean saving;
     // A saved day layout freezes route_json (DB trigger); the page must enter
@@ -154,9 +154,10 @@ public final class ItineraryRouteActivity extends Activity {
         estimate = new ItineraryEstimatePanel(this, body, new ItineraryEstimatePanel.RoadListener() {
             @Override public void onRouteQuery(RouteEstimate.Segment segment) {
                 map.onRouteQuery(segment);
-                queryingLeg = legKey(segment.from(), segment.to());
-                legWalk.remove(queryingLeg);
-                legDrive.remove(queryingLeg);
+                String key = legKey(segment.from(), segment.to());
+                queryingLegs.add(key);
+                legWalk.remove(key);
+                legDrive.remove(key);
                 if (route != null && entry != null) render();
             }
             @Override public void onRoadResult(RouteEstimate.Segment segment,
@@ -164,14 +165,14 @@ public final class ItineraryRouteActivity extends Activity {
                 map.onRoadResult(segment, mode, result);
                 String key = legKey(segment.from(), segment.to());
                 (mode == RouteEstimate.Mode.WALK ? legWalk : legDrive).put(key, result);
-                if (legWalk.containsKey(key) && legDrive.containsKey(key)) queryingLeg = null;
+                if (legWalk.containsKey(key) && legDrive.containsKey(key)) queryingLegs.remove(key);
                 if (route != null && entry != null) render();
             }
             @Override public void onInvalidate() {
                 map.onInvalidate();
                 legWalk.clear();
                 legDrive.clear();
-                queryingLeg = null;
+                queryingLegs.clear();
             }
         });
         rows = TravelUi.column(this);
@@ -410,7 +411,7 @@ public final class ItineraryRouteActivity extends Activity {
     private String legDuration(Map<String, RouteEstimate.Result> legs, String key) {
         RouteEstimate.Result result = legs.get(key);
         if (result != null) return RouteEstimate.duration(result);
-        return key.equals(queryingLeg) ? RouteEstimate.duration(null) : "—";
+        return queryingLegs.contains(key) ? RouteEstimate.duration(null) : "—";
     }
 
     private void renderProgress(ItineraryVisitProgress progress, boolean dirty) {
