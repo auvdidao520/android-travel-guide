@@ -112,7 +112,7 @@ class ImportRefresh(unittest.TestCase):
         # reloads the date-ordered first page.
         activity = (SOURCE.parent / 'ItineraryHistoryActivity.java').read_text(
             encoding='utf-8')
-        finish = re.search(r'private void finishTransfer\(.*?\n    }',
+        finish = re.search(r'private void deliverTransfer\(.*?\n    }',
                            activity, re.S).group(0)
         self.assertIn('shown = null;', finish)
         self.assertLess(finish.index('shown = null;'), finish.index('refresh()'))
@@ -152,7 +152,7 @@ class LoadedRangeSurvivesRecreation(unittest.TestCase):
         self.assertIn('listLoadedFrom(', refresh)
         # An import still reloads page one (#200): it clears the restored
         # boundary together with the loaded rows.
-        finish = re.search(r'private void finishTransfer\(.*?\n    }',
+        finish = re.search(r'private void deliverTransfer\(.*?\n    }',
                            activity, re.S).group(0)
         self.assertIn('restoredOldestId = -1;', finish)
 
