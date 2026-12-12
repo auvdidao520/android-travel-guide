@@ -7,6 +7,13 @@ package com.example.travelguide.places;
  * the camera away from the user's position. The same-draft redraw may
  * update polylines but must not move a camera the user positioned;
  * a genuinely new trip still frames its route.
+ *
+ * Regression for issue #244: finger drag/pinch/double-tap on the map
+ * itself never reached this state, so a late same-draft road result
+ * re-framed the trip over the area the user had dragged to. Map touch
+ * actions that move the camera (drag, second finger for pinch) and a
+ * double-tap zoom must claim the camera like 我的位置 does; a plain
+ * tap (down/up, long-press pin drop) must not.
  */
 public final class TripCameraStateHostTest {
     private static int cases;
@@ -64,6 +71,53 @@ public final class TripCameraStateHostTest {
         equal(false, rotated.frameTripOnDraw());
         rotated.tripShown(edited);
         equal(true, rotated.frameTripOnDraw());
+        cases++;
+
+        // Issue #244: dragging the map claims the camera for the
+        // current draft; the late same-draft road result keeps it.
+        // MotionEvent action values: DOWN=0, UP=1, MOVE=2, CANCEL=3,
+        // POINTER_DOWN=5.
+        TripCameraState dragged = new TripCameraState(null, false);
+        dragged.tripShown(draft);
+        equal(true, dragged.frameTripOnDraw());
+        equal(false, dragged.touchAction(0));
+        equal(true, dragged.frameTripOnDraw());
+        equal(true, dragged.touchAction(2));
+        dragged.tripShown(draft);
+        equal(false, dragged.frameTripOnDraw());
+        cases++;
+
+        // Pinch starts with a second finger down: that claims too,
+        // even before any MOVE arrives.
+        TripCameraState pinched = new TripCameraState(null, false);
+        pinched.tripShown(draft);
+        equal(true, pinched.touchAction(5));
+        pinched.tripShown(draft);
+        equal(false, pinched.frameTripOnDraw());
+        cases++;
+
+        // Double-tap zooms the map, so it claims the camera as well.
+        TripCameraState doubleTapped = new TripCameraState(null, false);
+        doubleTapped.tripShown(draft);
+        doubleTapped.doubleTapZoom();
+        doubleTapped.tripShown(draft);
+        equal(false, doubleTapped.frameTripOnDraw());
+        cases++;
+
+        // A plain tap / long-press (down then up, no move) does not
+        // move the camera and must not block framing the trip.
+        TripCameraState tapped = new TripCameraState(null, false);
+        tapped.tripShown(draft);
+        equal(false, tapped.touchAction(0));
+        equal(false, tapped.touchAction(1));
+        equal(false, tapped.touchAction(3));
+        tapped.tripShown(draft);
+        equal(true, tapped.frameTripOnDraw());
+        cases++;
+
+        // A gesture on the old trip does not block framing a new one.
+        dragged.tripShown(edited);
+        equal(true, dragged.frameTripOnDraw());
         cases++;
 
         System.out.println("TripCameraStateHostTest: " + cases + " cases passed");

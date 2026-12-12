@@ -8,8 +8,9 @@ package com.example.travelguide.places;
  * <p>A trip is identified by its route instance: a late road result
  * for the same edited draft republishes the same route, while a new
  * trip or a fresh edit arrives as a new route. Once the user has
- * positioned the camera for the current route (我的位置, or focusing a
- * saved pin), a same-route redraw updates markers and polylines only
+ * positioned the camera for the current route (我的位置, focusing a
+ * saved pin, or dragging/pinching/double-tapping the map itself), a
+ * same-route redraw updates markers and polylines only
  * and never pulls the camera back to the trip (issue #198). Showing a
  * different route resets that protection so the new trip still frames
  * its route. The flag is saved with the map state, so rotation keeps
@@ -36,6 +37,31 @@ final class TripCameraState {
     /** The user positioned the camera for the current route. */
     void userMovedCamera() {
         userMoved = true;
+    }
+
+    // MotionEvent masked-action values, mirrored so this state stays
+    // pure Java: only actions that move the camera claim it. A drag
+    // (MOVE) and a second finger landing for pinch/rotate
+    // (POINTER_DOWN) claim; a plain tap or long-press pin drop
+    // (DOWN/UP/CANCEL, no move) does not (issue #244).
+    private static final int ACTION_MOVE = 2;
+    private static final int ACTION_POINTER_DOWN = 5;
+
+    /**
+     * A touch action on the map surface.
+     *
+     * @return whether this action claimed the camera for the user
+     */
+    boolean touchAction(int maskedAction) {
+        if (maskedAction != ACTION_MOVE && maskedAction != ACTION_POINTER_DOWN)
+            return false;
+        userMovedCamera();
+        return true;
+    }
+
+    /** Double-tap zooms the map: the user owns the camera now. */
+    void doubleTapZoom() {
+        userMovedCamera();
     }
 
     /** Whether drawTrip may move the camera to frame the whole route. */
