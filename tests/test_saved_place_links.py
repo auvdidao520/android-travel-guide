@@ -57,6 +57,16 @@ class SavedPlaceLinks(unittest.TestCase):
         self.assertNotIn('Math.min(100', NOTES)
         self.assertNotIn('up to 100 pins', DOCS)
 
+    def test_same_name_candidates_carry_address(self):
+        # Issue #264: two branches sharing a name rendered identically in
+        # the chooser, so the wrong address could be linked. Duplicate
+        # names must carry their address (coordinate fallback), while the
+        # saved pin keeps its own id.
+        body = re.search(r'List<NotesStore\.Pin> forNotebook\(.*?\n    }', LINKS, re.S).group(0)
+        self.assertIn('candidateLabel(place,', body)
+        self.assertIn('place.address', LINKS)
+        self.assertIn('place.latitude', LINKS)
+
     def test_profile_saved_count_not_capped_by_notebook_candidates(self):
         refresh = re.search(r'private void refreshCounts\(\).*?\n    }', PROFILE, re.S).group(0)
         self.assertIn('SavedPlaceLinks.savedCount(this)', refresh)
