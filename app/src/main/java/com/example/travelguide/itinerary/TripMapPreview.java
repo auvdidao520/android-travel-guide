@@ -26,13 +26,14 @@ import java.util.concurrent.atomic.AtomicReference;
  * still drops them, exactly as it drops the pending preview.
  *
  * <p>Applying an in-session edit republishes the same edited route through
- * {@link #publishEdited(ItineraryRoute)} (#123): every {@link Line} carries the
+ * {@link #publishEdited(ItineraryRoute, String)} (#123): every {@link Line} carries the
  * directed leg it belongs to, so a leg whose direction or endpoints changed loses
  * its old road at once and is marked {@link Leg#roadPending} for a fresh query,
  * while a surviving directed leg keeps its road. Cancelling the edit publishes
  * nothing, so the drawn trip is untouched.
  */
-public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> legs) {
+public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> legs,
+        String draftRevision) {
     public record Point(double latitude,double longitude) {}
 
     /** One provider polyline part, tagged with its directed leg (from stop to stop). */
@@ -74,7 +75,12 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
 
     /** A preview without leg bookkeeping (no edit can be derived from it). */
     public TripMapPreview(ItineraryRoute route,List<Line> lines) {
-        this(route,lines,List.of());
+        this(route,lines,List.of(),null);
+    }
+
+    /** A preview with no owning draft revision: no edit may inherit from it. */
+    public TripMapPreview(ItineraryRoute route,List<Line> lines,List<Leg> legs) {
+        this(route,lines,legs,null);
     }
 
     /** Legs whose fresh road still has to be queried, in route order. */
@@ -103,7 +109,7 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
                 lines.add(new Line(from.id,to.id,mode==RouteEstimate.Mode.WALK,List.copyOf(points)));
             }
         }
-        publish(new TripMapPreview(draft.route(),List.copyOf(lines),List.copyOf(legs)));
+        publish(new TripMapPreview(draft.route(),List.copyOf(lines),List.copyOf(legs),draft.revision()));
     }
 
     static void publish(TripMapPreview trip) {
@@ -113,42 +119,33 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
     }
 
     /**
-     * Hands the map the same route the session just applied. Returns false and
-     * publishes nothing when no draft was ever auto-drawn (no pending or retained
-     * preview), so editing such a draft does not invent a map trip. The edited
-     * preview also becomes the retained trip immediately: until the map page
-     * consumes it, a recreated page must not resurrect the pre-edit order.
+     * Hands the map the same route the session just applied, bound to
+     * the draft that produced it by {@code revision} (#328). Only a
+     * current preview owned by that same revision is a baseline the
+     * edit may inherit roads/modes/durations from. When another
+     * draft has become current meanwhile (or the in-process preview
+     * died with the process, #238), the confirmed edit still
+     * switches the map to its own draft's stops, with no line, mode
+     * or duration invented or borrowed from the other draft. A null
+     * revision is an unconfirmed draft: nothing is published, so
+     * editing a draft that was never confirmed invents no map trip
+     * (#123). The edited preview becomes the retained trip at once,
+     * so a recreated page cannot resurrect the previous draft.
      */
-    static boolean publishEdited(ItineraryRoute edit) {
-        return publishEdited(edit,false);
-    }
-
-    /**
-     * As {@link #publishEdited(ItineraryRoute)}, for a confirmed draft
-     * restored from saved state after the process was reclaimed (#238):
-     * the session recovered its stops and revision, but the in-process
-     * preview (and its road geometry) died with the old process. The
-     * edited order still goes to the map so the markers redraw; no road
-     * line, mode or duration is invented for geometry that is gone, and
-     * no receipt is persisted to make this work. Without a preview and
-     * without that confirmed-restored marker, nothing is published, so
-     * editing a draft that was never auto-drawn invents no map trip
-     * (#123).
-     */
-    static boolean publishEdited(ItineraryRoute edit,boolean restoredConfirmed) {
+    static boolean publishEdited(ItineraryRoute edit,String revision) {
+        if(edit==null||revision==null)return false;
         TripMapPreview base=pending.get();
         if(base==null)base=retained.get();
-        if(edit==null)return false;
         TripMapPreview next;
-        if(base!=null&&base.route()!=null){
+        if(base!=null&&base.route()!=null&&revision.equals(base.draftRevision())){
             next=base.edited(edit);
-        }else if(restoredConfirmed){
+        }else{
             List<Leg> legs=new ArrayList<>();
             List<ItineraryRoute.Stop> stops=edit.stops();
             for(int i=0;i+1<stops.size();i++)
                 legs.add(new Leg(stops.get(i).id,stops.get(i+1).id,null,false));
-            next=new TripMapPreview(edit,List.of(),List.copyOf(legs));
-        }else return false;
+            next=new TripMapPreview(edit,List.of(),List.copyOf(legs),revision);
+        }
         retained.set(next);
         publish(next);
         return true;
@@ -179,7 +176,7 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
                 nextLegs.add(new Leg(from.id,to.id,walking,walking!=null));
             }
         }
-        return new TripMapPreview(edit,List.copyOf(kept),List.copyOf(nextLegs));
+        return new TripMapPreview(edit,List.copyOf(kept),List.copyOf(nextLegs),draftRevision);
     }
 
     /** The previous leg for this directed pair, only if both endpoints kept their coordinates. */
@@ -256,7 +253,7 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
             if(!(line.fromId().equals(leg.fromId())&&line.toId().equals(leg.toId())))nextLines.add(line);
         }
         nextLines.addAll(road);
-        return new TripMapPreview(route,List.copyOf(nextLines),List.copyOf(nextLegs));
+        return new TripMapPreview(route,List.copyOf(nextLines),List.copyOf(nextLegs),draftRevision);
     }
 
     /**

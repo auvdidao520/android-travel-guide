@@ -27,6 +27,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.itinerary.PlannablePlacesHostTest
       - name: Check notebook map entry keeps place plannable
         run: python3 tests/test_saved_place_links.py
+      - name: Check single saved map can supplement planner stops
+        run: python3 tests/test_single_saved_map_planner.py
       - name: Check history pages order by original trip date
         run: python3 tests/test_history_order.py
       - name: Check async wait keeps retry text after process death
@@ -35,8 +37,14 @@ jobs:
         run: python3 tests/test_edit_trip_reuse.py
       - name: Check Amap consent granted elsewhere applies on resume
         run: python3 tests/test_amap_consent_resume.py
+      - name: Check detail page re-reads trip on return
+        run: python3 tests/test_detail_reload_on_resume.py
+      - name: Check superseded draft clears the next-stop bar
+        run: python3 tests/test_superseded_trip_bar.py
       - name: Check profile direct opens selected route-less trip
         run: python3 tests/test_profile_history_direct.py
+      - name: Check route map mode switch keeps user camera
+        run: python3 tests/test_route_map_mode_camera.py
       - name: Check Amap route URI contract
         run: |
           classes="$(mktemp -d)"
@@ -234,6 +242,13 @@ jobs:
             app/src/main/java/com/example/travelguide/places/LocationMarkerState.java \
             tests/LocationMarkerStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.LocationMarkerStateHostTest
+      - name: Check interrupted locate resumes after recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/PendingLocate.java \
+            tests/PendingLocateHostTest.java
+          java -cp "$classes" com.example.travelguide.places.PendingLocateHostTest
       - name: Check places map preview keeps restored camera on rotation
         run: |
           classes="$(mktemp -d)"
@@ -304,6 +319,13 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingExport.java \
             tests/PendingExportHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingExportHostTest
+      - name: Check photo preview does not stack on double tap
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/PhotoPreviewGate.java \
+            tests/PhotoPreviewGateHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.PhotoPreviewGateHostTest
       - name: Check save identity survives road-result labels
         run: |
           # PlanRow pulls in ItineraryRoute/TripMapPreview (org.json);
@@ -377,6 +399,8 @@ jobs:
             app/src/main/java/com/example/travelguide/accounts/NicknameDraft.java \
             tests/NicknameDraftHostTest.java
           java -cp "$classes" com.example.travelguide.accounts.NicknameDraftHostTest
+      - name: Check unsaved nickname draft rides in saved state
+        run: python3 tests/test_nickname_draft_restore.py
       - name: Check pending note open survives recreation
         run: |
           classes="$(mktemp -d)"
@@ -400,6 +424,23 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryDetail.java \
             tests/HistoryDetailHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryDetailHostTest
+      - name: Check history map read failure is not missing coordinates
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/HistoryRouteLoad.java \
+            tests/HistoryRouteLoadHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.HistoryRouteLoadHostTest
+      - name: Check note exchange file (incl. UTF-8 BOM)
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/NoteRules.java \
+            app/src/main/java/com/example/travelguide/notes/NoteExchange.java \
+            tests/NoteExchangeHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.NoteExchangeHostTest
+      - name: Check failed trip draw retries on resume
+        run: python3 tests/test_trip_draw_retry.py
       - name: Check replacement picker distinguishes same-name places
         run: |
           classes="$(mktemp -d)"
@@ -430,6 +471,13 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryExportGate.java \
             tests/HistoryExportGateHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryExportGateHostTest
+      - name: Check history export preparation survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/HistoryPendingExport.java \
+            tests/HistoryPendingExportHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.HistoryPendingExportHostTest
       - name: Check failed place photo drops blank frame
         run: |
           classes="$(mktemp -d)"

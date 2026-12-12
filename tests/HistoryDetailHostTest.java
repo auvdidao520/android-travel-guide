@@ -78,6 +78,22 @@ public final class HistoryDetailHostTest {
         check("headline blank title", "未命名行程",
             HistoryDetail.headline(" ", null));
 
+        // Issue #324: a finished load must not keep saying it is still
+        // loading. Failure and missing are distinct terminal states;
+        // only the temporary failure offers an in-page retry.
+        check("loading message", "正在读取这份行程…",
+            HistoryDetail.LoadState.LOADING.message());
+        check("loading not retryable", false,
+            HistoryDetail.LoadState.LOADING.retryable());
+        check("failure message", "这份行程暂时读取失败。",
+            HistoryDetail.LoadState.FAILED.message());
+        check("failure retryable", true,
+            HistoryDetail.LoadState.FAILED.retryable());
+        check("missing message", "这份行程已不在本机记录中。",
+            HistoryDetail.LoadState.MISSING.message());
+        check("missing not retryable", false,
+            HistoryDetail.LoadState.MISSING.retryable());
+
         // Blank title falls back honestly.
         check("blank title", "未命名行程", HistoryDetail.of(
             " ", "1月1日", false, "文", "", null, false).title);
