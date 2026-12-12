@@ -340,5 +340,12 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryDetail.java \
             tests/HistoryDetailHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryDetailHostTest
+      - name: Check replacement picker distinguishes same-name places
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/ReplacementLabels.java \
+            tests/ReplacementLabelsHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.ReplacementLabelsHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
