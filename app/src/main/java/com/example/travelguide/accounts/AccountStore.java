@@ -153,6 +153,21 @@ public final class AccountStore extends SQLiteOpenHelper {
         }
     }
 
+    /**
+     * Legacy trips older than {@code beforeId} (the oldest already
+     * shown): exactly what 「加载更早行程」 can still reach, so a newer
+     * save meanwhile is never reported as an older remainder (#336).
+     */
+    public int countItinerariesBefore(long beforeId) {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM itinerary_history"
+                + " WHERE account_id=(SELECT account_id FROM active_session WHERE slot=1)"
+                + " AND id<?",
+                new String[]{Long.toString(beforeId)})) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
+    }
+
     private List<ItineraryEntry> legacyPage(String sql, String[] args) {
         List<ItineraryEntry> items = new ArrayList<>();
         try (Cursor c = getReadableDatabase().rawQuery(sql, args)) {
