@@ -282,6 +282,17 @@ public final class TravelMapPanel extends FrameLayout {
 
     public void resumeMap() {
         resumed = true;
+        // A new plan/selection clear()ed the retained trip while this
+        // panel was away: drop the old draft's numbered markers and lines
+        // instead of presenting them as the current draft (#199). Only the
+        // trip overlays go; saved pins and the location dot stay. A plain
+        // tab switch does not clear, so the current trip is kept, and a
+        // fresh draft is delivered (and retained) before resumeMap() runs.
+        if (com.example.travelguide.itinerary.TripMapPreview.superseded(trip)) {
+            trip = null;
+            tripPending = false;
+            removeTripOverlays();
+        }
         refreshPins();
         // A recreated panel picks up the retained edited trip; its changed
         // legs still need their fresh roads queried (#123).
