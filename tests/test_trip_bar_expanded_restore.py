@@ -27,8 +27,7 @@ class TripBarExpandedRestore(unittest.TestCase):
                         'restore before the first trip-bar render')
 
     def test_new_draft_resets_expanded(self):
-        show = re.search(r'public void showTrip\(.*?
-    }', PANEL, re.S).group(0)
+        show = re.search(r'public void showTrip\(.*?\n    }', PANEL, re.S).group(0)
         self.assertIn('tripBarExpanded = false', show,
                       'a new draft starts folded; same draft keeps state')
 
