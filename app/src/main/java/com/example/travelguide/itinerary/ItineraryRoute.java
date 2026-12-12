@@ -7,7 +7,9 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,6 +43,36 @@ public final class ItineraryRoute {
             this.longitude = longitude;
             this.latitude = latitude;
         }
+    }
+
+    /**
+     * IDs that may be offered for planning, from one pass over the
+     * candidates (#563): the picker used to call {@link #ordered}
+     * once per candidate, rebuilding this index every time, so a
+     * large saved list cost candidates-squared checks on the UI
+     * thread before the dialog appeared. The identical stop listed
+     * twice is one place; only a same-ID candidate disagreeing on
+     * name or coordinates is ambiguous and excluded, exactly as
+     * {@link #ordered} excludes it. Candidate order is kept and
+     * nothing is truncated.
+     */
+    public static Set<String> plannableIds(List<Stop> candidates) {
+        // LinkedHashMap keeps first-seen candidate order.
+        Map<String, Stop> byId = new LinkedHashMap<>();
+        Set<String> ambiguous = new HashSet<>();
+        if (candidates != null) for (Stop candidate : candidates) {
+            if (candidate == null) continue;
+            Stop prior = byId.putIfAbsent(candidate.id, candidate);
+            if (prior != null && (!prior.name.equals(candidate.name)
+                    || prior.longitude != candidate.longitude
+                    || prior.latitude != candidate.latitude)) {
+                ambiguous.add(candidate.id);
+            }
+        }
+        Set<String> plannable = new LinkedHashSet<>();
+        for (String id : byId.keySet())
+            if (!ambiguous.contains(id)) plannable.add(id);
+        return plannable;
     }
 
     public static ItineraryRoute ordered(List<Stop> candidates, List<String> ids) {
