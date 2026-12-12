@@ -74,6 +74,22 @@ public final class ProfilePreview {
         return tappedId != null && tappedId.equals(expandedId) ? null : tappedId;
     }
 
+    /**
+     * Expanded row ids restored after recreation (issue #261), one
+     * slot per kind: blanks collapse, overflow is dropped, missing
+     * kinds stay collapsed. A stale id matches no rendered row, so a
+     * deleted record never reappears expanded.
+     */
+    public static String[] restoreExpanded(String[] saved) {
+        String[] restored = new String[Kind.values().length];
+        if (saved == null) return restored;
+        for (int i = 0; i < Math.min(saved.length, restored.length); i++) {
+            String id = saved[i];
+            restored[i] = id == null || id.trim().isEmpty() ? null : id;
+        }
+        return restored;
+    }
+
     public static Row history(long id, String title, String dateLabel, boolean demo,
                               String snapshot, String preferences) {
         String summary = dateLabel + (demo ? " · 本地示例" : "");
