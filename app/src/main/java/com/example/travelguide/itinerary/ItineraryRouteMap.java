@@ -51,7 +51,9 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     // is still owed one redraw when the page resumes — the SDK may
     // have recovered meanwhile. failedFit keeps the failed draw's
     // framing intent, so a failed first frame still frames on retry
-    // and a failed mode switch still keeps the user's camera.
+    // and a failed mode switch still keeps the user's camera. A
+    // partial draw that missed a stop (#604) arms the same debt
+    // but keeps the drawn roads and stops visible.
     private boolean drawFailed, failedFit;
     // The user dragged/pinched the camera on this trip (#425): the
     // first road result must not yank it back to the whole route.
@@ -132,6 +134,13 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         LayoutParams roadSpace = new LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
         roadSpace.setMargins(dp(14), 0, dp(14), dp(44));
         addView(roadStatus, roadSpace);
+        // Tapping the status redraws what is owed (#604): the same
+        // bounded retry resume() performs, on demand. The saved
+        // route and visit state are never touched by a redraw.
+        roadStatus.setOnClickListener(v -> {
+            if (drawFailed && ready && route != null && !closed)
+                draw(failedFit && !userMovedCamera);
+        });
     }
 
     void addTo(FrameLayout parent, int heightDp) {
@@ -289,15 +298,21 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
             map.clear();
             List<LatLng> points = new ArrayList<>();
             LatLngBounds.Builder bounds = LatLngBounds.builder();
+            int missingStops = 0;
             for (ItineraryRoute.Stop stop : route.stops()) {
                 LatLng point = new LatLng(stop.latitude, stop.longitude);
                 points.add(point);
                 if (fit) bounds.include(point);
                 String label = labels.getOrDefault(stop.id, "?");
                 // Glass pin with the stop label in its white core; title/tap unchanged.
-                map.addMarker(new MarkerOptions().position(point).title(label + ". " + stop.name)
+                // addMarker returns null when the SDK swallows a
+                // renderer failure (#604), like addPolyline (#255):
+                // count the miss instead of presenting the draw as
+                // complete while a stop has no number or marker.
+                if (map.addMarker(new MarkerOptions().position(point).title(label + ". " + stop.name)
                     .anchor(0.5f, 1f).icon(BitmapDescriptorFactory.fromBitmap(
-                        GlassDetails.glassPin(host, label, false))));
+                        GlassDetails.glassPin(host, label, false)))) == null)
+                    missingStops++;
             }
             int color = mode == RouteEstimate.Mode.WALK ? Color.rgb(0, 124, 111) : TravelUi.BLUE;
             List<RouteEstimate.Result> visible = roads.visible(mode);
@@ -330,10 +345,19 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
             }
             String transport = mode == RouteEstimate.Mode.WALK ? "步行" : "驾车";
             roadStatus.setText(ItineraryRoads.drawStatus(
-                drawnLegs, visible.size(), roads.legCount(), transport));
+                drawnLegs, visible.size(), roads.legCount(), transport, missingStops));
+            // A missing stop is reported even with no road legs,
+            // where the status chip is otherwise hidden (#604).
+            if (missingStops > 0) roadStatus.setVisibility(View.VISIBLE);
+            else roadStatus.setVisibility(modeControls.getVisibility());
             mapView.setVisibility(View.VISIBLE);
             state.setVisibility(View.GONE);
-            drawFailed = false;
+            // Keep what drew; a partial draw is not a complete
+            // success, so it joins the existing draw recovery
+            // (#430): resume (or tapping the status) redraws once
+            // with this draw's fit intent (#604).
+            drawFailed = missingStops > 0;
+            failedFit = fit;
         } catch (RuntimeException | LinkageError ignored) {
             drawFailed = true;
             failedFit = fit;
