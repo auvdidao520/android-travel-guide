@@ -36,7 +36,7 @@ public final class ProfilePreviewHostTest {
 
         // History row: real title chain, date + demo summary, snapshot detail.
         ProfilePreview.Row history = ProfilePreview.history(
-            7, "西湖 · 雷峰塔", "12月3日 09:30", true, "第一天……", "慢节奏");
+            7, "西湖 · 雷峰塔", "12月3日 09:30", true, "第一天……", "慢节奏", false);
         check("history id", "7", history.id);
         check("history title", "西湖 → 雷峰塔", history.title);
         if (!history.summary.contains("本地示例"))
@@ -45,6 +45,25 @@ public final class ProfilePreviewHostTest {
         if (!history.detail.contains("第一天") || !history.detail.contains("慢节奏"))
             throw new AssertionError("history detail: " + history.detail);
         cases++;
+
+        // Issue #253: after a history route edit, the title carries the
+        // current stops but the snapshot is still the original plan. The
+        // expanded detail must show the current stops first and label the
+        // snapshot 原始安排, never present the replaced stop as current.
+        ProfilePreview.Row edited = ProfilePreview.history(
+            8, "西湖 · 龙井村", "12月3日 09:30", false,
+            "西湖\n建议步行 · 约 20 分钟\n灵隐寺", "慢节奏", true);
+        check("edited title", "西湖 → 龙井村", edited.title);
+        if (!edited.detail.startsWith("当前站点：西湖 → 龙井村")
+                || !edited.detail.contains("原始安排")
+                || edited.detail.indexOf("原始安排") > edited.detail.indexOf("灵隐寺"))
+            throw new AssertionError("edited detail: " + edited.detail);
+        cases++;
+        // Unedited history keeps the plain snapshot, unlabelled.
+        ProfilePreview.Row unedited = ProfilePreview.history(
+            9, "西湖 · 灵隐寺", "12月3日 09:30", false,
+            "西湖\n灵隐寺", "", false);
+        check("unedited detail", "西湖\n灵隐寺", unedited.detail);
 
         // Saved row: address summary wins, category stands in when blank.
         check("saved summary", "西湖区龙井路",
