@@ -201,6 +201,8 @@ jobs:
             com.example.travelguide.itinerary.ItineraryRoadsHostTest
       - name: Check history map reports a missing stop
         run: python3 tests/test_history_route_map_missing_stop.py
+      - name: Check history route map undrawn road redraw
+        run: python3 tests/test_history_route_map_undrawn_road.py
       - name: Check route estimate candidate selection
         run: |
           json_jar="$(mktemp -d)/json-20240303.jar"

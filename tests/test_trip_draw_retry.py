@@ -60,7 +60,7 @@ class HistoryMapDrawRetry(unittest.TestCase):
         self.assertIn('failedFit = fit;', catch.group(1))
         # #604: a complete draw clears the debt; a partial draw
         # that missed a stop keeps it armed for the same retry.
-        self.assertIn('drawFailed = missingStops > 0;', body)
+        self.assertIn('drawFailed = missingStops > 0 || drawnLegs < visible.size();', body)
 
     def test_resume_retries_failed_draw_once(self):
         resume = re.search(r'void resume\(\) \{.*?\n    \}\n',

@@ -41,7 +41,7 @@ class HistoryRouteMapMissingStop(unittest.TestCase):
         success = body[:body.index('} catch')]
         # Not a complete success: the redraw debt stays armed with
         # this draw's fit intent, so resume retries once (#430).
-        self.assertIn('drawFailed = missingStops > 0;', success)
+        self.assertIn('drawFailed = missingStops > 0 || drawnLegs < visible.size();', success)
         self.assertIn('failedFit = fit;', success)
         resume = re.search(r'void resume\(\) \{.*?\n    \}\n', MAP, re.S).group(0)
         self.assertIn('draw(failedFit && !userMovedCamera)', resume)
