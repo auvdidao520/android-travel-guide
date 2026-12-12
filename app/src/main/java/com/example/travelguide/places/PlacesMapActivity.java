@@ -261,10 +261,18 @@ public final class PlacesMapActivity extends Activity {
                     if (stop != null) stops.add(stop);
                 }
                 // The place this map is about starts checked, so
-                // supplementing never drops it from the trip.
-                for (ItineraryRoute.Stop stop : own) {
-                    if (!pickerSelection.contains(stop.id) && pickerSelection.size() < 3)
-                        pickerSelection.add(stop.id);
+                // supplementing never drops it from the trip — but
+                // only on a first open. An unsubmitted selection
+                // (restored after rotation, #241) is the user's own:
+                // re-adding a place they explicitly unchecked would
+                // smuggle it back into the trip (#428). An empty
+                // selection means first open, or a cancel that
+                // cleared it (#401), so pre-checking is right there.
+                if (pickerSelection.isEmpty()) {
+                    for (ItineraryRoute.Stop stop : own) {
+                        if (!pickerSelection.contains(stop.id) && pickerSelection.size() < 3)
+                            pickerSelection.add(stop.id);
+                    }
                 }
                 ItineraryActivity.chooseFrom(this, allNames, allIds, allLabels, stops,
                         pickerSelection);

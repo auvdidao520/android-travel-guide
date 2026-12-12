@@ -80,7 +80,7 @@ public final class ProfileCardHostTest {
         check("saved and avatar read fine", "昵称已保存。",
             ProfileCard.resultMessage(null, "昵称已保存。", false, false));
         check("saved despite profile refresh failure",
-            "头像已保存。个人资料刷新失败，重新打开页面可查看。",
+            "头像已保存。个人资料刷新失败，可点重试刷新。",
             ProfileCard.resultMessage(null, "头像已保存。", false, true));
         check("write failure wins", "昵称不能为空。",
             ProfileCard.resultMessage("昵称不能为空。", null, true, true));
@@ -91,6 +91,30 @@ public final class ProfileCardHostTest {
             ProfileCard.resultMessage(null, null, true, false));
         check("nothing to report", null,
             ProfileCard.resultMessage(null, null, false, false));
+
+        // Issue #431: nickname saved, then the session re-read threw
+        // once — the account page fell into the login form as if
+        // signed out, though the session was never gone. Only an
+        // explicit no-session read may show the guest form; a failed
+        // re-read keeps the current page (profile, guest form, or
+        // loading) with a retry, whatever the write outcome was.
+        check("account read -> profile", ProfileCard.Page.PROFILE,
+            ProfileCard.pageAfterRefresh(true, false, false, false));
+        check("save ok + refresh failed keeps profile", ProfileCard.Page.KEEP,
+            ProfileCard.pageAfterRefresh(false, true, false, false));
+        check("save failed + refresh failed keeps profile", ProfileCard.Page.KEEP,
+            ProfileCard.pageAfterRefresh(false, true, true, false));
+        check("login ok + refresh failed keeps form", ProfileCard.Page.KEEP,
+            ProfileCard.pageAfterRefresh(false, true, false, true));
+        check("initial load + refresh failed keeps loading", ProfileCard.Page.KEEP,
+            ProfileCard.pageAfterRefresh(false, true, false, false));
+        check("explicit no session -> guest", ProfileCard.Page.GUEST,
+            ProfileCard.pageAfterRefresh(false, false, false, false));
+        check("guest validation error keeps form", ProfileCard.Page.KEEP,
+            ProfileCard.pageAfterRefresh(false, false, true, true));
+        check("saved + refresh failed message keeps save success",
+            "昵称已保存。个人资料刷新失败，可点重试刷新。",
+            ProfileCard.resultMessage(null, "昵称已保存。", false, true));
 
         System.out.println("ProfileCardHostTest: " + cases + " cases passed");
     }
