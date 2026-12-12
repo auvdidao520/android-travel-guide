@@ -475,6 +475,15 @@ public final class ItineraryDaysActivity extends Activity {
             ItineraryDays.pickerMinMillis(ZoneId.systemDefault()));
         picker.getDatePicker().setMaxDate(
             ItineraryDays.pickerMaxMillis(ZoneId.systemDefault()));
+        // Re-seed after widening (#688): construction already
+        // clamped a post-2100 initial date inside the calendar
+        // grid to the system cap, and widening the range alone
+        // does not resync it -- header said 2150 while the grid
+        // showed 2100-12-31. updateDate now that the full range
+        // applies makes header, month and highlight agree; the
+        // outer form still only changes on confirm.
+        picker.updateDate(initial.getYear(),
+            initial.getMonthValue() - 1, initial.getDayOfMonth());
         openDatePicker = picker;
         picker.setOnDismissListener(d -> {
             if (openDatePicker == picker) openDatePicker = null;

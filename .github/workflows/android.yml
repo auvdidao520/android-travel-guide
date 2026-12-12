@@ -797,11 +797,13 @@ jobs:
         run: python3 tests/test_nickname_save_refresh_failure_draft.py
       - name: Check full-width blank nickname follows blank rule
         run: python3 tests/test_nickname_fullwidth_blank.py
+      - name: Check place photo respects EXIF orientation
+        run: python3 tests/test_place_photo_exif_orientation.py
       - name: Check notes browsing position survives rotation
         run: python3 tests/test_note_list_browsing_anchor_rotation.py
       - name: Check pending notes restore survives second rotation
         run: python3 tests/test_note_list_anchor_pending_restore.py
-      - name: Check place photo respects EXIF orientation
-        run: python3 tests/test_place_photo_exif_orientation.py
+      - name: Check day date picker reseeds past system year cap
+        run: python3 tests/test_day_date_picker_reseed.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
