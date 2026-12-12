@@ -219,21 +219,39 @@ public final class OvsaClient {
     }
 
     MapDraftWire.Step beginDraftReceipt(ItineraryRoute selected, String goal, String receipt) throws Failure {
-        return draftReceiptStep(endpoint, mapDraftRequest(selected, goal), selected, receipt);
+        return beginDraftReceipt(selected, goal, receipt, 8_000);
+    }
+
+    /**
+     * Submit with at most {@code budgetMs} for connect, write and read
+     * combined, so the caller can keep the exchange inside a total
+     * wait deadline instead of granting a fresh allowance (#402).
+     */
+    MapDraftWire.Step beginDraftReceipt(ItineraryRoute selected, String goal, String receipt,
+                                        int budgetMs) throws Failure {
+        return draftReceiptStep(endpoint, mapDraftRequest(selected, goal), selected, receipt, budgetMs);
     }
 
     MapDraftWire.Step checkDraftReceipt(ItineraryRoute selected, String receipt) throws Failure {
+        return checkDraftReceipt(selected, receipt, 8_000);
+    }
+
+    /** Poll the same receipt within {@code budgetMs}; never resubmits. */
+    MapDraftWire.Step checkDraftReceipt(ItineraryRoute selected, String receipt, int budgetMs)
+            throws Failure {
         if (!mapDraft) throw new Failure(Problem.INVALID_REQUEST, 0);
         try {
-            return draftReceiptStep(new URL(endpoint, "/api/plan-trip/status"), null, selected, receipt);
+            return draftReceiptStep(new URL(endpoint, "/api/plan-trip/status"), null, selected,
+                receipt, budgetMs);
         } catch (java.net.MalformedURLException impossible) {
             throw new IllegalArgumentException("INVALID_OVSA_ENDPOINT");
         }
     }
 
-    private MapDraftWire.Step draftReceiptStep(URL target, byte[] request, ItineraryRoute selected, String receipt)
+    private MapDraftWire.Step draftReceiptStep(URL target, byte[] request, ItineraryRoute selected,
+                                               String receipt, int budgetMs)
             throws Failure {
-        return exchange(target, request, receipt, 8_000,
+        return exchange(target, request, receipt, Math.max(1, Math.min(8_000, budgetMs)),
             (json, code, retry, taskHeader) -> MapDraftWire.step(json, code, retry, taskHeader, selected));
     }
 

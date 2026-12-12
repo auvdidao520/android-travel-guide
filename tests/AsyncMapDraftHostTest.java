@@ -73,6 +73,11 @@ final class AsyncMapDraftHostTest {
         // Issue #126: a stopped (or finally failed) native task ends the
         // receipt with its own classification, never as a damaged reply,
         // and is not retried as a transient network fault.
+        // Issue #402: the last poll GET is sent before the total wait
+        // deadline but its reply arrives after it. The late draft must
+        // not be delivered as this round's normal completion, and the
+        // original POST must not be resubmitted.
+        lateReplyPastTotalDeadlineIsNotDelivered();
         terminalReceiptClassifies("plan_trip_stopped", OvsaClient.Problem.STOPPED);
         terminalReceiptClassifies("plan_trip_failed", OvsaClient.Problem.UNAVAILABLE);
         System.out.println("PASS_ASYNC_MAP_DRAFT " + assertions + " assertions");
@@ -113,6 +118,69 @@ final class AsyncMapDraftHostTest {
                     + (failure == null ? "no failure" : failure.problem + "/" + failure.status));
             check(posts.get() == 1 && gets.get() == 1,
                 code + " is terminal: one POST, one GET, no retry");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void lateReplyPastTotalDeadlineIsNotDelivered() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/plan-trip", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            boolean post = "POST".equals(exchange.getRequestMethod());
+            if (post) posts.incrementAndGet();
+            else {
+                gets.incrementAndGet();
+                try { Thread.sleep(900); } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            byte[] body = (post ? "{\"state\":\"awaiting_reply\"}"
+                : "{\"draft\":{\"status\":\"draft\",\"revision\":\"r1\","
+                    + "\"coordinateSystem\":\"GCJ-02\",\"stops\":["
+                    + "{\"placeId\":\"A\",\"name\":\"\u7532\u6d4b\u8bd5\u70b9\",\"longitude\":120.12,\"latitude\":30.25,\"lockedVisited\":false},"
+                    + "{\"placeId\":\"B\",\"name\":\"\u4e59\u6d4b\u8bd5\u70b9\",\"longitude\":120.17,\"latitude\":30.26,\"lockedVisited\":false}],"
+                    + "\"legs\":[{\"fromPlaceId\":\"A\",\"toPlaceId\":\"B\",\"mode\":\"walk\",\"status\":\"pending\"}],\"notes\":[]}}")
+                .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("Retry-After", "1");
+            exchange.sendResponseHeaders(post ? 202 : 200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/api/plan-trip";
+            var a = new ItineraryRoute.Stop("A", "\u7532\u6d4b\u8bd5\u70b9", 120.12, 30.25);
+            var b = new ItineraryRoute.Stop("B", "\u4e59\u6d4b\u8bd5\u70b9", 120.17, 30.26);
+            ItineraryRoute selected = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+            AsyncMapDraft request = new AsyncMapDraft(selected, "\u6162\u6162\u901b");
+            // Shorten only the fixture's total deadline: POST is immediate,
+            // the 1s pause ends before 1550ms, the GET reply lands ~1900ms.
+            java.lang.reflect.Field deadline =
+                AsyncMapDraft.class.getDeclaredField("deadline");
+            deadline.setAccessible(true);
+            deadline.setLong(request, System.nanoTime() + 1_550_000_000L);
+            long started = System.currentTimeMillis();
+            OvsaClient.Failure failure = null;
+            MapDraftWire.Reply reply = null;
+            try {
+                reply = request.await(OvsaClient.forMapDraft(endpoint, true),
+                    () -> true, progress -> { });
+            } catch (OvsaClient.Failure caught) {
+                failure = caught;
+            }
+            long elapsed = System.currentTimeMillis() - started;
+            check(reply == null, "late reply past the total deadline is not delivered");
+            check(failure != null && failure.problem == OvsaClient.Problem.TIMED_OUT,
+                "expiry surfaces as TIMED_OUT, got "
+                    + (failure == null ? "no failure" : failure.problem));
+            check(elapsed < 2_500, "wait ends near the deadline, took " + elapsed + "ms");
+            check(posts.get() == 1 && gets.get() == 1,
+                "one POST and one GET, never resubmitted: posts=" + posts.get()
+                    + " gets=" + gets.get());
         } finally {
             server.stop(0);
         }
