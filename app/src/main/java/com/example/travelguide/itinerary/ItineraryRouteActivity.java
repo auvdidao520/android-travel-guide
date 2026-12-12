@@ -54,6 +54,14 @@ public final class ItineraryRouteActivity extends Activity {
     // carried through recreation so the restored page can replay it
     // instead of trusting a read from before it committed (#367).
     private ItineraryVisitProgress.PendingVisit pendingVisit;
+    // Unsaved-edit restore received at recreation (#553): the record
+    // identity (ORIGINAL routeJson) and the draft, held until the
+    // async read can judge them against the stored version. Without
+    // this, rotating again before the read lands dropped both --
+    // dirty() is false while entry/route are still null -- and the
+    // edit vanished silently.
+    private String pendingOriginal;
+    private String pendingDraft;
     // Stops in saved day-schedule order when a layout exists; the next
     // stop follows this order, not the original route order (#164).
     private java.util.List<ItineraryRoute.Stop> scheduleOrder;
@@ -249,6 +257,10 @@ public final class ItineraryRouteActivity extends Activity {
                 state.getString(VISIT_STOP), state.getBoolean(VISIT_MARK),
                 state.getString(VISIT_ROUTE));
         }
+        if (originalDraft == null && state != null) {
+            pendingOriginal = state.getString(ORIGINAL);
+            pendingDraft = state.getString(DRAFT);
+        }
         if (originalDraft == null) load(state);
         else {
             ItineraryRoute edited = state == null ? null : ItineraryRoute.parse(state.getString(DRAFT));
@@ -367,20 +379,33 @@ public final class ItineraryRouteActivity extends Activity {
                 readOnly = frozen;
                 scheduleUnknown = unknownSchedule;
                 boolean restoredSaved = false;
-                if (!readOnly && state != null && entry.routeJson.equals(state.getString(ORIGINAL))) {
-                    ItineraryRoute draft = ItineraryRoute.parse(state.getString(DRAFT));
+                boolean draftDropped = false;
+                if (!readOnly && pendingOriginal != null
+                        && entry.routeJson.equals(pendingOriginal)) {
+                    ItineraryRoute draft = ItineraryRoute.parse(pendingDraft);
                     if (draft != null) route = draft;
-                } else if (state != null && entry.routeJson.equals(state.getString(DRAFT))
-                        && !entry.routeJson.equals(state.getString(ORIGINAL))) {
+                    else if (pendingDraft != null) draftDropped = true;
+                } else if (pendingDraft != null && entry.routeJson.equals(pendingDraft)
+                        && !entry.routeJson.equals(pendingOriginal)) {
                     // The save that was in flight across recreation landed
                     // before this page read the record (#254): the restored
                     // draft is already the stored route, present it saved.
                     restoredSaved = true;
+                } else if (pendingDraft != null) {
+                    // The stored record moved on (or froze) since the
+                    // edit was made (#553): never write the stale draft
+                    // over it, and say the edit was not restored
+                    // instead of silently reverting to the old stops.
+                    draftDropped = true;
                 }
+                pendingOriginal = null;
+                pendingDraft = null;
                 showOriginal.setEnabled(true);
                 render();
                 if (restoredSaved)
                     status.setText("已保存。原始安排时间不会随手动编辑更新。");
+                else if (draftDropped)
+                    status.setText("行程已变更，未保存的修改未恢复。");
                 replayPendingVisit();
             });
         });
@@ -867,6 +892,12 @@ public final class ItineraryRouteActivity extends Activity {
         if (dirty()) {
             if (entry != null) state.putString(ORIGINAL, entry.routeJson);
             state.putString(DRAFT, route.toJson());
+        } else if (entry == null && pendingDraft != null) {
+            // Recreation again before the record read landed (#553):
+            // carry the received restore pair through untouched so
+            // the next page can still judge it against the version.
+            if (pendingOriginal != null) state.putString(ORIGINAL, pendingOriginal);
+            state.putString(DRAFT, pendingDraft);
         }
         super.onSaveInstanceState(state);
     }
