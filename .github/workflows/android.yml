@@ -402,6 +402,14 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingExport.java \
             tests/PendingExportHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingExportHostTest
+      - name: Check note export write outcome survives recreation
+        run: |
+          python3 tests/test_note_export_write_rotation.py
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/PendingExportWrite.java \
+            tests/PendingExportWriteHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.PendingExportWriteHostTest
       - name: Check photo preview does not stack on double tap
         run: |
           classes="$(mktemp -d)"

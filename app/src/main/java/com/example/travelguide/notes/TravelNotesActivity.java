@@ -108,6 +108,15 @@ public final class TravelNotesActivity extends Activity {
     private PendingNoteImport attachedNoteImport;
     private final Runnable noteImportWakeup =
         () -> runOnUiThread(this::deliverNoteImportOutcome);
+    // A note export write still running (or finished but not yet
+    // shown) across recreation (#453): retained in-process so the
+    // recreated editor receives the one write's outcome -- above
+    // all the incomplete-file warning -- instead of silence. The
+    // write is never re-run and the target is never deleted.
+    private static PendingExportWrite retainedExportWrite;
+    private PendingExportWrite attachedExportWrite;
+    private final Runnable exportWriteWakeup =
+        () -> runOnUiThread(this::deliverExportWriteOutcome);
 
     public static Intent newForPin(Context context, String pinId, String pinLabel) {
         NotesStore.Pin pin = new NotesStore.Pin(pinId, pinLabel);
@@ -308,12 +317,29 @@ public final class TravelNotesActivity extends Activity {
                 toast("导入结果未能确认，请先查看列表，避免重复导入。");
             }
         }
+        // An export write was running when recreation hit (#453):
+        // receive that one write's outcome here instead of dropping
+        // it. Never re-write or delete the target; if the process
+        // died first, the outcome is honestly unconfirmed and the
+        // chosen file may be incomplete.
+        if (savedState != null && savedState.getBoolean("pendingExportWrite")) {
+            if (retainedExportWrite != null && !retainedExportWrite.isConsumed()) {
+                attachedExportWrite = retainedExportWrite;
+                setBusy(true);
+                attachedExportWrite.attach(exportWriteWakeup);
+            } else {
+                retainedExportWrite = null;
+                toast("导出结果未能确认，所选文件可能为空或不完整，请核对后再决定是否重新导出。");
+            }
+        }
     }
 
     @Override protected void onDestroy() {
         // Stop receiving the import outcome; it stays retained for the
         // recreated instance (#400).
         if (attachedNoteImport != null) attachedNoteImport.detach(noteImportWakeup);
+        // Same for the export write outcome (#453).
+        if (attachedExportWrite != null) attachedExportWrite.detach(exportWriteWakeup);
         super.onDestroy();
     }
 
@@ -346,6 +372,8 @@ public final class TravelNotesActivity extends Activity {
         if (preparingExport != null) out.putString("preparingExport", preparingExport.noteId);
         if (attachedNoteImport != null && !attachedNoteImport.isConsumed())
             out.putBoolean("pendingNoteImport", true);
+        if (attachedExportWrite != null && !attachedExportWrite.isConsumed())
+            out.putBoolean("pendingExportWrite", true);
         out.putString("listAnchorId", listAnchor.noteId);
         out.putInt("listAnchorIndex", listAnchor.index);
         out.putInt("listAnchorOffset", listAnchor.offset);
@@ -1094,20 +1122,38 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void exportNote(String token, Uri document) {
-        final int request = generation;
+        // The outcome is retained across recreation (#453): rotating
+        // while the file is written no longer swallows the result,
+        // and the write itself runs exactly once.
+        PendingExportWrite pending = new PendingExportWrite();
+        retainedExportWrite = pending;
+        attachedExportWrite = pending;
         setBusy(true);
+        pending.attach(exportWriteWakeup);
         IO.execute(() -> {
+            boolean success;
             try {
                 new NoteTransfer(getApplicationContext()).writePrepared(token, document);
-                runOnUiThread(() -> {
-                    if (!alive() || generation != request) return;
-                    setBusy(false);
-                    toast("游记已导出。");
-                });
+                success = true;
             } catch (IOException | RuntimeException e) {
-                runOnUiThread(() -> fail(request, "未能导出，所选文件可能为空或不完整。"));
+                success = false;
             }
+            pending.complete(success);
         });
+    }
+
+    /** Show the retained export-write outcome once, on whichever instance is alive. */
+    private void deliverExportWriteOutcome() {
+        if (!alive() || attachedExportWrite == null) return;
+        Boolean outcome = attachedExportWrite.outcome();
+        if (outcome == null || !attachedExportWrite.tryConsume()) return;
+        if (retainedExportWrite == attachedExportWrite) retainedExportWrite = null;
+        attachedExportWrite = null;
+        // A submitted delete/save keeps the editor busy on its own;
+        // only the export write releases busy here.
+        if (pendingDelete == null && pendingSave == null) setBusy(false);
+        toast(outcome ? "游记已导出。"
+            : "未能导出，所选文件可能为空或不完整。");
     }
 
     private void loadPhoto(ImageView picture, String id) {
