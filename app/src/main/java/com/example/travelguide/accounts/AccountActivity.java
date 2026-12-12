@@ -39,6 +39,9 @@ public final class AccountActivity extends Activity {
     private static final String GUEST_REGISTRATION = "guest_registration";
     private static final String GUEST_USERNAME = "guest_username";
     private static final String GUEST_NICKNAME = "guest_nickname";
+    private static final String NICKNAME_ACCOUNT = "nickname_account";
+    private static final String NICKNAME_SAVED = "nickname_saved";
+    private static final String NICKNAME_DRAFT = "nickname_draft";
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private AccountStore store;
@@ -58,6 +61,10 @@ public final class AccountActivity extends Activity {
     private EditText nicknameField;
     private long nicknameAccountId = -1;
     private String nicknameSaved;
+    // Unsaved nickname text as restored from saved state, before the
+    // profile first renders in a recreated instance (#345). While a
+    // field is visible its live text is authoritative instead.
+    private String nicknameDraftText;
 
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
@@ -67,6 +74,13 @@ public final class AccountActivity extends Activity {
             guestDraft = GuestDraft.of(savedState.getBoolean(GUEST_REGISTRATION),
                     savedState.getString(GUEST_USERNAME),
                     savedState.getString(GUEST_NICKNAME));
+            // Unsaved profile nickname (#345): the whole draft triple
+            // rides in saved state so rotation does not revert the
+            // field to the stored nickname. Resolve still refuses to
+            // show it for a different account.
+            nicknameAccountId = savedState.getLong(NICKNAME_ACCOUNT, -1);
+            nicknameSaved = savedState.getString(NICKNAME_SAVED);
+            nicknameDraftText = savedState.getString(NICKNAME_DRAFT);
         }
 
         ScrollView scroll = new ScrollView(this);
@@ -98,6 +112,13 @@ public final class AccountActivity extends Activity {
         out.putBoolean(GUEST_REGISTRATION, guestDraft.registration);
         out.putString(GUEST_USERNAME, guestDraft.username);
         out.putString(GUEST_NICKNAME, guestDraft.nickname);
+        // Capture the visible field's live text; before the profile
+        // renders in a recreated instance, keep the restored text so
+        // a second rotation does not lose it either (#345).
+        if (nicknameField != null) nicknameDraftText = nicknameField.getText().toString();
+        out.putLong(NICKNAME_ACCOUNT, nicknameAccountId);
+        out.putString(NICKNAME_SAVED, nicknameSaved);
+        out.putString(NICKNAME_DRAFT, nicknameDraftText);
         super.onSaveInstanceState(out);
     }
 
@@ -122,6 +143,7 @@ public final class AccountActivity extends Activity {
         nicknameField = null;
         nicknameAccountId = -1;
         nicknameSaved = null;
+        nicknameDraftText = null;
         page.removeAllViews();
         hero(registration ? "注册本机账号" : "登录本机账号");
         form = TravelUi.card(this);
@@ -203,12 +225,15 @@ public final class AccountActivity extends Activity {
         addButton("选择头像", false, v -> pickAvatar(account.id));
         addText("账号：" + account.username, 15);
         EditText nickname = field("昵称", InputType.TYPE_CLASS_TEXT, 48);
-        nickname.setText(NicknameDraft.resolve(account.id, account.nickname,
+        String shownNickname = NicknameDraft.resolve(account.id, account.nickname,
                 nicknameAccountId, nicknameSaved,
-                nicknameField == null ? null : nicknameField.getText().toString()));
+                nicknameField == null ? nicknameDraftText
+                        : nicknameField.getText().toString());
+        nickname.setText(shownNickname);
         nicknameField = nickname;
         nicknameAccountId = account.id;
         nicknameSaved = account.nickname;
+        nicknameDraftText = shownNickname;
         addButton("保存昵称", true, v -> {
             String input = nickname.getText().toString();
             submit(() -> store.updateNickname(account.id, input), "昵称已保存。");
