@@ -78,7 +78,7 @@ final class AsyncMapDraft {
             started = true;
             try { initial = client.beginDraftReceipt(selected, goal, receipt, budgetMs()); }
             catch (OvsaClient.Failure failure) {
-                if (!transientNetwork(failure)) submitFailure = failure;
+                if (!uncertainSubmit(failure)) submitFailure = failure;
             }
         }
         if (submitFailure != null) throw submitFailure;
@@ -104,6 +104,25 @@ final class AsyncMapDraft {
         long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
         if (left <= 0) throw OvsaClient.receiptWaitExpired();
         return left;
+    }
+
+    /**
+     * Whether a failed submission POST is uncertain rather than a
+     * definite rejection (#479): the gateway may have forwarded it
+     * and the backend may already hold this receipt, so the caller
+     * polls the original receipt within the same deadline instead
+     * of ending -- and never resubmits. A bare gateway 502/503/504
+     * with no explicit Connector error body is exactly that case,
+     * mirroring the new entry's rule (#341); an explicit error
+     * body, a definite status, a stopped/failed task all stay
+     * terminal. Only the submit path gets this grace; receipt
+     * polling keeps {@link #transientNetwork}.
+     */
+    static boolean uncertainSubmit(OvsaClient.Failure failure) {
+        return transientNetwork(failure)
+            || (!failure.explicitError
+                && (failure.status == 502 || failure.status == 503
+                    || failure.status == 504));
     }
 
     private static boolean transientNetwork(OvsaClient.Failure failure) {
