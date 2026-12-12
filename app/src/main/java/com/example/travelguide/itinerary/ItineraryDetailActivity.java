@@ -1,0 +1,190 @@
+package com.example.travelguide.itinerary;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
+import android.text.format.DateFormat;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import com.example.travelguide.ui.GlassDetails;
+import com.example.travelguide.ui.TravelUi;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Independent reading page for one history trip (issue #46), replacing
+ * the AlertDialog old text records used to open in. Device trips are
+ * re-read by id so long snapshots never ride an Intent; legacy account
+ * records carry their fields. Title, back arrow and action hierarchy
+ * match the notes detail page.
+ */
+public final class ItineraryDetailActivity extends Activity {
+    private static final String EXTRA_ID = "detail_id";
+    private static final String EXTRA_SCHEDULED = "detail_scheduled";
+    private static final String EXTRA_TITLE = "detail_title";
+    private static final String EXTRA_SNAPSHOT = "detail_snapshot";
+    private static final String EXTRA_PREFERENCES = "detail_preferences";
+    private static final String EXTRA_DEMO = "detail_demo";
+    private static final String EXTRA_CREATED = "detail_created";
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private LinearLayout body;
+    private long id;
+    private boolean scheduled;
+
+    public static Intent open(Activity host, DeviceItineraryStore.Entry entry,
+                              boolean legacy, boolean scheduled) {
+        Intent intent = new Intent(host, ItineraryDetailActivity.class)
+            .putExtra(EXTRA_SCHEDULED, scheduled);
+        if (legacy) {
+            intent.putExtra(EXTRA_TITLE, entry.title)
+                .putExtra(EXTRA_SNAPSHOT, entry.snapshot)
+                .putExtra(EXTRA_PREFERENCES, entry.preferences)
+                .putExtra(EXTRA_DEMO, entry.demo)
+                .putExtra(EXTRA_CREATED, entry.createdAt);
+        } else {
+            intent.putExtra(EXTRA_ID, entry.id);
+        }
+        return intent;
+    }
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        id = getIntent().getLongExtra(EXTRA_ID, 0);
+        scheduled = getIntent().getBooleanExtra(EXTRA_SCHEDULED, false);
+        LinearLayout root = TravelUi.column(this);
+        TravelUi.inset(this, root);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        body = TravelUi.column(this);
+        body.setPadding(dp(20), dp(14), dp(20), dp(24));
+        scroll.addView(body);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        View tabs = TravelUi.tabs(this, TravelUi.Tab.ME);
+        TravelUi.dock(this, root, tabs);
+        setContentView(root);
+        TravelUi.reveal(tabs, 3 * TravelUi.STAGGER_STEP_MS);
+        if (id > 0) loadDeviceTrip();
+        else render(legacyEntry());
+    }
+
+    private DeviceItineraryStore.Entry legacyEntry() {
+        Intent intent = getIntent();
+        return new DeviceItineraryStore.Entry(
+            intent.getStringExtra(EXTRA_TITLE),
+            intent.getStringExtra(EXTRA_PREFERENCES),
+            intent.getStringExtra(EXTRA_SNAPSHOT),
+            intent.getBooleanExtra(EXTRA_DEMO, false),
+            intent.getLongExtra(EXTRA_CREATED, 0));
+    }
+
+    private void loadDeviceTrip() {
+        render(null);
+        io.execute(() -> {
+            DeviceItineraryStore.Entry found = null;
+            try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
+                found = store.get(id);
+            } catch (RuntimeException ignored) { /* Stated below. */ }
+            DeviceItineraryStore.Entry entry = found;
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) render(entry);
+            });
+        });
+    }
+
+    private void render(DeviceItineraryStore.Entry entry) {
+        body.removeAllViews();
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(TravelUi.backButton(this, false, this::finish));
+        titleRow.addView(TravelUi.heading(this, "行程详情", 28),
+            new LinearLayout.LayoutParams(0, -2, 1));
+        body.addView(titleRow);
+        if (entry == null) {
+            TextView message = TravelUi.text(this,
+                id > 0 ? "正在读取这份行程…" : "这份行程已不在本机记录中。",
+                15, TravelUi.SECONDARY, false);
+            message.setPadding(0, dp(18), 0, 0);
+            body.addView(message);
+            return;
+        }
+        List<String> stops = new ArrayList<>();
+        if (entry.route != null)
+            for (ItineraryRoute.Stop stop : entry.route.stops()) stops.add(stop.name);
+        HistoryDetail detail = HistoryDetail.of(entry.title,
+            DateFormat.format("yyyy年M月d日 HH:mm", entry.createdAt).toString(),
+            entry.demo, entry.snapshot, entry.preferences, stops, scheduled);
+
+        LinearLayout card = TravelUi.card(this);
+        card.setPadding(0, 0, 0, dp(18));
+        card.setClipToOutline(true);
+        card.addView(GlassDetails.coverWithGlassChip(this, entry.title, "", 110, 24, true));
+        LinearLayout content = TravelUi.column(this);
+        content.setPadding(dp(18), dp(16), dp(18), 0);
+        card.addView(content);
+        TextView title = TravelUi.text(this, detail.title, 20, TravelUi.INK, true);
+        title.setLineSpacing(0, 1.2f);
+        content.addView(title);
+        TextView caption = TravelUi.text(this, detail.caption, 13, TravelUi.SECONDARY, false);
+        caption.setPadding(0, dp(5), 0, 0);
+        content.addView(caption);
+        if (!detail.stopChain.isEmpty()) {
+            TextView chain = TravelUi.text(this, detail.stopChain, 14, TravelUi.BLUE, true);
+            chain.setPadding(0, dp(12), 0, 0);
+            chain.setLineSpacing(0, 1.3f);
+            content.addView(chain);
+        }
+        TextView text = TravelUi.text(this, detail.body, 15, TravelUi.INK, false);
+        text.setPadding(0, dp(14), 0, 0);
+        text.setLineSpacing(0, 1.35f);
+        text.setTextIsSelectable(true);
+        content.addView(text);
+        if (detail.showPreferences) {
+            content.addView(TravelUi.section(this, "偏好"));
+            TextView prefs = TravelUi.text(this, detail.preferences, 15, TravelUi.INK, false);
+            prefs.setLineSpacing(0, 1.35f);
+            prefs.setTextIsSelectable(true);
+            content.addView(prefs);
+        }
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+        cardParams.topMargin = dp(16);
+        body.addView(card, cardParams);
+
+        if (detail.showMapAction) {
+            LinearLayout actions = new LinearLayout(this);
+            Button map = action(detail.mapActionLabel, true,
+                v -> startActivity(ItineraryRouteActivity.open(this, id)));
+            actions.addView(map, new LinearLayout.LayoutParams(0, -2, 1));
+            Button days = action("分天安排", false,
+                v -> startActivity(ItineraryDaysActivity.open(this, id)));
+            LinearLayout.LayoutParams daysParams = new LinearLayout.LayoutParams(0, -2, 1);
+            daysParams.leftMargin = dp(10);
+            actions.addView(days, daysParams);
+            LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(-1, -2);
+            actionsParams.topMargin = dp(14);
+            body.addView(actions, actionsParams);
+        }
+        TravelUi.enterStagger(body);
+    }
+
+    private Button action(String label, boolean filled, View.OnClickListener listener) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setTextSize(15);
+        if (filled) TravelUi.soften(this, button, TravelUi.BLUE, TravelUi.WHITE, 18);
+        else TravelUi.soften(this, button, 0x8cd9ecec, TravelUi.BLUE, 18);
+        button.setOnClickListener(listener);
+        return button;
+    }
+
+    @Override protected void onDestroy() { io.shutdownNow(); super.onDestroy(); }
+    private int dp(int n) { return TravelUi.dp(this, n); }
+}

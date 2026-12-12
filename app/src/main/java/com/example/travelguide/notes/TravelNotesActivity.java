@@ -971,7 +971,14 @@ public final class TravelNotesActivity extends Activity {
     private void header(String left, View.OnClickListener leftAction, String right,
                         View.OnClickListener rightAction) {
         toolbar.removeAllViews();
-        toolbar.addView(action(left, ACCENT, leftAction), new LinearLayout.LayoutParams(-2, dp(48)));
+        // Shared glass back disc (#46) for 返回; the editor's 取消 keeps
+        // its text label because it discards edits rather than navigating.
+        if ("返回".equals(left)) {
+            toolbar.addView(TravelUi.backButton(this, false, () -> leftAction.onClick(toolbar)));
+        } else {
+            toolbar.addView(action(left, ACCENT, leftAction),
+                new LinearLayout.LayoutParams(-2, dp(48)));
+        }
         toolbar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
         primaryAction = action(right, ACCENT, rightAction);
         primaryAction.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));

@@ -303,7 +303,8 @@ jobs:
           tap_text '查看全部历史行程'
           find_text '还没有保存过行程。'
           adb exec-out screencap -p > preview/05-history.png
-          tap_text '返回我的'
+          # #46: unified glass back disc, accessible name 返回.
+          tap_text '返回'
           tap_text '查看全部游记'
           find_text '旅行笔记'
           tap_text '新建'
