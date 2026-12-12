@@ -23,10 +23,10 @@ public final class HistoryTransferMailboxHostTest {
         HistoryTransferMailbox.Listener oldListener =
             (status, reload) -> oldPage.add(status);
         mailbox.attach(oldListener);
-        mailbox.begin();
+        long write = mailbox.begin();
         check(mailbox.inFlight(), "write in flight");
         mailbox.detach(oldListener);
-        mailbox.publish("导出未完成，目标文件可能不完整。", false);
+        mailbox.publish(write, "导出未完成，目标文件可能不完整。", false);
         check(oldPage.isEmpty(), "destroyed page receives nothing");
         check(!mailbox.inFlight(), "settled write no longer in flight");
         List<String> restored = new ArrayList<>();
@@ -42,8 +42,8 @@ public final class HistoryTransferMailboxHostTest {
         HistoryTransferMailbox direct = new HistoryTransferMailbox();
         List<String> seen = new ArrayList<>();
         direct.attach((status, reload) -> seen.add(status + "|" + reload));
-        direct.begin();
-        direct.publish("已导入为新的本机行程，原有记录未更改。", true);
+        long directWrite = direct.begin();
+        direct.publish(directWrite, "已导入为新的本机行程，原有记录未更改。", true);
         check(seen.equals(List.of("已导入为新的本机行程，原有记录未更改。|true")),
             "resumed page receives outcome immediately");
 
@@ -53,12 +53,51 @@ public final class HistoryTransferMailboxHostTest {
             (status, reload) -> seen.add("paused:" + status);
         held.attach(paused);
         held.detach(paused);
-        held.begin();
-        held.publish("整份行程已导出。", false);
+        long heldWrite = held.begin();
+        held.publish(heldWrite, "整份行程已导出。", false);
         List<String> back = new ArrayList<>();
         held.attach((status, reload) -> back.add(status));
         check(back.equals(List.of("整份行程已导出。")),
             "held outcome delivered on return");
+
+        // Issue #616: an import occupies the shared transfer state
+        // while it runs, but its outcome travels through
+        // HistoryPendingImport, not this mailbox. Settling that one
+        // import must release the shared busy flag -- without
+        // publishing a second outcome here -- so a history page
+        // opened after the import finished can import/export again.
+        HistoryTransferMailbox importing = new HistoryTransferMailbox();
+        long importToken = importing.begin();
+        check(importing.inFlight(), "import occupies shared transfer state");
+        importing.settle(importToken);
+        check(!importing.inFlight(),
+            "finished import releases shared transfer state");
+        List<String> afterImport = new ArrayList<>();
+        importing.attach((status, reload) -> afterImport.add(status));
+        check(afterImport.isEmpty(),
+            "settling an import publishes no mailbox outcome");
+        long nextToken = importing.begin();
+        check(importing.inFlight(), "next transfer can begin after import");
+        importing.settle(importToken);
+        check(importing.inFlight(),
+            "stale import token cannot release a newer transfer");
+        importing.publish(nextToken, "整份行程已导出。", false);
+        check(!importing.inFlight(), "newer transfer settles by its token");
+
+        // A stale publish still delivers its own outcome, but must
+        // not clear a newer transfer's busy flag either.
+        HistoryTransferMailbox overlapped = new HistoryTransferMailbox();
+        long first = overlapped.begin();
+        long second = overlapped.begin();
+        List<String> overlappedSeen = new ArrayList<>();
+        overlapped.attach((status, reload) -> overlappedSeen.add(status));
+        overlapped.publish(first, "整份行程已导出。", false);
+        check(overlappedSeen.equals(List.of("整份行程已导出。")),
+            "stale outcome still delivered once");
+        check(overlapped.inFlight(),
+            "stale publish does not release the newer transfer");
+        overlapped.settle(second);
+        check(!overlapped.inFlight(), "newer transfer releases by token");
 
         System.out.println("HistoryTransferMailboxHostTest: " + cases + " cases passed");
     }
