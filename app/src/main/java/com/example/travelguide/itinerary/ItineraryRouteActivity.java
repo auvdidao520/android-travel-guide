@@ -377,9 +377,29 @@ public final class ItineraryRouteActivity extends Activity {
             route, scheduleDays,
             originalDraft == null && readOnly && scheduleDays == null);
         // Vertical stop timeline inside the sheet: node + connector per stop.
-        for (int i = 0; i < route.stops().size(); i++) {
-            int index = i;
-            ItineraryRoute.Stop stop = route.stops().get(i);
+        // Rows follow the saved days (#423), grouping same-day stops
+        // so each leg arrow points at the row below it; edit controls
+        // still address the stop by its original route index.
+        java.util.List<ItineraryRoute.Stop> displayStops =
+            ItineraryDays.timelineOrder(route, scheduleDays);
+        for (int i = 0; i < displayStops.size(); i++) {
+            ItineraryRoute.Stop stop = displayStops.get(i);
+            int index = 0;
+            while (!route.stops().get(index).id.equals(stop.id)) index++;
+            if (scheduleDays != null && scheduleDays.days.size() > 1
+                    && (i == 0 || scheduleDays.dayOf(displayStops.get(i - 1).id)
+                        != scheduleDays.dayOf(stop.id))) {
+                ItineraryDays.Day day = scheduleDays.days.get(scheduleDays.dayOf(stop.id));
+                TextView dayTitle = TravelUi.text(this,
+                    day.date == null ? day.name
+                        : day.name + " · " + ItineraryDays.dateLabel(day.date),
+                    14, TravelUi.BLUE, true);
+                LinearLayout.LayoutParams daySpace =
+                    new LinearLayout.LayoutParams(-1, -2);
+                daySpace.topMargin = dp(i == 0 ? 16 : 4);
+                daySpace.bottomMargin = dp(10);
+                rows.addView(dayTitle, daySpace);
+            }
             boolean marked = progress != null && progress.hasVisited(stop.id);
             LinearLayout item = new LinearLayout(this);
             LinearLayout rail = TravelUi.column(this);
@@ -393,7 +413,8 @@ public final class ItineraryRouteActivity extends Activity {
                 marked && !dirty ? TravelUi.BLUE : 0x99d9ecec, dp(14)));
             node.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             rail.addView(node, new LinearLayout.LayoutParams(dp(28), dp(28)));
-            if (i < route.stops().size() - 1) {
+            if (i < displayStops.size() - 1 && ItineraryDays.connectorAfter(
+                    scheduleDays, stop.id, displayStops.get(i + 1).id)) {
                 View line = new View(this);
                 line.setBackgroundColor(TravelUi.LINE);
                 line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -452,7 +473,7 @@ public final class ItineraryRouteActivity extends Activity {
                 ItineraryRoute.Stop next = timelineLeg.to();
                 String key = legKey(stop, next);
                 TextView leg = TravelUi.text(this,
-                    "↓ 直线约 " + RouteEstimate.formatDistance(
+                    "↓ 到" + next.name + " · 直线约 " + RouteEstimate.formatDistance(
                         RouteEstimate.straightMeters(stop, next))
                         + " · 步行 " + legDuration(legWalk, key)
                         + " · 驾车 " + legDuration(legDrive, key),
