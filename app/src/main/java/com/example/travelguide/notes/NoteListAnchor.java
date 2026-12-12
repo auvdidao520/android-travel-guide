@@ -51,6 +51,19 @@ final class NoteListAnchor {
      * there is nothing to restore. Exact id wins wherever it moved;
      * otherwise the old index, clamped, picks the neighbour.
      */
+    /**
+     * Row currently at the viewport top while browsing (#657):
+     * the first row whose bottom is still below {@code scrollY},
+     * so a half-scrolled row anchors the neighbourhood. Past the
+     * last row's bottom the last row stands; no rows, no anchor.
+     */
+    static int visibleIndex(int[] rowBottoms, int scrollY) {
+        if (rowBottoms == null || rowBottoms.length == 0) return -1;
+        for (int i = 0; i < rowBottoms.length; i++)
+            if (rowBottoms[i] > scrollY) return i;
+        return rowBottoms.length - 1;
+    }
+
     int resolveIndex(List<String> ids) {
         if (!isActive() || ids == null || ids.isEmpty()) return -1;
         int exact = ids.indexOf(noteId);

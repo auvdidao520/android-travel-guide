@@ -390,6 +390,10 @@ public final class TravelNotesActivity extends Activity {
         out.putStringArrayList("knownPinLabels", pinLabels);
         if (attachedExportWrite != null && !attachedExportWrite.isConsumed())
             out.putBoolean("pendingExportWrite", true);
+        // Browsing without opening a note captured no anchor, so
+        // rotation returned to the list top (#657): capture the
+        // visible row now, before persisting the anchor.
+        captureVisibleListAnchor();
         out.putString("listAnchorId", listAnchor.noteId);
         out.putInt("listAnchorIndex", listAnchor.index);
         out.putInt("listAnchorOffset", listAnchor.offset);
@@ -523,6 +527,27 @@ public final class TravelNotesActivity extends Activity {
             // captured offset instead of being overwritten.
             listAnchor = NoteListAnchor.of(id, -1, 0);
         }
+    }
+
+    /**
+     * Anchor the row being browsed at save time (#657), so
+     * rotation without opening any note restores this
+     * neighbourhood instead of the list top. Only while browsing
+     * the rendered list: with the editor open the opened note's
+     * anchor stands, an existing anchor (tap in flight, restored
+     * but unconsumed) is never overwritten, and an unrendered
+     * list has no visible row to capture.
+     */
+    private void captureVisibleListAnchor() {
+        if (draft != null || listAnchor.isActive()
+                || noteRowViews.isEmpty()) return;
+        int[] bottoms = new int[noteRowViews.size()];
+        for (int i = 0; i < bottoms.length; i++)
+            bottoms[i] = noteRowViews.get(i).getBottom();
+        int index = NoteListAnchor.visibleIndex(bottoms, scroll.getScrollY());
+        if (index < 0 || index >= noteRowIds.size()) return;
+        listAnchor = NoteListAnchor.of(noteRowIds.get(index), index,
+            noteRowViews.get(index).getTop() - scroll.getScrollY());
     }
 
     private void showListTitle() {
