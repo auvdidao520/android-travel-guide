@@ -291,12 +291,22 @@ public final class ItineraryActivity extends Activity {
         // conversation exactly as it was. Only an explicit new selection
         // from the map/list replaces the places.
         if (!intent.hasExtra(PLACES)) return;
+        var selection = PlaceSelection.normalize(intent.getStringArrayListExtra(PLACES),
+            intent.getStringArrayListExtra(IDS), 3);
+        // Re-picking exactly the same places (IDs, coordinates, order)
+        // re-enters this conversation; it must not discard the draft,
+        // messages or unsent input (#250). Only a real change below
+        // starts a new draft.
+        if (PlaceSelection.sameSelection(places, originalIds,
+                selectedRoute == null ? null : selectedRoute.toJson(),
+                selection, intent.getStringExtra(SELECTED_ROUTE))) {
+            setIntent(intent);
+            return;
+        }
         cancelPlanWork();
         // The new selection supersedes any unconsumed preview from the old one.
         TripMapPreview.clear();
         setIntent(intent);
-        var selection = PlaceSelection.normalize(intent.getStringArrayListExtra(PLACES),
-            intent.getStringArrayListExtra(IDS), 3);
         places = selection.names();
         originalIds = selection.ids();
         selectedRoute = ItineraryRoute.parse(intent.getStringExtra(SELECTED_ROUTE));
