@@ -48,14 +48,23 @@ final class PlacesSearchState {
 
     /**
      * First entry: default city, empty keyword, intent category if given.
+     * {@code startSaved} is set by entries that promise the saved-marks
+     * screen (the profile entries, issue #173); category and search
+     * entries pass {@code false}. On recreation the restored
+     * {@code saved} flag wins over this initial value, so switching to
+     * search and then rotating does not bounce back to saved marks.
      * The automatic first search commits these values, so edits made
-     * before any manual search stay a draft across rotation.
+     * before any manual search stay a draft across rotation (#166).
      */
-    static PlacesSearchState initial(String startCategory) {
+    static PlacesSearchState initial(String startCategory, boolean startSaved) {
         String category = startCategory == null || startCategory.trim().isEmpty()
             ? DEFAULT_CATEGORY : startCategory.trim();
         return new PlacesSearchState(DEFAULT_CITY, "", category,
-            DEFAULT_CITY, "", category, false);
+            DEFAULT_CITY, "", category, startSaved);
+    }
+
+    static PlacesSearchState initial(String startCategory) {
+        return initial(startCategory, false);
     }
 
     /**

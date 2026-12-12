@@ -41,6 +41,8 @@ import com.example.travelguide.ui.TravelUi;
 public final class PlacesActivity extends Activity {
     public static final String EXTRA_ACCOUNT_ID = "account_id";
     public static final String EXTRA_START_CATEGORY = "start_category";
+    /** Open on the saved-marks screen instead of search (issue #173). */
+    public static final String EXTRA_START_SAVED = "start_saved";
     // Search and detail photos run on separate queues so a slow photo
     // from a closed detail cannot block the next search (#170).
     private final PlacesWorkQueues work = new PlacesWorkQueues();
@@ -80,7 +82,9 @@ public final class PlacesActivity extends Activity {
         }
         // Rotation recreates the activity: restore the search the user
         // already set up instead of resetting to the intent defaults.
-        pageState = PlacesSearchState.initial(getIntent().getStringExtra(EXTRA_START_CATEGORY));
+        pageState = PlacesSearchState.initial(
+            getIntent().getStringExtra(EXTRA_START_CATEGORY),
+            getIntent().getBooleanExtra(EXTRA_START_SAVED, false));
         if (state != null) {
             pageState = PlacesSearchState.restore(
                 state.getString(STATE_CITY), state.getString(STATE_KEYWORD),
