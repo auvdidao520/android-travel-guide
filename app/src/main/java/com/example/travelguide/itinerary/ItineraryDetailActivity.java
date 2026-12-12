@@ -38,6 +38,10 @@ public final class ItineraryDetailActivity extends Activity {
     private LinearLayout body;
     private long id;
     private Boolean scheduled;
+    /** Saved day layout groups for the stop chain (#687); empty
+     *  when unscheduled or the layout could not be read. */
+    private List<String> dayLabels = List.of();
+    private List<List<String>> dayStopNames = List.of();
     private long loadGeneration;
     private boolean resumedOnce;
     /** Last successfully read record, kept across a failed refresh (#405). */
@@ -53,6 +57,8 @@ public final class ItineraryDetailActivity extends Activity {
     private static long retainedId;
     private static DeviceItineraryStore.Entry retainedEntry;
     private static Boolean retainedScheduled;
+    private static List<String> retainedDayLabels = List.of();
+    private static List<List<String>> retainedDayStopNames = List.of();
 
     public static Intent open(Activity host, DeviceItineraryStore.Entry entry,
                               boolean legacy, Boolean scheduled) {
@@ -97,6 +103,8 @@ public final class ItineraryDetailActivity extends Activity {
             if (retainedEntry != null && retainedId == id) {
                 lastEntry = retainedEntry;
                 scheduled = retainedScheduled;
+                dayLabels = retainedDayLabels;
+                dayStopNames = retainedDayStopNames;
                 render(lastEntry, false);
             }
             loadDeviceTrip();
@@ -137,6 +145,8 @@ public final class ItineraryDetailActivity extends Activity {
         io.execute(() -> {
             DeviceItineraryStore.Entry found = null;
             Boolean dayScheduled = scheduled;
+            List<String> loadedDayLabels = List.of();
+            List<List<String>> loadedDayStopNames = List.of();
             boolean failed = false;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 found = store.get(id);
@@ -146,8 +156,34 @@ public final class ItineraryDetailActivity extends Activity {
                 // lookup is unknown, never unscheduled (#225).
                 try {
                     dayScheduled = ItineraryDayStore.hasSchedule(store, id);
+                    // The stop chain follows the saved layout, not
+                    // the original route order (#687). A layout
+                    // that no longer parses leaves the groups empty
+                    // and HistoryDetail labels the chain as the
+                    // original order instead.
+                    ItineraryDays layout = Boolean.TRUE.equals(dayScheduled)
+                        && found != null
+                        ? ItineraryDayStore.layout(store, id, found.route)
+                        : null;
+                    if (layout != null) {
+                        List<String> labels = new ArrayList<>();
+                        List<List<String>> groups = new ArrayList<>();
+                        for (ItineraryDays.Day day : layout.days) {
+                            labels.add(day.name + (day.date == null ? ""
+                                : " · " + ItineraryDays.dateLabel(day.date)));
+                            List<String> names = new ArrayList<>();
+                            for (String stopId : day.stopIds)
+                                for (ItineraryRoute.Stop stop : found.route.stops())
+                                    if (stop.id.equals(stopId)) names.add(stop.name);
+                            groups.add(names);
+                        }
+                        loadedDayLabels = labels;
+                        loadedDayStopNames = groups;
+                    }
                 } catch (RuntimeException unknown) {
                     dayScheduled = null;
+                    loadedDayLabels = List.of();
+                    loadedDayStopNames = List.of();
                 }
             } catch (RuntimeException error) {
                 // A finished-but-failed read is a terminal state with a
@@ -156,16 +192,22 @@ public final class ItineraryDetailActivity extends Activity {
             }
             DeviceItineraryStore.Entry entry = found;
             Boolean currentScheduled = dayScheduled;
+            List<String> currentDayLabels = loadedDayLabels;
+            List<List<String>> currentDayStopNames = loadedDayStopNames;
             boolean loadFailed = failed;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || generation != loadGeneration) return;
                 switch (HistoryDetail.refresh(lastEntry != null, entry != null, loadFailed)) {
                     case FRESH -> {
                         scheduled = currentScheduled;
+                        dayLabels = currentDayLabels;
+                        dayStopNames = currentDayStopNames;
                         lastEntry = entry;
                         retainedId = id;
                         retainedEntry = entry;
                         retainedScheduled = currentScheduled;
+                        retainedDayLabels = currentDayLabels;
+                        retainedDayStopNames = currentDayStopNames;
                         render(entry, false);
                     }
                     // Temporary read failure: the record is still
@@ -179,6 +221,8 @@ public final class ItineraryDetailActivity extends Activity {
                             retainedId = 0;
                             retainedEntry = null;
                             retainedScheduled = null;
+                            retainedDayLabels = List.of();
+                            retainedDayStopNames = List.of();
                         }
                         render(null, HistoryDetail.LoadState.MISSING);
                     }
@@ -228,7 +272,7 @@ public final class ItineraryDetailActivity extends Activity {
         HistoryDetail detail = HistoryDetail.of(entry.title,
             DateFormat.format("yyyy年M月d日 HH:mm", entry.createdAt).toString(),
             entry.demo, entry.snapshot, entry.preferences, stops, scheduled,
-            entry.routeEdited());
+            entry.routeEdited(), dayLabels, dayStopNames);
 
         if (stale) {
             TextView notice = TravelUi.text(this,

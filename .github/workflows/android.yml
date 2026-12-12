@@ -801,6 +801,8 @@ jobs:
         run: python3 tests/test_place_photo_exif_orientation.py
       - name: Check notes browsing position survives rotation
         run: python3 tests/test_note_list_browsing_anchor_rotation.py
+      - name: Check history detail groups stops by saved day
+        run: python3 tests/test_history_detail_day_groups.py
       - name: Check pending notes restore survives second rotation
         run: python3 tests/test_note_list_anchor_pending_restore.py
       - name: Check open place detail survives rotation
