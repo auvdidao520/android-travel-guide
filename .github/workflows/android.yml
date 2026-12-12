@@ -760,5 +760,7 @@ jobs:
         run: python3 tests/test_history_resume_adopts_transfer.py
       - name: Check chat selection restores names ids and route together
         run: python3 tests/test_itinerary_selection_restore_together.py
+      - name: Check text planner accepts multi-line saved name
+        run: python3 tests/test_text_planner_multiline_name.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
