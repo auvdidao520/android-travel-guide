@@ -51,6 +51,8 @@ jobs:
         run: python3 tests/test_detail_reload_on_resume.py
       - name: Check superseded draft clears the next-stop bar
         run: python3 tests/test_superseded_trip_bar.py
+      - name: Check note import separates invalid file from local save failure
+        run: python3 tests/test_note_import_failure.py
       - name: Check replacement picker never stacks two dialogs
         run: python3 tests/test_replacement_picker_single.py
       - name: Check same-coordinate leg keeps other road queries pending
