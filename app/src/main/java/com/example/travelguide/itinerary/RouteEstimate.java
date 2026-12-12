@@ -189,6 +189,19 @@ final class RouteEstimate {
     }
 
     /** Straight-line metres between saved coordinates; labelled as such, never a road distance. */
+    /**
+     * Straight-line total over exactly the legs {@link #segments}
+     * offers: same-day neighbours under a saved layout, original
+     * adjacency without one. The history card must not sum the
+     * original order once days reorder stops (#463).
+     */
+    static double straightTotal(ItineraryRoute route, ItineraryDays days) {
+        double total = 0;
+        for (Segment leg : segments(route, days))
+            total += straightMeters(leg.from(), leg.to());
+        return total;
+    }
+
     static double straightMeters(ItineraryRoute.Stop from, ItineraryRoute.Stop to) {
         double lat = Math.toRadians(to.latitude - from.latitude);
         double lng = Math.toRadians(to.longitude - from.longitude);

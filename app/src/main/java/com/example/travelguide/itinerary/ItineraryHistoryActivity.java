@@ -58,6 +58,12 @@ public final class ItineraryHistoryActivity extends Activity {
     private ScrollView scrollView;
     /** Day-scheduled trip ids; null when that lookup failed (#225). */
     private Set<Long> scheduled = Collections.emptySet();
+    /**
+     * Saved day layouts by trip id for the card distance (#463). A
+     * scheduled trip absent here had an unreadable layout: its card
+     * must not fall back to the original-order total.
+     */
+    private java.util.Map<Long, ItineraryDays> dayLayouts = Collections.emptyMap();
     // Oldest-loaded boundary restored from saved state (#239): the new
     // instance has loaded nothing yet, but its first refresh must re-read
     // the whole interval the old instance had expanded, not page one.
@@ -184,6 +190,7 @@ public final class ItineraryHistoryActivity extends Activity {
             List<DeviceItineraryStore.Entry> values = null;
             int older = -1;
             Set<Long> layouts = Collections.emptySet();
+            java.util.Map<Long, ItineraryDays> layoutsById = Collections.emptyMap();
             String message = "暂时无法读取本机行程。";
             try {
                 if (legacy) {
@@ -227,6 +234,7 @@ public final class ItineraryHistoryActivity extends Activity {
                         // Null marks the state unknown (#225).
                         try {
                             layouts = ItineraryDayStore.savedIds(store);
+                            layoutsById = readDayLayouts(store, layouts, values);
                         } catch (RuntimeException unreadable) {
                             layouts = null;
                         }
@@ -240,9 +248,11 @@ public final class ItineraryHistoryActivity extends Activity {
             String empty = message;
             int displayOlder = older;
             Set<Long> knownSchedules = layouts;
+            java.util.Map<Long, ItineraryDays> knownLayouts = layoutsById;
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
                     scheduled = knownSchedules;
+                    dayLayouts = knownLayouts;
                     render(display, empty, displayOlder);
                 }
             });
@@ -417,15 +427,21 @@ public final class ItineraryHistoryActivity extends Activity {
             captionSpace.topMargin = dp(4);
             content.addView(caption, captionSpace);
             if (item.route != null && item.route.stops().size() > 1) {
-                // Only saved coordinates: straight-line sum, provider durations not stored here.
-                double straight = 0;
-                for (int leg = 0; leg + 1 < item.route.stops().size(); leg++)
-                    straight += RouteEstimate.straightMeters(
-                        item.route.stops().get(leg), item.route.stops().get(leg + 1));
-                android.widget.TextView legs = TravelUi.text(this,
-                    "共 " + item.route.stops().size() + " 站 · 站间直线合计约 "
-                        + RouteEstimate.formatDistance(straight)
-                        + " · 步行/驾车用时 —（打开地图行程可查）",
+                // Only saved coordinates: straight-line sum over the
+                // legs the saved day layout actually has (#463), never
+                // cross-day original neighbours. An unreadable layout
+                // is labelled unknown, not defaulted to the original
+                // order. Provider durations are not stored here.
+                boolean layoutUnknown = scheduled == null
+                    || (scheduled.contains(item.id) && !dayLayouts.containsKey(item.id));
+                String legsText = layoutUnknown
+                    ? "共 " + item.route.stops().size()
+                        + " 站 · 站间直线合计 —（分天状态未知，打开地图行程可查）"
+                    : "共 " + item.route.stops().size() + " 站 · 站间直线合计约 "
+                        + RouteEstimate.formatDistance(RouteEstimate.straightTotal(
+                            item.route, dayLayouts.get(item.id)))
+                        + " · 步行/驾车用时 —（打开地图行程可查）";
+                android.widget.TextView legs = TravelUi.text(this, legsText,
                     13, TravelUi.SECONDARY, false);
                 LinearLayout.LayoutParams legsSpace = new LinearLayout.LayoutParams(-1, -2);
                 legsSpace.topMargin = dp(4);
@@ -494,6 +510,28 @@ public final class ItineraryHistoryActivity extends Activity {
         TravelUi.enterStagger(list);
     }
 
+    /**
+     * Day layouts for the scheduled trips among {@code entries} (#463).
+     * A trip whose layout cannot be read stays absent, which the card
+     * renders as unknown rather than the original-order total.
+     */
+    private static java.util.Map<Long, ItineraryDays> readDayLayouts(
+            DeviceItineraryStore store, Set<Long> scheduledIds,
+            List<DeviceItineraryStore.Entry> entries) {
+        java.util.Map<Long, ItineraryDays> layouts = new java.util.HashMap<>();
+        if (scheduledIds == null || entries == null) return layouts;
+        for (DeviceItineraryStore.Entry entry : entries) {
+            if (!scheduledIds.contains(entry.id)) continue;
+            try {
+                ItineraryDayStore.State state = ItineraryDayStore.load(store, entry.id);
+                if (state != null && state.days != null) layouts.put(entry.id, state.days);
+            } catch (RuntimeException unreadable) {
+                // Absent from the map: the card says unknown (#463).
+            }
+        }
+        return layouts;
+    }
+
     /** Appends the next older page; cursor paging keeps rows stable (issue #98). */
     private void loadOlder() {
         if (loadingOlder || shown == null || shown.isEmpty()) return;
@@ -507,6 +545,7 @@ public final class ItineraryHistoryActivity extends Activity {
             // must not pose as the remainder (#432).
             int olderRemaining = -1;
             Set<Long> layouts = scheduled;
+            java.util.Map<Long, ItineraryDays> olderLayouts = null;
             if (legacy) {
                 // Legacy paging stays inside the active account and
                 // never touches the guest database (#351).
@@ -523,6 +562,7 @@ public final class ItineraryHistoryActivity extends Activity {
                     : store.countOlderThan(page.get(page.size() - 1));
                 try {
                     layouts = ItineraryDayStore.savedIds(store);
+                    olderLayouts = readDayLayouts(store, layouts, page);
                 } catch (RuntimeException unreadable) {
                     layouts = null;
                 }
@@ -530,6 +570,7 @@ public final class ItineraryHistoryActivity extends Activity {
             List<DeviceItineraryStore.Entry> older = page;
             int displayOlder = olderRemaining;
             Set<Long> knownSchedules = layouts;
+            java.util.Map<Long, ItineraryDays> knownOlderLayouts = olderLayouts;
             runOnUiThread(() -> {
                 loadingOlder = false;
                 // A refresh meanwhile replaced the list; it is authoritative and
@@ -540,6 +581,12 @@ public final class ItineraryHistoryActivity extends Activity {
                     return;
                 }
                 scheduled = knownSchedules;
+                if (knownOlderLayouts != null) {
+                    java.util.Map<Long, ItineraryDays> mergedLayouts =
+                        new java.util.HashMap<>(dayLayouts);
+                    mergedLayouts.putAll(knownOlderLayouts);
+                    dayLayouts = mergedLayouts;
+                }
                 List<DeviceItineraryStore.Entry> merged = new ArrayList<>(shown);
                 merged.addAll(older);
                 render(merged, "还没有保存过行程。", displayOlder);
