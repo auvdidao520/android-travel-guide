@@ -47,6 +47,8 @@ jobs:
         run: python3 tests/test_pin_draft_restore.py
       - name: Check history footer counts only older trips
         run: python3 tests/test_history_older_count.py
+      - name: Check history footer drops stale count when recount fails
+        run: python3 tests/test_history_older_count_unknown.py
       - name: Check history count failure keeps loaded trips
         run: python3 tests/test_history_count_failure_keeps_list.py
       - name: Check async wait keeps retry text after process death
@@ -148,6 +150,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.itinerary.ItineraryDaysLoadHostTest
       - name: Check day editor restores the viewed day on recreation
         run: python3 tests/test_days_selected_day_restore.py
+      - name: Check day date picker tentative date survives recreation
+        run: python3 tests/test_days_date_picker_restore.py
       - name: Check itinerary road geometry registry
         run: |
           # Same pinned, checksum-verified JSON-java test JAR as above.
@@ -328,6 +332,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.places.TravelPinStatusHostTest
       - name: Check submitted pin save outcome survives rotation
         run: python3 tests/test_pin_save_rotation.py
+      - name: Check undrawn saved pins stay visible and redraw
+        run: python3 tests/test_travel_pin_draw_partial.py
       - name: Check late road result keeps the user camera
         run: |
           classes="$(mktemp -d)"
@@ -512,6 +518,8 @@ jobs:
         run: python3 tests/test_note_list_anchor.py
       - name: Check note pin read failure keeps retryable entry
         run: python3 tests/test_note_pin_load_failure.py
+      - name: Check pin retry cannot strand a submitted note save
+        run: python3 tests/test_note_pin_retry_save_race.py
       - name: Check note pin retry keeps existing link
         run: python3 tests/test_note_pin_retry_with_existing.py
       - name: Check send and category actions carry icons

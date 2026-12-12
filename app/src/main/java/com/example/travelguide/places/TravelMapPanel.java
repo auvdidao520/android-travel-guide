@@ -231,9 +231,12 @@ public final class TravelMapPanel extends FrameLayout {
         pinPanel.addView(handle, handleParams);
         pinStatus = TravelUi.text(host, pinStatusState.text(), 13, TravelUi.SECONDARY, false);
         // A failed pin read stays visible and tapping it retries the
-        // read in place (#245); updatePinStatus arms this only then.
+        // read in place (#245); a partial draw redraws in place
+        // without touching saved data (#483). updatePinStatus arms
+        // this only in those states.
         pinStatus.setOnClickListener(v -> {
-            if (pinStatusState.retryable()) refreshPins();
+            if (pinStatusState.drawRetryable()) renderMarkers();
+            else if (pinStatusState.retryable()) refreshPins();
         });
         pinPanel.addView(pinStatus);
         importButton = button("导入标记 JSON", v -> choosePinFile());
@@ -875,6 +878,9 @@ public final class TravelMapPanel extends FrameLayout {
 
     private void renderMarkers() {
         if (!ready || mapView == null) return;
+        int expected = 0;
+        for (Place place : pins) if (place.hasCoordinates()) expected++;
+        int drawn = 0;
         try {
             AMap map = mapView.getMap();
             for (Marker marker : markers.values()) marker.remove();
@@ -888,11 +894,21 @@ public final class TravelMapPanel extends FrameLayout {
                         .title(place.name).snippet(subtitle).anchor(0.5f, 1f)
                         .icon(BitmapDescriptorFactory.fromBitmap(
                             GlassDetails.glassPin(host, null, place.id.equals(selectedPinId)))));
-                if (marker != null) markers.put(place.id, marker);
+                if (marker != null) {
+                    markers.put(place.id, marker);
+                    drawn++;
+                }
             }
         } catch (RuntimeException | LinkageError error) {
-            pinStatus.setText("地图标记暂时无法刷新，已保存内容仍在列表。");
+            // Markers already drawn stay; the shortfall is reported
+            // below like a null marker, not hidden behind the hint.
         }
+        // A pin the SDK did not draw (null marker or a failed draw)
+        // must not silently vanish while the list still shows it
+        // (#483): the status line counts the undrawn pins and offers
+        // a redraw; a complete draw restores the normal hint.
+        pinStatusState.markersDrawn(drawn, expected);
+        updatePinStatus();
     }
 
     private static LatLng coordinates(Place place) {

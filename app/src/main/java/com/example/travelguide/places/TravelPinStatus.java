@@ -19,10 +19,13 @@ final class TravelPinStatus {
 
     private Load load = Load.LOADING;
     private boolean mapReady;
+    /** Coordinate-bearing pins the last draw did not put on the map. */
+    private int undrawn;
 
     /** A pin read started (first load or a retry). */
     void loadStarted() {
         load = Load.LOADING;
+        undrawn = 0;
     }
 
     /** The pin read succeeded; the list now shows the real pins. */
@@ -33,6 +36,24 @@ final class TravelPinStatus {
     /** The pin read failed; the empty list must not pose as truth. */
     void loadFailed() {
         load = Load.FAILED;
+        undrawn = 0;
+    }
+
+    /**
+     * Outcome of drawing the loaded pins (#483): {@code drawn} of the
+     * {@code expected} coordinate-bearing pins actually got a marker.
+     * A shortfall is its own state — the saved list and the markers
+     * that did draw stay, the status line says how many pins are not
+     * drawn, and tapping it redraws instead of posing as the normal
+     * hint. A complete draw clears it.
+     */
+    void markersDrawn(int drawn, int expected) {
+        undrawn = Math.max(0, expected - drawn);
+    }
+
+    /** Whether tapping the status line should redraw the pins. */
+    boolean drawRetryable() {
+        return load == Load.READY && undrawn > 0;
     }
 
     /** The base map finished loading. Never clears a pin failure. */
@@ -42,7 +63,7 @@ final class TravelPinStatus {
 
     /** Whether tapping the status line should retry the pin read. */
     boolean retryable() {
-        return load == Load.FAILED;
+        return load == Load.FAILED || drawRetryable();
     }
 
     /** Outcome of one pin-file import, handed to the surviving panel. */
@@ -162,6 +183,9 @@ final class TravelPinStatus {
             case LOADING:
                 return "正在读取本机标记点…";
             default:
+                if (undrawn > 0)
+                    return "有 " + undrawn + " 个收藏点暂时没画出来，"
+                        + "已保存内容仍在列表。点此重新绘制。";
                 return mapReady ? "长按地图可添加标记，也可导入 JSON。"
                     : "原生地图可用后才能长按添加；现在仍能导入和查看已保存标记。";
         }
