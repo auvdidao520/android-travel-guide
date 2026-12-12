@@ -753,8 +753,14 @@ public final class TravelNotesActivity extends Activity {
         LinkedHashSet<Uri> uris = new LinkedHashSet<>();
         if (result.getData() != null) uris.add(result.getData());
         ClipData clips = result.getClipData();
+        // Keep the importer's whole bounded fallback pool, not just
+        // the free slots: a candidate that fails to read must not
+        // leave a slot empty while a later pick was dropped here
+        // before the importer ever saw it (#403).
+        int candidateLimit = PendingPhotoImport.candidateLimit(
+                draft.photos.size(), NotesStore.MAX_PHOTOS);
         if (clips != null) {
-            for (int i = 0; i < clips.getItemCount() && uris.size() <= NotesStore.MAX_PHOTOS; i++) {
+            for (int i = 0; i < clips.getItemCount() && uris.size() < candidateLimit; i++) {
                 Uri uri = clips.getItemAt(i).getUri();
                 if (uri != null) uris.add(uri);
             }
