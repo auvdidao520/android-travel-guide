@@ -64,6 +64,20 @@ final class PendingNoteImport {
         return consumed;
     }
 
+    /**
+     * Whether this import still bars starting another one: from the
+     * moment it starts until its outcome has been delivered. The
+     * gate lives on the pending import itself, not on the page's
+     * busy flag -- a list 「重试」 rebuilds the header and clears
+     * busy, which used to re-enable 「导入游记」 mid-import and let
+     * the same file save twice with one completion toast (#478).
+     * Once the outcome is consumed, importing an independent copy
+     * is allowed again.
+     */
+    synchronized boolean blocksNewImport() {
+        return !consumed;
+    }
+
     /** Claim delivery of the outcome; only the first claimant shows it. */
     synchronized boolean tryConsume() {
         if (outcome == null || consumed) return false;
