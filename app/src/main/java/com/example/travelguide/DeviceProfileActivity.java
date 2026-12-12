@@ -413,7 +413,7 @@ public final class DeviceProfileActivity extends Activity {
             ProfilePreview.Section savedSection;
             Map<String, Direct> savedDirect = new HashMap<>();
             try {
-                // Exact total; forNotebook() is the capped pin-candidate list (#172).
+                // Exact total; forNotebook() drops coordinate-less places (#172).
                 places = Integer.toString(SavedPlaceLinks.savedCount(this));
                 List<ProfilePreview.Row> rows = new ArrayList<>();
                 for (SavedPlaceLinks.SavedPreview place
