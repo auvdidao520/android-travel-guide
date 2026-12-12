@@ -153,38 +153,57 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
     /** One page of history; {@link #list()} is only the newest page, not all of it. */
     static final int PAGE_SIZE = 60;
 
+    /**
+     * History orders by the trip's own {@code created_at} — the date the
+     * card badge shows — newest first, with id breaking same-timestamp
+     * ties. Ordering by id alone put freshly imported old trips (import
+     * keeps the file's original date) ahead of newer saves, so the newest
+     * trip landed behind 「加载更早行程」 (#200). Both cursor fragments
+     * take {@code (created_at, created_at, id)} of the boundary row.
+     */
+    static final String HISTORY_ORDER = "created_at DESC, id DESC";
+    static final String OLDER_THAN_CURSOR = "(created_at < ? OR (created_at = ? AND id < ?))";
+    static final String LOADED_FROM_CURSOR = "(created_at > ? OR (created_at = ? AND id >= ?))";
+
     /** Newest page only (preview/first screen); page older trips with {@link #listBefore}. */
     public List<Entry> list() {
-        return listBefore(Long.MAX_VALUE);
+        return query(null, null, Integer.toString(PAGE_SIZE));
     }
 
     /**
-     * The page of trips older than {@code beforeId}, newest first. Cursor (not
-     * offset) paging, so a trip saved while paging cannot shift older rows
-     * into duplicates or gaps.
+     * The page of trips older than {@code cursor} (the oldest trip already
+     * shown), newest first. Cursor (not offset) paging, so a trip saved
+     * while paging cannot shift older rows into duplicates or gaps.
      */
-    List<Entry> listBefore(long beforeId) {
-        return query("id < ?", beforeId, Integer.toString(PAGE_SIZE));
+    List<Entry> listBefore(Entry cursor) {
+        return query(OLDER_THAN_CURSOR, cursorArgs(cursor), Integer.toString(PAGE_SIZE));
     }
 
     /**
-     * Every trip from {@code oldestId} up to the newest, newest first: the
-     * interval the history page has already loaded (first page plus any
-     * older pages), re-read in one query so a refresh after returning from
-     * a detail page keeps that interval instead of snapping back to the
-     * first page (#149). Trips saved meanwhile are included, deleted ones
-     * drop out, and the single ordered query cannot duplicate or skip rows
-     * inside the interval. Bounded by what was already loaded plus saves
-     * since, never by the whole history.
+     * Every trip from {@code oldest} (the oldest trip already loaded) up
+     * to the newest, newest first: the interval the history page has
+     * already loaded (first page plus any older pages), re-read in one
+     * query so a refresh after returning from a detail page keeps that
+     * interval instead of snapping back to the first page (#149). Trips
+     * saved meanwhile are included, deleted ones drop out, an import
+     * older than the interval stays behind 「加载更早行程」, and the single
+     * ordered query cannot duplicate or skip rows inside the interval.
+     * Bounded by what was already loaded plus newer trips since, never by
+     * the whole history.
      */
-    List<Entry> listLoadedFrom(long oldestId) {
-        return query("id >= ?", oldestId, null);
+    List<Entry> listLoadedFrom(Entry oldest) {
+        return query(LOADED_FROM_CURSOR, cursorArgs(oldest), null);
     }
 
-    private List<Entry> query(String where, long id, String limit) {
+    private static String[] cursorArgs(Entry cursor) {
+        String createdAt = Long.toString(cursor.createdAt);
+        return new String[]{createdAt, createdAt, Long.toString(cursor.id)};
+    }
+
+    private List<Entry> query(String where, String[] args, String limit) {
         List<Entry> items = new ArrayList<>();
-        try (Cursor c = getReadableDatabase().query("trips", FIELDS, where,
-                new String[]{Long.toString(id)}, null, null, "id DESC", limit)) {
+        try (Cursor c = getReadableDatabase().query("trips", FIELDS, where, args,
+                null, null, HISTORY_ORDER, limit)) {
             while (c.moveToNext()) items.add(read(c));
         }
         return items;

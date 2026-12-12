@@ -71,8 +71,8 @@ public final class ItineraryHistoryActivity extends Activity {
         // interval instead of only the newest page (#149). Nothing loaded
         // yet (first open) still reads just the first screen.
         List<DeviceItineraryStore.Entry> loaded = shown;
-        long oldestLoaded = !legacy && loaded != null && !loaded.isEmpty()
-            ? loaded.get(loaded.size() - 1).id : -1;
+        DeviceItineraryStore.Entry oldestLoaded = !legacy && loaded != null && !loaded.isEmpty()
+            ? loaded.get(loaded.size() - 1) : null;
         IO.execute(() -> {
             List<DeviceItineraryStore.Entry> values = null;
             int total = -1;
@@ -88,7 +88,7 @@ public final class ItineraryHistoryActivity extends Activity {
                     }
                 } else {
                     try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                        values = oldestLoaded >= 0
+                        values = oldestLoaded != null
                             ? store.listLoadedFrom(oldestLoaded) : store.list();
                         total = store.count();
                         layouts = ItineraryDayStore.savedIds(store);
@@ -284,13 +284,13 @@ public final class ItineraryHistoryActivity extends Activity {
         loadingOlder = true;
         List<DeviceItineraryStore.Entry> shownAtStart = shown;
         int totalAtStart = shownTotal;
-        long beforeId = shownAtStart.get(shownAtStart.size() - 1).id;
+        DeviceItineraryStore.Entry cursor = shownAtStart.get(shownAtStart.size() - 1);
         IO.execute(() -> {
             List<DeviceItineraryStore.Entry> page = null;
             int total = totalAtStart;
             Set<Long> layouts = scheduled;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                page = store.listBefore(beforeId);
+                page = store.listBefore(cursor);
                 total = store.count();
                 layouts = ItineraryDayStore.savedIds(store);
             } catch (RuntimeException ignored) { /* Keep the page already shown. */ }
@@ -452,7 +452,15 @@ public final class ItineraryHistoryActivity extends Activity {
             if (!active()) return;
             importingOrExporting = false;
             notifyUser(status);
-            if (reload) refresh();
+            if (reload) {
+                // An import keeps its original date (#200): reload the
+                // date-ordered first page instead of refreshing from the
+                // loaded-interval anchor, which would hide a trip older
+                // than everything shown behind 「加载更早行程」 even when
+                // the whole history fits one page.
+                shown = null;
+                refresh();
+            }
         });
     }
 
