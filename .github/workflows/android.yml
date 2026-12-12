@@ -335,6 +335,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
             app/src/main/java/com/example/travelguide/places/Place.java \
+            app/src/main/java/com/example/travelguide/places/PlacePhotoOutcome.java \
             app/src/main/java/com/example/travelguide/places/MapPinCodec.java \
             tests/CustomPinSourceHostTest.java
           java -cp "$classes:$json_jar" \
