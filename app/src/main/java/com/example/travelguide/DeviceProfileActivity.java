@@ -309,7 +309,7 @@ public final class DeviceProfileActivity extends Activity {
         LinearLayout wrap = TravelUi.column(this);
         LinearLayout head = new LinearLayout(this);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setMinHeight(dp(56));
+        head.setMinimumHeight(dp(56));
         head.setPadding(0, dp(8), 0, dp(8));
         head.addView(kindIcon(kind, 32));
         LinearLayout words = TravelUi.column(this);
