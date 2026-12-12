@@ -552,6 +552,15 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryPendingExport.java \
             tests/HistoryPendingExportHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryPendingExportHostTest
+      - name: Check history visible record survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/HistoryScrollAnchor.java \
+            tests/HistoryScrollAnchorHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.HistoryScrollAnchorHostTest
+      - name: Check history scroll anchor wiring
+        run: python3 tests/test_history_scroll_anchor.py
       - name: Check failed place photo drops blank frame
         run: |
           classes="$(mktemp -d)"

@@ -37,6 +37,9 @@ public final class ItineraryHistoryActivity extends Activity {
     private static final String LOADED_OLDEST_CREATED_AT = "history_loaded_oldest_created_at";
     private static final String HELD_EXPORT = "history_held_export";
     private static final String HELD_EXPORT_FAILED = "history_held_export_failed";
+    private static final String ANCHOR_ID = "history_anchor_id";
+    private static final String ANCHOR_INDEX = "history_anchor_index";
+    private static final String ANCHOR_OFFSET = "history_anchor_offset";
     private boolean legacy, importingOrExporting, loadingOlder;
     private List<DeviceItineraryStore.Entry> shown;
     /** Trips older than the oldest shown; -1 while unknown. */
@@ -59,6 +62,13 @@ public final class ItineraryHistoryActivity extends Activity {
     // the whole interval the old instance had expanded, not page one.
     private long restoredOldestId = -1;
     private long restoredOldestCreatedAt;
+    // Visible-record anchor restored from saved state (#488): the
+    // first render with entries scrolls back to that record (or its
+    // nearest surviving neighbour), then the anchor is consumed.
+    // Same-instance re-renders keep using the parked scroll offset.
+    private HistoryScrollAnchor restoredAnchor = HistoryScrollAnchor.none();
+    private final List<View> rowViews = new ArrayList<>();
+    private final List<Long> rowIds = new ArrayList<>();
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -68,6 +78,10 @@ public final class ItineraryHistoryActivity extends Activity {
             // legacy history too (#351); export state is guest-only.
             restoredOldestId = state.getLong(LOADED_OLDEST_ID, -1);
             restoredOldestCreatedAt = state.getLong(LOADED_OLDEST_CREATED_AT);
+            restoredAnchor = HistoryScrollAnchor.restore(
+                state.getLong(ANCHOR_ID, -1),
+                state.getInt(ANCHOR_INDEX, -1),
+                state.getInt(ANCHOR_OFFSET));
         }
         if (state != null && !legacy) {
             pendingExport = state.getByteArray(PENDING_EXPORT);
@@ -200,7 +214,8 @@ public final class ItineraryHistoryActivity extends Activity {
     private void render(List<DeviceItineraryStore.Entry> entries, String empty, int older) {
         int parkedY = scrollView == null ? 0 : scrollView.getScrollY();
         renderContent(entries, empty, older);
-        if (parkedY > 0 && scrollView != null) {
+        if (scrollView == null) return;
+        if (parkedY > 0) {
             scrollView.getViewTreeObserver().addOnGlobalLayoutListener(
                 new ViewTreeObserver.OnGlobalLayoutListener() {
                     @Override public void onGlobalLayout() {
@@ -208,12 +223,58 @@ public final class ItineraryHistoryActivity extends Activity {
                         scrollView.scrollTo(0, parkedY);
                     }
                 });
+            return;
         }
+        // Recreated instance (#488): the new ScrollView starts at the
+        // top even though the expanded range was restored. Scroll to
+        // the record that was visible, at its old viewport offset;
+        // the already loaded pages are not re-paged.
+        if (entries != null && entries.isEmpty())
+            restoredAnchor = HistoryScrollAnchor.none();
+        if (restoredAnchor.isActive() && entries != null && !entries.isEmpty()) {
+            int target = restoredAnchor.resolveIndex(rowIds);
+            int offset = restoredAnchor.offset;
+            // Consumed in the layout listener below, so rotating
+            // again before layout re-saves this same anchor.
+            if (target >= 0 && target < rowViews.size()) {
+                View row = rowViews.get(target);
+                scrollView.getViewTreeObserver().addOnGlobalLayoutListener(
+                    new ViewTreeObserver.OnGlobalLayoutListener() {
+                        @Override public void onGlobalLayout() {
+                            scrollView.getViewTreeObserver()
+                                .removeOnGlobalLayoutListener(this);
+                            restoredAnchor = HistoryScrollAnchor.none();
+                            scrollView.scrollTo(0,
+                                Math.max(0, row.getTop() - offset));
+                        }
+                    });
+            }
+        }
+    }
+
+    /** The first (partly) visible record, for recreation restore (#488). */
+    private HistoryScrollAnchor captureAnchor() {
+        // A restored anchor not yet scrolled to is still the
+        // position to keep; the fresh list sits at the top.
+        if (restoredAnchor.isActive()) return restoredAnchor;
+        if (scrollView == null || rowViews.isEmpty() || rowIds.isEmpty())
+            return restoredAnchor;
+        int scrollY = scrollView.getScrollY();
+        for (int i = 0; i < rowViews.size(); i++) {
+            View row = rowViews.get(i);
+            if (row.getBottom() > scrollY)
+                return HistoryScrollAnchor.of(rowIds.get(i), i, row.getTop() - scrollY);
+        }
+        int last = rowViews.size() - 1;
+        return HistoryScrollAnchor.of(rowIds.get(last), last,
+            rowViews.get(last).getTop() - scrollY);
     }
 
     private void renderContent(List<DeviceItineraryStore.Entry> entries, String empty, int older) {
         shown = entries;
         shownOlder = older;
+        rowViews.clear();
+        rowIds.clear();
         list.removeAllViews();
         // Shared glass back disc (#46), same as notes and route pages.
         LinearLayout titleRow = new LinearLayout(this);
@@ -360,6 +421,8 @@ public final class ItineraryHistoryActivity extends Activity {
             LinearLayout.LayoutParams cardSpace = new LinearLayout.LayoutParams(0, -2, 1);
             cardSpace.leftMargin = dp(12);
             row.addView(card, cardSpace);
+            rowViews.add(row);
+            rowIds.add(item.id);
             add(row, position == 0 ? 18 : 14);
         }
         if (older > 0) {
@@ -589,6 +652,7 @@ public final class ItineraryHistoryActivity extends Activity {
                 // the whole history fits one page.
                 shown = null;
                 restoredOldestId = -1;
+                restoredAnchor = HistoryScrollAnchor.none();
                 refresh();
             }
         });
@@ -616,6 +680,13 @@ public final class ItineraryHistoryActivity extends Activity {
                 state.putLong(LOADED_OLDEST_CREATED_AT, restoredOldestCreatedAt);
             }
         }
+        // Keep the visible record across recreation (#488), not only
+        // the loaded range. Before the first refresh lands,
+        // captureAnchor re-saves the restored anchor untouched.
+        HistoryScrollAnchor anchor = captureAnchor();
+        state.putLong(ANCHOR_ID, anchor.tripId);
+        state.putInt(ANCHOR_INDEX, anchor.index);
+        state.putInt(ANCHOR_OFFSET, anchor.offset);
         super.onSaveInstanceState(state);
     }
 
