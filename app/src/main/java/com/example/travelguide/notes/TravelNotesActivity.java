@@ -82,6 +82,7 @@ public final class TravelNotesActivity extends Activity {
     private PendingNoteSave pendingSave;
     private String pendingExport;
     private boolean busy;
+    private boolean listRendered;
     private int generation;
 
     public static Intent newForPin(Context context, String pinId, String pinLabel) {
@@ -260,6 +261,7 @@ public final class TravelNotesActivity extends Activity {
     private void showList() {
         draft = null;
         busy = false;
+        listRendered = false;
         titleField = null;
         bodyField = null;
         final int request = ++generation;
@@ -272,6 +274,7 @@ public final class TravelNotesActivity extends Activity {
                 List<NotesStore.Note> notes = store.list();
                 runOnUiThread(() -> {
                     if (!alive() || generation != request || draft != null) return;
+                    listRendered = true;
                     showListTitle();
                     if (notes.isEmpty()) addEmptyRow();
                     for (NotesStore.Note item : notes) addNoteRow(item);
@@ -280,6 +283,7 @@ public final class TravelNotesActivity extends Activity {
             } catch (RuntimeException e) {
                 runOnUiThread(() -> {
                     if (!alive() || generation != request || draft != null) return;
+                    listRendered = true;
                     showListTitle();
                     add(actionRow("重试", ACCENT, v -> showList()), dp(52), 0);
                     toast("暂时无法读取笔记。");
@@ -401,7 +405,17 @@ public final class TravelNotesActivity extends Activity {
                     }
                 });
             } catch (RuntimeException e) {
-                runOnUiThread(() -> fail(request, "暂时无法打开这条笔记。"));
+                runOnUiThread(() -> {
+                    if (!alive() || generation != request) return;
+                    setBusy(false);
+                    // Direct entry rejected the list read, so only the
+                    // skeleton is showing; reload the list instead of
+                    // stranding it (issue #256). A rendered list or an
+                    // open editor is kept and only the toast shows.
+                    if (NoteRules.reloadListAfterOpenFailure(listRendered, draft != null))
+                        showList();
+                    toast("暂时无法打开这条笔记。");
+                });
             }
         });
     }
