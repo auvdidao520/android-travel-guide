@@ -81,6 +81,7 @@ public final class TravelNotesActivity extends Activity {
     private PendingNoteDelete pendingDelete;
     private PendingNoteSave pendingSave;
     private String pendingExport;
+    private PendingExport preparingExport;
     private boolean busy;
     private boolean listRendered;
     private int generation;
@@ -212,6 +213,26 @@ public final class TravelNotesActivity extends Activity {
                 toast("未能恢复刚选的照片，请重新选择。");
             }
         }
+        // An export still being prepared when recreation hit (picker not
+        // yet shown) is re-prepared by this instance so the picker still
+        // opens; the destroyed instance only discards its own token. If
+        // it no longer belongs to the open draft, say so instead of
+        // dropping it silently (#218).
+        preparingExport = savedState == null ? null
+                : PendingExport.restore(savedState.getString("preparingExport"));
+        if (preparingExport != null && (pendingDelete != null || pendingSave != null)) {
+            // A submitted delete/save supersedes the interrupted export.
+            preparingExport = null;
+        } else if (preparingExport != null) {
+            syncFields();
+            if (draft != null && draft.existing && preparingExport.belongsTo(draft.id)
+                    && !draft.dirty()) {
+                prepareExport(preparingExport.noteId);
+            } else {
+                preparingExport = null;
+                toast("导出已中断，请重新点导出游记。");
+            }
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -238,6 +259,7 @@ public final class TravelNotesActivity extends Activity {
             out.putBundle("pendingSave", pending);
         }
         out.putString("pendingExport", pendingExport);
+        if (preparingExport != null) out.putString("preparingExport", preparingExport.noteId);
         super.onSaveInstanceState(out);
     }
 
@@ -632,7 +654,12 @@ public final class TravelNotesActivity extends Activity {
             toast("请先保存修改，再导出游记。");
             return;
         }
-        String noteId = draft.id;
+        preparingExport = PendingExport.begin(draft.id);
+        prepareExport(draft.id);
+    }
+
+    /** Prepare the export snapshot, then hand its token to the picker. */
+    private void prepareExport(String noteId) {
         int request = generation;
         setBusy(true);
         IO.execute(() -> {
@@ -644,11 +671,15 @@ public final class TravelNotesActivity extends Activity {
                         IO.execute(() -> transfer.discard(token));
                         return;
                     }
+                    preparingExport = null;
                     setBusy(false);
                     openExportPicker(token);
                 });
             } catch (IOException | RuntimeException e) {
-                runOnUiThread(() -> fail(request, "无法准备游记，未创建导出文件。"));
+                runOnUiThread(() -> {
+                    preparingExport = null;
+                    fail(request, "无法准备游记，未创建导出文件。");
+                });
             }
         });
     }

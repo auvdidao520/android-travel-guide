@@ -17,7 +17,9 @@ public final class HistoryDetailHostTest {
         String longBody = "第一天去西湖。".repeat(200);
         HistoryDetail legacy = HistoryDetail.of(
             "西湖 · 雷峰塔", "12月3日 09:30", true, longBody, "慢节奏", List.of(), false);
-        check("title chain", "西湖 → 雷峰塔", legacy.title);
+        // No structured stops: the stored title is shown as written
+        // (#240), never rewritten by guessing where its separators are.
+        check("legacy title verbatim", "西湖 · 雷峰塔", legacy.title);
         if (!legacy.caption.contains("本地示例"))
             throw new AssertionError("caption: " + legacy.caption);
         cases++;
@@ -59,6 +61,22 @@ public final class HistoryDetailHostTest {
             throw new AssertionError("unknown caption: " + unknown.caption);
         cases++;
         check("unknown keeps actions", true, unknown.showMapAction && unknown.showDaysAction);
+        // Issue #240: a stop name may itself contain the separator.
+        // Two stops, one named with an interpunct, must render one arrow
+        // between the stops -- not a phantom third stop -- on both the
+        // detail title and the history list headline.
+        HistoryDetail dotted = HistoryDetail.of(
+            "西湖 · 湖滨码头 · 龙井村", "12月3日 09:30", false, "正文", "",
+            List.of("西湖 · 湖滨码头", "龙井村"), false);
+        check("dotted stop title", "西湖 · 湖滨码头 → 龙井村", dotted.title);
+        check("dotted stop chain", "西湖 · 湖滨码头 → 龙井村", dotted.stopChain);
+        check("headline from stops", "西湖 · 湖滨码头 → 龙井村",
+            HistoryDetail.headline("西湖 · 湖滨码头 · 龙井村",
+                List.of("西湖 · 湖滨码头", "龙井村")));
+        check("headline without stops verbatim", "西湖 · 湖滨码头 · 龙井村",
+            HistoryDetail.headline("西湖 · 湖滨码头 · 龙井村", List.of()));
+        check("headline blank title", "未命名行程",
+            HistoryDetail.headline(" ", null));
 
         // Blank title falls back honestly.
         check("blank title", "未命名行程", HistoryDetail.of(
