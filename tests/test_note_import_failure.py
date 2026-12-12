@@ -57,6 +57,29 @@ class NoteImportFailure(unittest.TestCase):
         self.assertIn('READ_FAILURE', body)
         self.assertIn('同一个文件', body)
 
+    def test_toolbar_back_cannot_bypass_running_import(self):
+        # Issue #618: system back is blocked while a note import
+        # runs, but the list toolbar's back finished the page
+        # unconditionally. Reopening the notebook then showed a
+        # fresh list whose import gate knew nothing of the retained
+        # run, so its outcome was never delivered and the same file
+        # could be submitted again. Both back actions must hold
+        # while the import gate is held, and say why.
+        show_list = re.search(r'private void showList\(\) \{.*?\n    \}\n',
+                              ACTIVITY, re.S).group(0)
+        self.assertNotIn('header("返回", v -> finish()', show_list,
+            'toolbar back must not finish unconditionally during import')
+        self.assertIn('leaveList', show_list)
+        leave = re.search(r'private void leaveList\(\) \{.*?\n    \}\n',
+                          ACTIVITY, re.S)
+        self.assertIsNotNone(leave, 'list leaving goes through one guarded exit')
+        self.assertIn('importGateHeld()', leave.group(0))
+        self.assertIn('正在导入游记', leave.group(0))
+        back = re.search(r'public void onBackPressed\(\) \{.*?\n    \}\n',
+                         ACTIVITY, re.S).group(0)
+        self.assertIn('importGateHeld()', back)
+        self.assertIn('正在导入游记', back)
+
 
 if __name__ == '__main__':
     unittest.main()
