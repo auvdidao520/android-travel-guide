@@ -46,6 +46,9 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     // which owns the layout, so pins never renumber by route order.
     private java.util.Map<String, String> labels = java.util.Map.of();
     private boolean resumed, ready, closed;
+    // The user dragged/pinched the camera on this trip (#425): the
+    // first road result must not yank it back to the whole route.
+    private boolean userMovedCamera;
     private static final String MAP_STATE = "history_route_map";
     // SDK map state from the previous instance (camera included) and
     // whether the first draw still owes it an un-refitted frame (#340).
@@ -151,6 +154,9 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         if (closed || next == null) return;
         if (route == next && shownSegments.equals(segments)
                 && labels.equals(stopLabels)) return;
+        // A different trip frames afresh; re-rendering this one
+        // keeps the user's camera (#425).
+        if (route != next) userMovedCamera = false;
         route = next;
         shownSegments = List.copyOf(segments);
         labels = java.util.Map.copyOf(stopLabels);
@@ -180,7 +186,8 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
             RouteEstimate.Result result) {
         if (closed) return;
         boolean first = resultMode == mode && roads.visible(mode).isEmpty();
-        if (roads.receive(segment, resultMode, result) && ready && resultMode == mode) draw(first);
+        if (roads.receive(segment, resultMode, result) && ready && resultMode == mode)
+            draw(ItineraryRoads.fitOnFirstRoad(first, userMovedCamera));
     }
 
     @Override public void onInvalidate() {
@@ -213,6 +220,10 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
             view.onCreate(restoredMapState);
             // Keep vertical map drags from being stolen by the surrounding ScrollView.
             view.setOnTouchListener((v, event) -> {
+                // Drag/pinch means the framing is the user's now
+                // (#425); a plain tap does not move the camera.
+                if (event.getActionMasked() == MotionEvent.ACTION_MOVE)
+                    userMovedCamera = true;
                 if (v.getParent() != null) {
                     v.getParent().requestDisallowInterceptTouchEvent(
                         event.getActionMasked() != MotionEvent.ACTION_UP
