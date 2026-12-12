@@ -11,7 +11,9 @@ import android.graphics.Paint;
 import android.location.Location;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.InputFilter;
+import android.text.TextWatcher;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -58,7 +60,12 @@ public final class TravelMapPanel extends FrameLayout {
     private static final String MAP_STATE = "home_native_map";
     private static final long LOAD_WAIT_MS = 12_000L;
     private static final String PIN_OPEN = "home_travel_pins_open";
+    private static final String PIN_DRAFT_LAT = "home_pin_draft_lat";
+    private static final String PIN_DRAFT_LNG = "home_pin_draft_lng";
+    private static final String PIN_DRAFT_NAME = "home_pin_draft_name";
+    private static final String PIN_DRAFT_NOTE = "home_pin_draft_note";
     private static final String TRIP_CAMERA_USER_MOVED = "home_trip_camera_user_moved";
+    private static final String TRIP_BAR_EXPANDED = "home_trip_bar_expanded";
     private static final String LOCATE_PENDING = "home_locate_pending";
     private static final String DEVICE_OWNER = "device-local";
     private static final int OPEN_PIN_FILE = 7712;
@@ -100,6 +107,11 @@ public final class TravelMapPanel extends FrameLayout {
     private final LinearLayout dock;
     private View header;
     private AlertDialog dialog;
+    // Unsubmitted add-pin draft (#337): position plus typed text, kept
+    // outside the dialog closure so saveMap can carry it across
+    // recreation and the editor reopens with it. Null lat = no draft.
+    private Double pinDraftLat, pinDraftLng;
+    private String pinDraftName = "", pinDraftNote = "";
     private boolean resumed, destroyed, ready;
     // The panel now on screen, so an import finishing on a panel
     // destroyed by rotation can hand its outcome to its successor
@@ -116,7 +128,17 @@ public final class TravelMapPanel extends FrameLayout {
         tripPending = trip != null;
         tripCamera = new TripCameraState(trip == null ? null : trip.route(),
             savedState != null && savedState.getBoolean(TRIP_CAMERA_USER_MOVED));
+        // Same retained draft after recreation: keep the trip bar as
+        // the user left it instead of folding the stops away (#339).
+        tripBarExpanded = trip != null && savedState != null
+            && savedState.getBoolean(TRIP_BAR_EXPANDED);
         pendingLocate.restore(savedState != null && savedState.getBoolean(LOCATE_PENDING));
+        if (savedState != null && savedState.containsKey(PIN_DRAFT_LAT)) {
+            pinDraftLat = savedState.getDouble(PIN_DRAFT_LAT);
+            pinDraftLng = savedState.getDouble(PIN_DRAFT_LNG);
+            pinDraftName = savedState.getString(PIN_DRAFT_NAME, "");
+            pinDraftNote = savedState.getString(PIN_DRAFT_NOTE, "");
+        }
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
         currentPanel = new java.lang.ref.WeakReference<>(this);
         locator = new HomeLocation(host);
@@ -243,6 +265,12 @@ public final class TravelMapPanel extends FrameLayout {
             startMap(savedState == null ? null : savedState.getBundle(MAP_STATE));
         } else {
             state("启用高德地图", v -> askConsent());
+        }
+        // Rotation dropped the editor window, not the draft: reopen it
+        // with the same position and text, still unsubmitted (#337).
+        if (pinDraftLat != null) {
+            LatLng draftAt = new LatLng(pinDraftLat, pinDraftLng);
+            post(() -> { if (active()) addPin(draftAt); });
         }
     }
 
@@ -432,7 +460,14 @@ public final class TravelMapPanel extends FrameLayout {
 
     public void saveMap(Bundle state) {
         state.putBoolean(PIN_OPEN, !pinPanelIsClosed());
+        if (pinDraftLat != null) {
+            state.putDouble(PIN_DRAFT_LAT, pinDraftLat);
+            state.putDouble(PIN_DRAFT_LNG, pinDraftLng);
+            state.putString(PIN_DRAFT_NAME, pinDraftName);
+            state.putString(PIN_DRAFT_NOTE, pinDraftNote);
+        }
         state.putBoolean(TRIP_CAMERA_USER_MOVED, tripCamera.userMoved());
+        state.putBoolean(TRIP_BAR_EXPANDED, tripBarExpanded);
         state.putBoolean(LOCATE_PENDING, pendingLocate.savedPending());
         if (mapView == null) return;
         Bundle saved = new Bundle();
@@ -635,6 +670,10 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     public void showTrip(com.example.travelguide.itinerary.TripMapPreview next) {
+        // A genuinely new draft starts folded; the same route (late
+        // road result, recreation redelivery) keeps the user's state.
+        if ((trip == null ? null : trip.route()) != (next == null ? null : next.route()))
+            tripBarExpanded = false;
         trip = next;
         tripPending = true;
         // Same route = same draft (e.g. a late road result): keep any
@@ -875,7 +914,19 @@ public final class TravelMapPanel extends FrameLayout {
         catch (ActivityNotFoundException error) { toast("没有可打开高德地图的应用"); }
     }
 
+    private void clearPinDraft() {
+        pinDraftLat = null;
+        pinDraftLng = null;
+        pinDraftName = "";
+        pinDraftNote = "";
+    }
+
     private void addPin(LatLng position) {
+        boolean restored = pinDraftLat != null
+            && pinDraftLat == position.latitude && pinDraftLng == position.longitude;
+        pinDraftLat = position.latitude;
+        pinDraftLng = position.longitude;
+        if (!restored) { pinDraftName = ""; pinDraftNote = ""; }
         LinearLayout form = TravelUi.column(host);
         form.setPadding(dp(18), dp(6), dp(18), 0);
         EditText name = new EditText(host);
@@ -884,6 +935,15 @@ public final class TravelMapPanel extends FrameLayout {
         name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         name.setSingleLine(true);
         name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(MapPinCodec.MAX_NAME)});
+        name.setText(pinDraftName);
+        name.setSelection(name.getText().length());
+        name.addTextChangedListener(new TextWatcher() {
+            @Override public void afterTextChanged(Editable text) {
+                pinDraftName = text.toString();
+            }
+            @Override public void beforeTextChanged(CharSequence t, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence t, int a, int b, int c) { }
+        });
         form.addView(name);
         EditText note = new EditText(host);
         styleInput(note);
@@ -894,11 +954,25 @@ public final class TravelMapPanel extends FrameLayout {
         note.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         note.setMaxLines(4);
         note.setFilters(new InputFilter[]{new InputFilter.LengthFilter(MapPinCodec.MAX_NOTE)});
+        note.setText(pinDraftNote);
+        note.setSelection(note.getText().length());
+        note.addTextChangedListener(new TextWatcher() {
+            @Override public void afterTextChanged(Editable text) {
+                pinDraftNote = text.toString();
+            }
+            @Override public void beforeTextChanged(CharSequence t, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence t, int a, int b, int c) { }
+        });
         form.addView(note);
         AlertDialog editor = new AlertDialog.Builder(host).setTitle("添加标记点").setView(form)
-                .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
+                .setNegativeButton("取消", (d, w) -> clearPinDraft())
+                .setPositiveButton("保存", null).create();
+        // Back/outside dismissal is a cancel too: the draft goes with
+        // it, never resurrecting after a later rotation.
+        editor.setOnCancelListener(d -> clearPinDraft());
         editor.setOnShowListener(d -> {
             Button save = editor.getButton(AlertDialog.BUTTON_POSITIVE);
+            Button cancel = editor.getButton(AlertDialog.BUTTON_NEGATIVE);
             save.setOnClickListener(v -> {
                 Place point;
                 try {
@@ -908,7 +982,17 @@ public final class TravelMapPanel extends FrameLayout {
                     name.setError(error.getMessage());
                     return;
                 }
+                // The queued write cannot be recalled once submitted,
+                // so stop offering 取消 as if it could abandon it:
+                // disable both buttons and back/outside dismissal, and
+                // say the save is in flight (#338).
                 save.setEnabled(false);
+                save.setText("正在保存…");
+                cancel.setEnabled(false);
+                editor.setCancelable(false);
+                // Submitted, no longer a draft: rotation during the
+                // write must not reopen the editor for a second save.
+                clearPinDraft();
                 pinIo.execute(() -> {
                     try {
                         boolean inserted = pinStore.save(point);
@@ -922,7 +1006,14 @@ public final class TravelMapPanel extends FrameLayout {
                     } catch (Exception error) {
                         host.runOnUiThread(() -> {
                             if (!active() || !editor.isShowing()) return;
+                            pinDraftLat = position.latitude;
+                            pinDraftLng = position.longitude;
+                            pinDraftName = name.getText().toString();
+                            pinDraftNote = note.getText().toString();
                             save.setEnabled(true);
+                            save.setText("保存");
+                            cancel.setEnabled(true);
+                            editor.setCancelable(true);
                             toast("保存失败，请重试");
                         });
                     }

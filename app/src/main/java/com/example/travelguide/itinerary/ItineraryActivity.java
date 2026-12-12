@@ -178,6 +178,15 @@ public final class ItineraryActivity extends Activity {
                 if (pickerSelection != null) pickerSelection.clear();
                 from.startActivity(chatIntent(from, picked, pickedIds, coordinateCandidates));
             }).create();
+        // System back / outside touch cancels the dialog without the
+        // negative button: abandon the unsubmitted checks exactly like
+        // tapping 取消, so reopening starts empty (#401). Recreation
+        // dismisses the dialog without cancelling it, so the #241
+        // rotation restore of pickerSelection is untouched -- an
+        // OnDismissListener here would break that.
+        dialog.setOnCancelListener(d -> {
+            if (pickerSelection != null) pickerSelection.clear();
+        });
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(chosen.size() == 3);
     }
@@ -731,10 +740,12 @@ public final class ItineraryActivity extends Activity {
         // The map gets the same edited route (#123): changed legs lose their
         // old-direction road at once and are re-queried when the map shows
         // them. Cancelling returns above, leaving the drawn trip untouched.
-        // The edit entry only exists for a confirmed draft (draftRevision),
-        // so after process death the restored stops still reach the map
-        // even though the in-process preview is gone (#238).
-        TripMapPreview.publishEdited(edit, draftRevision != null);
+        // The edit is bound to this session's draft revision (#328):
+        // if another draft became the map's current trip meanwhile,
+        // this edit switches to its own stops without borrowing that
+        // draft's modes. After process death the restored revision
+        // still lets the stops reach the map (#238).
+        TripMapPreview.publishEdited(edit, draftRevision);
         // Changed legs now show their pending road state in the session
         // too, not only on the map (#162).
         syncRoadRows();
