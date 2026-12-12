@@ -498,6 +498,8 @@ jobs:
         run: python3 tests/test_note_list_anchor.py
       - name: Check note pin read failure keeps retryable entry
         run: python3 tests/test_note_pin_load_failure.py
+      - name: Check note pin retry keeps existing link
+        run: python3 tests/test_note_pin_retry_with_existing.py
       - name: Check send and category actions carry icons
         run: python3 tests/test_action_icons.py
       - name: Check next-stop bar summarises verifiable leg time

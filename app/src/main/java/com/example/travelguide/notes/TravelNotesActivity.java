@@ -616,12 +616,18 @@ public final class TravelNotesActivity extends Activity {
         add(editor, -2, 14);
 
         if (!knownPins.isEmpty() || current.pin != null || pinsLoadFailed) {
-            // A failed candidate read keeps the entry as a retry (#333);
-            // an already-linked place still opens the chooser.
-            boolean retry = pinsLoadFailed && knownPins.isEmpty() && current.pin == null;
-            String title = retry ? "关联地点（收藏读取失败，点按重试）"
-                : current.pin == null ? "关联地点" : "地点： " + current.pin.label;
-            TextView chip = action(title, ACCENT, v -> { if (retry) retryPins(); else choosePin(); });
+            // A failed candidate read keeps the entry as a retry
+            // (#333), including when a place is already linked: the
+            // entry names the failure and the chooser offers an
+            // in-place re-read, so retrying never requires unlinking
+            // first (#451). Cancelling keeps the existing link.
+            boolean directRetry = pinsLoadFailed && knownPins.isEmpty() && current.pin == null;
+            String title = directRetry ? "关联地点（收藏读取失败，点按重试）"
+                : current.pin == null ? "关联地点"
+                : pinsLoadFailed && knownPins.isEmpty()
+                    ? "地点： " + current.pin.label + "（收藏读取失败）"
+                    : "地点： " + current.pin.label;
+            TextView chip = action(title, ACCENT, v -> { if (directRetry) retryPins(); else choosePin(); });
             chip.setBackground(tappable(PALE_BLUE, 16));
             chip.setMaxLines(2);
             chip.setEllipsize(TextUtils.TruncateAt.END);
@@ -740,22 +746,35 @@ public final class TravelNotesActivity extends Activity {
         if (draft.pin != null && choices.stream().noneMatch(pin -> pin.id.equals(draft.pin.id))) {
             choices.add(draft.pin);
         }
-        String[] labels = new String[choices.size() + 1];
+        // After a failed candidate read, the chooser itself offers
+        // re-reading the saved places (#451): the current link stays
+        // untouched unless the user picks another row, so a failed
+        // retry or a cancel keeps the existing place.
+        boolean offerRetry = pinsLoadFailed && knownPins.isEmpty();
+        int offset = offerRetry ? 2 : 1;
+        String[] labels = new String[choices.size() + offset];
         labels[0] = "不关联地点";
+        if (offerRetry) labels[1] = "重新读取收藏";
         for (int i = 0; i < choices.size(); i++) {
-            labels[i + 1] = choices.get(i).label;
+            labels[i + offset] = choices.get(i).label;
             // A previously linked place no longer in the saved list can
             // share its plain label with a saved candidate; mark it so
             // the two rows are not identical (#264).
             if (draft.pin != null && choices.get(i).id.equals(draft.pin.id)
                     && choices.stream().anyMatch(other -> !other.id.equals(draft.pin.id)
                         && other.label.equals(draft.pin.label))) {
-                labels[i + 1] += "（当前关联）";
+                labels[i + offset] += "（当前关联）";
             }
         }
         new AlertDialog.Builder(this).setTitle("关联地点").setItems(labels, (dialog, which) -> {
+            if (offerRetry && which == 1) {
+                // Re-read in place; draft.pin is not cleared first,
+                // so failure keeps the existing link (#451).
+                retryPins();
+                return;
+            }
             syncFields();
-            draft.pin = which == 0 ? null : choices.get(which - 1);
+            draft.pin = which == 0 ? null : choices.get(which - offset);
             drawEditor();
         }).setNegativeButton("取消", null).show();
     }
