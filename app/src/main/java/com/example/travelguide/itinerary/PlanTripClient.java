@@ -141,7 +141,8 @@ final class PlanTripClient {
 
     /**
      * A gateway answered the status GET with a bare temporary status
-     * (502/503/504) and no explicit {@code {"error":...}} terminal body:
+     * (502/503/504) and no explicit {@code {"error":...}} terminal body,
+     * or rate-limited the query itself (429, busy classification, #494):
      * it says nothing about the accepted receipt, so the caller keeps
      * polling the same receipt until the deadline instead of dropping
      * the draft (#151). {@code retryAfterMs} is the gateway's advertised
@@ -220,6 +221,20 @@ final class PlanTripClient {
                 // polls the original receipt (#341).
                 if(body==null && !failure.explicitError
                         && (code==502 || code==503 || code==504))
+                    throw new GatewayTransient(code,retryAfterMs(c));
+                // A rate-limited status GET on an accepted ticket is
+                // likewise not its outcome (#494): 429 here is the
+                // gateway throttling the query, not the submit-time
+                // queue rejecting a new ticket, so keep polling the
+                // same receipt after Retry-After until the deadline
+                // instead of reporting the service busy and dropping
+                // a draft the receipt can still deliver. Only a busy
+                // classification earns this -- a 429 carrying an
+                // explicit terminal code (classified otherwise, e.g.
+                // plan_trip_failed) stays terminal below, and a POST
+                // 429 remains a definite submit rejection.
+                if(body==null && code==429
+                        && failure.problem==OvsaClient.Problem.BUSY)
                     throw new GatewayTransient(code,retryAfterMs(c));
                 throw failure;
             }
