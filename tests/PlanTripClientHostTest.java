@@ -149,6 +149,8 @@ final class PlanTripClientHostTest {
         gatewayTransientWithoutErrorBodyRecovers(502);
         gatewayTransientWithoutErrorBodyRecovers(504);
         explicitErrorBodyOn503IsTerminal();
+        genericGatewayJson503RecoversOnOriginalReceipt();
+        genericGatewayJsonSubmitPollsOriginalReceipt();
         truncated202WaitingBodyRecoversOnOriginalReceipt(false);
         truncated202WaitingBodyRecoversOnOriginalReceipt(true);
         truncated200DraftBodyIsTerminal();
@@ -164,8 +166,11 @@ final class PlanTripClientHostTest {
         terminalCodeClassifies("invalid_ovsa_reply", OvsaClient.Problem.INVALID_REPLY);
         terminalCodeClassifies("plan_trip_failed", OvsaClient.Problem.UNAVAILABLE);
         terminalCodeClassifies("connector_pipe_failed", OvsaClient.Problem.UNAVAILABLE);
-        // An unknown or malformed error body keeps the status fallback.
-        terminalCodeClassifies("terminal", OvsaClient.Problem.INVALID_REPLY);
+        // A recognised Connector code with no specific classification
+        // keeps the status fallback and stays terminal. An unrecognised
+        // code is a gateway's generic JSON, not a ticket outcome, and
+        // is retried instead (#397, covered above).
+        terminalCodeClassifies("connector_not_accepting", OvsaClient.Problem.INVALID_REPLY);
         stalledPostRecoversOnOriginalReceipt();
         droppedPostRecoversOnOriginalReceipt();
         explicitSubmitRejectionIsNotPolled();
@@ -416,6 +421,72 @@ final class PlanTripClientHostTest {
         }
     }
 
+    /** Issue #397: a temporary gateway in front of the Connector can
+     *  answer its own generic JSON error ({"error":"service_unavailable"},
+     *  extra fields, free text) on the status GET. That is not a
+     *  Connector ticket outcome: polling the original receipt must
+     *  continue within the budget and return the draft once the gateway
+     *  recovers, with no second POST. Only a recognised Connector code
+     *  (plan_trip_failed above) ends the wait. */
+    private static void genericGatewayJson503RecoversOnOriginalReceipt() throws Exception {
+        for (String body : List.of(
+                "{\"error\":\"service_unavailable\"}",
+                "{\"error\":\"upstream_error\",\"message\":\"try again\"}",
+                "{\"error\":\"Service Unavailable\"}")) {
+            AtomicInteger posts = new AtomicInteger();
+            AtomicInteger gets = new AtomicInteger();
+            HttpServer server = server(exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                if ("POST".equals(exchange.getRequestMethod())) {
+                    posts.incrementAndGet();
+                    reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+                } else if (gets.incrementAndGet() == 1) {
+                    reply(exchange, 503, body);
+                } else {
+                    reply(exchange, 200, roadDraft());
+                }
+            });
+            try {
+                var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                    .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+                check(posts.get() == 1 && gets.get() == 2,
+                    "generic gateway JSON 503 " + body + " is retried on the same receipt, POST once");
+                check(draft.route().stops().size() == 2,
+                    "draft recovered after generic gateway JSON 503 " + body);
+            } finally {
+                server.stop(0);
+            }
+        }
+    }
+
+    /** Issue #397 (submit side): the same generic gateway JSON on the
+     *  POST does not prove the Connector refused the ticket, so the
+     *  original receipt is polled instead of reporting a rejection. */
+    private static void genericGatewayJsonSubmitPollsOriginalReceipt() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 503, "{\"error\":\"service_unavailable\"}");
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            check(posts.get() == 1 && gets.get() == 1,
+                "generic gateway JSON on submit polls the original receipt, POST once");
+            check(draft.route().stops().size() == 2,
+                "draft recovered after generic gateway JSON on submit");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     /** Issue #168: POST accepted, first GET answers 202 but only the
      *  first 10 bytes of {"state":"awaiting_reply"} arrive -- either as a
      *  complete short HTTP response ({@code midStream == false}) or cut
@@ -515,7 +586,12 @@ final class PlanTripClientHostTest {
                 reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
             } else {
                 gets.incrementAndGet();
-                reply(exchange, terminal, "{\"error\":\"terminal\"}");
+                // A recognised Connector terminal code (#397): an
+                // unrecognised code would be a gateway's generic JSON
+                // and would be retried instead of ending the wait.
+                reply(exchange, terminal, terminal == 410
+                    ? "{\"error\":\"trip_receipt_cancelled\"}"
+                    : "{\"error\":\"plan_trip_failed\"}");
             }
         });
         try {

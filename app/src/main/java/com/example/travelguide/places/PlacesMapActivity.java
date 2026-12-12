@@ -149,10 +149,10 @@ public final class PlacesMapActivity extends Activity {
             0xe60a6e7e, TravelUi.WHITE, v -> openExternal(0));
         external.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         actions.addView(external, new LinearLayout.LayoutParams(0, -2, 1));
+        Button[] itineraryHolder = new Button[1];
         Button itinerary = glassPill("AI 行程", TravelUi.BLUE,
-            // labels already carries each place's address (marker snippet).
-            v -> ItineraryActivity.chooseFrom(this, names, ids, labels, routeCandidates(),
-                    pickerSelection));
+            v -> openPlanner(itineraryHolder[0]));
+        itineraryHolder[0] = itinerary;
         itinerary.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         LinearLayout.LayoutParams itineraryParams = new LinearLayout.LayoutParams(-2, -2);
         itineraryParams.leftMargin = dp(10);
@@ -196,6 +196,63 @@ public final class PlacesMapActivity extends Activity {
         TravelUi.soften(this, button, bg, fg, 20);
         button.setOnClickListener(action);
         return button;
+    }
+
+    /**
+     * AI itinerary entry (#331). This page may hold a single saved
+     * place, which alone can never fill the three-stop picker; when
+     * the page's own plannable points are short of three, supplement
+     * them from the saved places (deduped by id, this page's places
+     * pre-checked) so the user can actually complete the selection
+     * here. A read failure is named, never silently treated as "no
+     * saved places"; a genuinely short saved list still reaches the
+     * picker's own three-stop explanation. No place is invented and
+     * the single-point map framing is untouched.
+     */
+    private void openPlanner(Button trigger) {
+        ArrayList<ItineraryRoute.Stop> own = routeCandidates();
+        if (own.size() >= 3) {
+            // labels already carries each place's address (marker snippet).
+            ItineraryActivity.chooseFrom(this, names, ids, labels, routeCandidates(),
+                    pickerSelection);
+            return;
+        }
+        if (trigger != null) trigger.setEnabled(false);
+        new Thread(() -> {
+            List<Place> saved = null;
+            try { saved = SavedPlaceLinks.savedWithCoordinates(this); }
+            catch (Exception failed) { /* named below, not an empty list */ }
+            List<Place> supplement = saved;
+            runOnUiThread(() -> {
+                if (trigger != null) trigger.setEnabled(true);
+                if (isFinishing() || isDestroyed()) return;
+                if (supplement == null) {
+                    Toast.makeText(this, "无法读取收藏，暂时不能补选地点。",
+                        Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                ArrayList<String> allNames = new ArrayList<>(names);
+                ArrayList<String> allIds = new ArrayList<>(ids == null ? List.of() : ids);
+                ArrayList<String> allLabels = new ArrayList<>(labels);
+                ArrayList<ItineraryRoute.Stop> stops = new ArrayList<>(own);
+                for (Place place : supplement) {
+                    if (allIds.contains(place.id)) continue;
+                    allNames.add(place.name);
+                    allIds.add(place.id);
+                    allLabels.add(place.demo ? "本地示例" : place.address);
+                    ItineraryRoute.Stop stop = place.routeStop();
+                    if (stop != null) stops.add(stop);
+                }
+                // The place this map is about starts checked, so
+                // supplementing never drops it from the trip.
+                for (ItineraryRoute.Stop stop : own) {
+                    if (!pickerSelection.contains(stop.id) && pickerSelection.size() < 3)
+                        pickerSelection.add(stop.id);
+                }
+                ItineraryActivity.chooseFrom(this, allNames, allIds, allLabels, stops,
+                        pickerSelection);
+            });
+        }).start();
     }
 
     private ArrayList<ItineraryRoute.Stop> routeCandidates() {

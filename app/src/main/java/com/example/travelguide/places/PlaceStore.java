@@ -31,7 +31,11 @@ final class PlaceStore extends SQLiteOpenHelper {
     }
 
     boolean save(Place place) throws JSONException {
-        return insert(getWritableDatabase(), place);
+        SQLiteDatabase db = getWritableDatabase();
+        // Only local markers need the semantic dedupe scan; saving a
+        // network POI keeps the plain id-conflict path.
+        return insert(db, place,
+            MapPinCodec.isLocalMarker(place) ? list(db) : List.of());
     }
 
     int saveAll(List<Place> places) throws JSONException {
@@ -39,7 +43,18 @@ final class PlaceStore extends SQLiteOpenHelper {
         db.beginTransaction();
         try {
             int inserted = 0;
-            for (Place place : places) if (insert(db, place)) inserted++;
+            // Existing rows are read once inside the transaction so a
+            // re-imported pre-upgrade marker dedupes against the row
+            // already stored, not only against its own new id (#327).
+            List<Place> existing = places.stream().anyMatch(
+                MapPinCodec::isLocalMarker)
+                ? list(db) : new ArrayList<>();
+            for (Place place : places) {
+                if (insert(db, place, existing)) {
+                    inserted++;
+                    existing.add(place);
+                }
+            }
             db.setTransactionSuccessful();
             return inserted;
         } finally {
@@ -47,8 +62,14 @@ final class PlaceStore extends SQLiteOpenHelper {
         }
     }
 
-    private boolean insert(SQLiteDatabase db, Place place) throws JSONException {
+    private boolean insert(SQLiteDatabase db, Place place, List<Place> existing)
+            throws JSONException {
         if (place.id.trim().isEmpty()) throw new IllegalArgumentException("poi_id required");
+        // Same local marker under a different id generation (the
+        // pre-#219 raw-name hash vs the cleaned-name hash) is already
+        // saved: keep the original row and its id (#327).
+        for (Place stored : existing)
+            if (MapPinCodec.sameMarker(stored, place)) return false;
         ContentValues values = new ContentValues();
         values.put("account_id", account);
         values.put("poi_id", place.id);
@@ -58,8 +79,12 @@ final class PlaceStore extends SQLiteOpenHelper {
     }
 
     List<Place> list() throws JSONException {
+        return list(getReadableDatabase());
+    }
+
+    private List<Place> list(SQLiteDatabase db) throws JSONException {
         List<Place> results = new ArrayList<>();
-        try (Cursor cursor = getReadableDatabase().query(TABLE, new String[]{"place_json"},
+        try (Cursor cursor = db.query(TABLE, new String[]{"place_json"},
                 "account_id = ?", new String[]{account}, null, null, "saved_at DESC, poi_id ASC")) {
             while (cursor.moveToNext()) {
                 Place place = Place.fromSaved(new JSONObject(cursor.getString(0)));
