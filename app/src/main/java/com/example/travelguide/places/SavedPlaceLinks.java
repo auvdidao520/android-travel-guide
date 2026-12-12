@@ -99,17 +99,8 @@ public final class SavedPlaceLinks {
      * is untouched, so selection still saves the chosen place itself.
      */
     static String candidateLabel(Place place, boolean duplicateName) {
-        String name = place.name == null ? null : place.name.trim();
-        if (!duplicateName || name == null || name.isEmpty()) return pinLabel(place.name);
-        String detail = place.address == null ? "" : place.address.trim();
-        if (detail.isEmpty()) detail = String.format(java.util.Locale.US,
-            "%.5f, %.5f", place.latitude, place.longitude);
-        String suffix = " · " + detail;
-        if (name.length() + suffix.length() > 120) {
-            int keep = Math.max(1, 120 - suffix.length());
-            name = name.substring(0, Math.min(keep, name.length())).trim();
-        }
-        return pinLabel(name + suffix);
+        return PinLabels.candidate(place.name, place.address,
+            place.latitude, place.longitude, duplicateName);
     }
 
     /** One replacement candidate: the stop to submit plus its address. */
@@ -138,16 +129,6 @@ public final class SavedPlaceLinks {
             }
         }
         return candidates;
-    }
-
-    /** Pin labels are capped at 120 chars; a longer POI name is truncated, not dropped. */
-    static String pinLabel(String name) {
-        if (name == null) return null;
-        String label = name.trim();
-        if (label.length() <= 120) return label;
-        int end = 120;
-        if (Character.isHighSurrogate(label.charAt(end - 1))) end--;
-        return label.substring(0, end).trim();
     }
 
     public static Intent openMap(Context app, String id) throws JSONException {

@@ -481,5 +481,12 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacePhotoOutcome.java \
             tests/PlacePhotoOutcomeHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacePhotoOutcomeHostTest
+      - name: Check notebook pin labels truncate whole characters
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/PinLabels.java \
+            tests/PinLabelsHostTest.java
+          java -cp "$classes" com.example.travelguide.places.PinLabelsHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
