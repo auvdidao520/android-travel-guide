@@ -494,8 +494,12 @@ export function createBridge({
     if (!isConnectorRequest(req)) return;
     // Reject the envelope without dispatching it. Only the live trip's own
     // reply may fail its HTTP request; late replies and control frames may not.
+    // A validated draft already accepted for this trip (#547) wins over a
+    // bad duplicate: refuse the duplicate, keep the stops and finished
+    // legs, and let the road lookup settle or degrade on its own deadline.
     if (pending && req.operation === 'action' && req.payload?.name === 'message.reply'
-      && req.payload.input?.message_id === pending.id) {
+      && req.payload.input?.message_id === pending.id
+      && !pending.enriching && !pending.acceptedDraft) {
       settle(502, { error: 'ovsa_reply_too_large' });
     }
     return { protocol_version: version, type: 'RESULT', request_id: req.id, ok: false, error: 'request_too_large' };

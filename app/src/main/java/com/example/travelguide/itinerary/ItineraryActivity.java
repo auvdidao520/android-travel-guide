@@ -114,11 +114,10 @@ public final class ItineraryActivity extends Activity {
         // (#129). ordered() also drops IDs whose candidates disagree.
         // Addresses filter in step with names/IDs so same-name labels
         // (#128) stay aligned with the rows that survive.
-        LinkedHashSet<String> plannableIds = new LinkedHashSet<>();
-        if (coordinateCandidates != null) for (ItineraryRoute.Stop stop : coordinateCandidates) {
-            if (stop != null && ItineraryRoute.ordered(coordinateCandidates,
-                    List.of(stop.id)) != null) plannableIds.add(stop.id);
-        }
+        // One pass over the candidates (#563): ordered() per stop
+        // rebuilt the whole index each time on the UI thread.
+        java.util.Set<String> plannableIds =
+            ItineraryRoute.plannableIds(coordinateCandidates);
         var plannable = PlannablePlaces.filter(names, ids, addresses, plannableIds);
         // Deduped by original ID: the same place listed twice must not be
         // pickable twice, while same-name branches each keep a row (#87).
