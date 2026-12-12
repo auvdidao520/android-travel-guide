@@ -119,7 +119,15 @@ final class AsyncMapDraft {
         // (#151/#397, here #465). An explicit terminal body (native
         // failure, stopped, cancelled) still ends the wait at once,
         // and the POST is never resent: startOnce already ran.
-        return !failure.explicitError
-            && (failure.status == 502 || failure.status == 503 || failure.status == 504);
+        if (!failure.explicitError
+                && (failure.status == 502 || failure.status == 503 || failure.status == 504))
+            return true;
+        // An unreadable 202 at the exchange layer (wrong content type,
+        // truncated bytes) is the same still-awaiting ticket (#480):
+        // repoll the original receipt within the deadline, on the
+        // acceptance POST as well as on polls — never resubmit, and
+        // never confuse it with a damaged final 200 draft.
+        return failure.status == 202
+            && failure.problem == OvsaClient.Problem.INVALID_REPLY;
     }
 }

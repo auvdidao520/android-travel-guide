@@ -445,9 +445,12 @@ public final class ItineraryHistoryActivity extends Activity {
             more.setOnClickListener(v -> loadOlder());
             add(more, 14);
         } else if (older < 0) {
-            // Count failed but the trips above read fine (#449): name
-            // the unknown remainder and offer a recount via refresh,
-            // instead of pretending there is nothing older.
+            // Count failed but the trips above read fine (#449), or a
+            // page appended and its recount failed (#432): name the
+            // unknown remainder and offer a recount via refresh --
+            // which re-reads the expanded interval, appended trips
+            // included -- instead of inventing a number or pretending
+            // there is nothing older. A successful zero removes this.
             Button recount = new Button(this);
             recount.setText("更早行程数量未知，点按重试");
             recount.setTextSize(13);
@@ -464,11 +467,13 @@ public final class ItineraryHistoryActivity extends Activity {
         if (loadingOlder || shown == null || shown.isEmpty()) return;
         loadingOlder = true;
         List<DeviceItineraryStore.Entry> shownAtStart = shown;
-        int olderAtStart = shownOlder;
         DeviceItineraryStore.Entry cursor = shownAtStart.get(shownAtStart.size() - 1);
         IO.execute(() -> {
             List<DeviceItineraryStore.Entry> page = null;
-            int olderRemaining = olderAtStart;
+            // Unknown until the recount below actually reads it: if the
+            // page appends but counting then fails, the pre-append count
+            // must not pose as the remainder (#432).
+            int olderRemaining = -1;
             Set<Long> layouts = scheduled;
             if (legacy) {
                 // Legacy paging stays inside the active account and
