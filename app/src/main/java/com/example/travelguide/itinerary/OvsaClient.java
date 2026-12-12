@@ -61,6 +61,54 @@ public final class OvsaClient {
         return url.regionMatches(true, 0, "http://", 0, 7);
     }
 
+    /**
+     * Retry-After (RFC 9110 §10.2.3) as a wait in milliseconds:
+     * delay-seconds or an HTTP-date, capped at 15 s like the receipt
+     * waits (#364). A date is measured from the response's own Date
+     * header when present, so gateway/client clock skew does not
+     * stretch or erase the advertised delay. Absent, past or
+     * unreadable values yield 0 and the caller uses its own pause.
+     * Shared by the plan-trip poll and the map-draft 202 wait, which
+     * read the same header.
+     */
+    static int retryAfterMs(String value, long responseDateMs, long nowMs) {
+        if (value == null) return 0;
+        String trimmed = value.trim();
+        if (trimmed.matches("[1-9][0-9]{0,5}"))
+            return Math.min(15, Integer.parseInt(trimmed)) * 1_000;
+        long targetMs = httpDateMs(trimmed);
+        if (targetMs <= 0) return 0;
+        long delayMs = targetMs - (responseDateMs > 0 ? responseDateMs : nowMs);
+        return delayMs <= 0 ? 0 : (int) Math.min(15_000, delayMs);
+    }
+
+    /** IMF-fixdate, plus the obsolete RFC 850 and asctime forms a
+     *  recipient must still parse (RFC 9110 §5.6.7); 0 if none fit. */
+    private static long httpDateMs(String value) {
+        java.time.format.DateTimeFormatter[] formats = {
+            java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME,
+            java.time.format.DateTimeFormatter.ofPattern(
+                "EEEE, dd-MMM-yy HH:mm:ss zzz", Locale.US),
+            java.time.format.DateTimeFormatter.ofPattern(
+                "EEE MMM d HH:mm:ss uuuu", Locale.US),
+        };
+        String normalized = value.replaceAll("\\s+", " ");
+        for (java.time.format.DateTimeFormatter format : formats) {
+            try {
+                return java.time.ZonedDateTime.parse(normalized, format)
+                    .toInstant().toEpochMilli();
+            } catch (RuntimeException notThisFormat) {
+                try {
+                    return java.time.LocalDateTime.parse(normalized, format)
+                        .toInstant(java.time.ZoneOffset.UTC).toEpochMilli();
+                } catch (RuntimeException alsoNot) {
+                    // Try the next HTTP-date form.
+                }
+            }
+        }
+        return 0;
+    }
+
     OvsaClient(String fullUrl, boolean demo, int connectMs, int readMs, int totalMs) {
         this(fullUrl, demo, connectMs, readMs, totalMs, false);
     }
