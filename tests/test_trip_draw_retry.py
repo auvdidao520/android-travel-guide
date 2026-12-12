@@ -64,7 +64,7 @@ class HistoryMapDrawRetry(unittest.TestCase):
         resume = re.search(r'void resume\(\) \{.*?\n    \}\n',
                            HISTORY_MAP, re.S).group(0)
         self.assertIn('drawFailed', resume)
-        self.assertIn('draw(failedFit)', resume)
+        self.assertIn('draw(failedFit && !userMovedCamera)', resume)
 
 if __name__ == '__main__':
     unittest.main()
