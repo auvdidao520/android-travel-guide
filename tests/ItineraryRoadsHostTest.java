@@ -149,6 +149,17 @@ final class ItineraryRoadsHostTest {
                 .equals("未绘制步行路线，地图只显示站点。"),
             "issue 255: nothing found keeps the stations-only status");
 
+        // Issue #425: the first road result of the current mode may
+        // frame the whole route only while the user has not moved
+        // the camera. A manually zoomed-in view keeps its framing;
+        // the polyline is still added. Later results never refit.
+        check(ItineraryRoads.fitOnFirstRoad(true, false),
+            "issue 425: untouched camera frames on first road");
+        check(!ItineraryRoads.fitOnFirstRoad(true, true),
+            "issue 425: manually moved camera is not yanked back");
+        check(!ItineraryRoads.fitOnFirstRoad(false, false),
+            "issue 425: later road results never refit");
+
         System.out.println("PASS_ITINERARY_ROADS " + assertions + " assertions");
     }
 

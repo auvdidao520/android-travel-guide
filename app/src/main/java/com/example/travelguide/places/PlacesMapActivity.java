@@ -287,7 +287,13 @@ public final class PlacesMapActivity extends Activity {
         for (int i = 0; i < names.size(); i++) {
             if (!real[i]) continue;
             try {
-                stops.add(new ItineraryRoute.Stop(ids.get(i), names.get(i), coords[i * 2], coords[i * 2 + 1]));
+                // Same normalization as Place.routeStop() (#472): the
+                // Intent carries the stored name, and an old multi-line
+                // one must not drop this place from its own map's
+                // planner while the saved list accepts it. Id and
+                // coordinates stay exactly as carried.
+                stops.add(new ItineraryRoute.Stop(ids.get(i),
+                    Place.routeName(names.get(i)), coords[i * 2], coords[i * 2 + 1]));
             } catch (IllegalArgumentException invalid) { /* Do not attach untrusted coordinates. */ }
         }
         return stops;

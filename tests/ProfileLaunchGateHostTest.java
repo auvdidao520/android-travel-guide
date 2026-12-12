@@ -24,6 +24,27 @@ public final class ProfileLaunchGateHostTest {
         check("double finish still re-arms once", true, gate.tryBegin());
         check("and blocks again", false, gate.tryBegin());
 
+        // Issue #481: the keyed form gates one in-flight saved-map
+        // open per place. The same place double-tapped is refused
+        // until delivery releases it; another place still proceeds,
+        // and releasing one key never re-arms another.
+        ProfileLaunchGate keyed = new ProfileLaunchGate();
+        check("first tap on a place proceeds", true, keyed.tryBegin("pin-a"));
+        check("double tap on same place blocked", false, keyed.tryBegin("pin-a"));
+        check("different place proceeds", true, keyed.tryBegin("pin-b"));
+        check("different place double tap blocked", false, keyed.tryBegin("pin-b"));
+        keyed.finish("pin-a");
+        check("tap after delivery proceeds", true, keyed.tryBegin("pin-a"));
+        check("other place still gated", false, keyed.tryBegin("pin-b"));
+        keyed.finish("pin-b");
+        keyed.finish("pin-b");
+        check("double finish re-arms once", true, keyed.tryBegin("pin-b"));
+        check("and blocks again", false, keyed.tryBegin("pin-b"));
+        check("null key gates as one request", true, keyed.tryBegin(null));
+        check("null key double tap blocked", false, keyed.tryBegin(null));
+        keyed.finish(null);
+        check("null key re-armed", true, keyed.tryBegin(null));
+
         System.out.println("ProfileLaunchGateHostTest: " + cases + " cases passed");
     }
 
