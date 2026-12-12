@@ -178,6 +178,15 @@ public final class ItineraryActivity extends Activity {
                 if (pickerSelection != null) pickerSelection.clear();
                 from.startActivity(chatIntent(from, picked, pickedIds, coordinateCandidates));
             }).create();
+        // System back / outside touch cancels the dialog without the
+        // negative button: abandon the unsubmitted checks exactly like
+        // tapping 取消, so reopening starts empty (#401). Recreation
+        // dismisses the dialog without cancelling it, so the #241
+        // rotation restore of pickerSelection is untouched -- an
+        // OnDismissListener here would break that.
+        dialog.setOnCancelListener(d -> {
+            if (pickerSelection != null) pickerSelection.clear();
+        });
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(chosen.size() == 3);
     }
