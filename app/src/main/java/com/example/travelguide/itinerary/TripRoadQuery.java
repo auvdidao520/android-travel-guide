@@ -37,6 +37,13 @@ public final class TripRoadQuery {
             if (stop.id.equals(leg.toId())) to = stop;
         }
         if (from == null || to == null) return;
+        // Exactly one query per pending leg of an edit, claimed against
+        // the retained draft rather than the calling panel: a panel
+        // recreated by rotation must not duplicate the in-flight query,
+        // whose failure could otherwise settle the leg before the
+        // duplicate's success arrives (#161). The timeout below
+        // guarantees the claimed query always settles the leg.
+        if (!TripMapPreview.claimRoadQuery(trip, leg)) return;
         Handler main = new Handler(Looper.getMainLooper());
         AtomicBoolean delivered = new AtomicBoolean();
         java.util.concurrent.atomic.AtomicReference<Runnable> timeout =

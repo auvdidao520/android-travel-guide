@@ -23,6 +23,7 @@ final class MapPinCodec {
     static final int MAX_PINS = 100;
     static final int MAX_BYTES = 256 * 1024;
     static final String CATEGORY = "自定义标记";
+    private static final String ID_PREFIX = "pin:";
     private static final String FORMAT = "travel-pins-v1";
 
     private MapPinCodec() {}
@@ -42,8 +43,20 @@ final class MapPinCodec {
         if (longitude == 0d) longitude = 0d;
         String key = title.length() + ":" + title + description.length() + ":" + description
                 + ":" + Double.toString(latitude) + ":" + Double.toString(longitude);
-        return new Place("pin:" + sha256(key), CATEGORY, title, description, "", "地图标记",
+        return new Place(ID_PREFIX + sha256(key), CATEGORY, title, description, "", "地图标记",
                 "", "", "", "", longitude, latitude, false);
+    }
+
+    /**
+     * Detail-page source line. Hand-added and file-imported markers share
+     * the local {@code pin:} id namespace, so neither is an Amap search
+     * result; only network POI ids keep the Amap search source. The GCJ-02
+     * coordinate note is shown separately and does not imply Amap data.
+     */
+    static String sourceLabel(Place place) {
+        return place.id.startsWith(ID_PREFIX)
+                ? "来源：本机自定义标记"
+                : "来源：高德地点搜索 · " + place.category;
     }
 
     static List<Place> read(InputStream stream) throws IOException {
