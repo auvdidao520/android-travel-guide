@@ -506,9 +506,22 @@ public final class ItineraryActivity extends Activity {
                 return;
             }
             try {
-                for (int i = 0; i < 3; i++) pois.add(new OvsaClient.Poi(originalIds.get(i), places.get(i)));
+                for (int i = 0; i < 3; i++) {
+                    // Submit the normalized one-line name the picker
+                    // already accepted (#612): a saved name spanning
+                    // two lines lives on its route stop normalized
+                    // (#219/#472) under the same original id, while
+                    // the raw display name is rejected here and was
+                    // misreported as a missing id. No matching stop
+                    // (stale or absent route) falls back to the
+                    // displayed name, still under the original id.
+                    String name = places.get(i);
+                    if (selected != null) for (ItineraryRoute.Stop stop : selected.stops())
+                        if (stop.id.equals(originalIds.get(i))) name = stop.name;
+                    pois.add(new OvsaClient.Poi(originalIds.get(i), name));
+                }
             } catch (IllegalArgumentException error) {
-                composer.setError("所选地点缺少原始标识，请重新选择。");
+                composer.setError("所选地点名称或原始标识不可用，请重新选择。");
                 return;
             }
         }
