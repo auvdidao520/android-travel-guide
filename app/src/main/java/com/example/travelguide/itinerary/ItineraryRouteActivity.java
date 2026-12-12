@@ -62,6 +62,11 @@ public final class ItineraryRouteActivity extends Activity {
     // edit vanished silently.
     private String pendingOriginal;
     private String pendingDraft;
+    // A held restore pair (#614) is being re-read, or has already
+    // used its automatic re-reads: rotation and returning to the
+    // page still re-judge it, a persistent fault does not spin.
+    private boolean loadingRoute;
+    private int scheduleRereads;
     // Stops in saved day-schedule order when a layout exists; the next
     // stop follows this order, not the original route order (#164).
     private java.util.List<ItineraryRoute.Stop> scheduleOrder;
@@ -282,6 +287,8 @@ public final class ItineraryRouteActivity extends Activity {
     }
 
     private void load(Bundle state) {
+        if (loadingRoute) return;
+        loadingRoute = true;
         io.execute(() -> {
             DeviceItineraryStore.Entry found = null;
             Set<String> read = null;
@@ -363,6 +370,7 @@ public final class ItineraryRouteActivity extends Activity {
             boolean unknownSchedule =
                 scheduleState == HistoryRouteLoad.Schedule.UNKNOWN;
             runOnUiThread(() -> {
+                loadingRoute = false;
                 if (!active()) return;
                 HistoryRouteLoad.Outcome outcome = HistoryRouteLoad.decide(
                     loadFailed, result != null && result.route != null);
@@ -380,26 +388,45 @@ public final class ItineraryRouteActivity extends Activity {
                 scheduleUnknown = unknownSchedule;
                 boolean restoredSaved = false;
                 boolean draftDropped = false;
-                if (!readOnly && pendingOriginal != null
-                        && entry.routeJson.equals(pendingOriginal)) {
-                    ItineraryRoute draft = ItineraryRoute.parse(pendingDraft);
-                    if (draft != null) route = draft;
-                    else if (pendingDraft != null) draftDropped = true;
-                } else if (pendingDraft != null && entry.routeJson.equals(pendingDraft)
-                        && !entry.routeJson.equals(pendingOriginal)) {
-                    // The save that was in flight across recreation landed
-                    // before this page read the record (#254): the restored
-                    // draft is already the stored route, present it saved.
-                    restoredSaved = true;
-                } else if (pendingDraft != null) {
-                    // The stored record moved on (or froze) since the
-                    // edit was made (#553): never write the stale draft
-                    // over it, and say the edit was not restored
-                    // instead of silently reverting to the old stops.
-                    draftDropped = true;
+                boolean draftHeld = false;
+                ItineraryRoute parsedDraft = ItineraryRoute.parse(pendingDraft);
+                switch (HistoryRouteLoad.draftRestore(scheduleState,
+                        entry.routeJson, pendingOriginal, pendingDraft,
+                        parsedDraft != null)) {
+                    case RESTORE:
+                        route = parsedDraft;
+                        break;
+                    case ALREADY_SAVED:
+                        // The save that was in flight across recreation
+                        // landed before this page read the record
+                        // (#254): the restored draft is already the
+                        // stored route, present it saved.
+                        restoredSaved = true;
+                        break;
+                    case HOLD_UNKNOWN:
+                        // The version is unchanged but the day-schedule
+                        // state could not be read (#614): unknown is
+                        // not a conflict. Keep the map read-only and
+                        // hold the pair for a re-read instead of
+                        // dropping the edit with a conflict notice.
+                        draftHeld = true;
+                        break;
+                    case DROP_CONFLICT:
+                        // The stored record moved on (or froze) since
+                        // the edit was made (#553): never write the
+                        // stale draft over it, and say the edit was
+                        // not restored instead of silently reverting
+                        // to the old stops.
+                        draftDropped = true;
+                        break;
+                    default:
+                        break;
                 }
-                pendingOriginal = null;
-                pendingDraft = null;
+                if (!draftHeld) {
+                    pendingOriginal = null;
+                    pendingDraft = null;
+                    scheduleRereads = 0;
+                }
                 showOriginal.setEnabled(true);
                 render();
                 if (restoredSaved)
@@ -407,6 +434,19 @@ public final class ItineraryRouteActivity extends Activity {
                 else if (draftDropped)
                     status.setText("行程已变更，未保存的修改未恢复。");
                 replayPendingVisit();
+                if (draftHeld && scheduleRereads < 3) {
+                    // Bounded automatic re-read (#614): a transient
+                    // schedule fault recovers on its own and the
+                    // held draft is then restored or truly judged;
+                    // a persistent fault stops here and waits for
+                    // rotation or returning to the page.
+                    scheduleRereads++;
+                    rows.postDelayed(() -> {
+                        if (active() && scheduleUnknown
+                                && pendingDraft != null && !saving)
+                            load(null);
+                    }, 1500);
+                }
             });
         });
     }
@@ -889,6 +929,13 @@ public final class ItineraryRouteActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (map != null) map.resume();
+        // Returning to a page holding an unjudged draft (#614):
+        // re-read once so a recovered schedule state restores it
+        // (or a real conflict is finally stated) instead of the
+        // edit waiting for another rotation.
+        if (entry != null && scheduleUnknown && pendingDraft != null
+                && !saving)
+            load(null);
         // onStop invalidated provider durations; repaint legs so they show "—" again.
         if (route != null && entry != null) render();
     }
@@ -907,10 +954,11 @@ public final class ItineraryRouteActivity extends Activity {
         if (dirty()) {
             if (entry != null) state.putString(ORIGINAL, entry.routeJson);
             state.putString(DRAFT, route.toJson());
-        } else if (entry == null && pendingDraft != null) {
-            // Recreation again before the record read landed (#553):
-            // carry the received restore pair through untouched so
-            // the next page can still judge it against the version.
+        } else if (pendingDraft != null) {
+            // Recreation again before the record read landed (#553),
+            // or while a same-version draft is held for a schedule
+            // re-read (#614): carry the restore pair through
+            // untouched so the next page can still judge it.
             if (pendingOriginal != null) state.putString(ORIGINAL, pendingOriginal);
             state.putString(DRAFT, pendingDraft);
         }

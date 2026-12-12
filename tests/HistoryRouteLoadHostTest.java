@@ -62,6 +62,46 @@ public final class HistoryRouteLoadHostTest {
             HistoryRouteLoad.scheduleMessage(HistoryRouteLoad.Schedule.UNSCHEDULED));
 
 
+        // Issue #614: the trip itself read fine and its version is
+        // unchanged, but the day-schedule state could not be read.
+        // Unknown is not a confirmed conflict: the unsaved draft is
+        // held for a re-read, not dropped. Only a confirmed
+        // unscheduled same-version record restores it, a confirmed
+        // schedule or a moved version drops it with the notice, and
+        // a draft that already landed stays saved either way.
+        check("unknown schedule holds same-version draft",
+            HistoryRouteLoad.DraftRestore.HOLD_UNKNOWN,
+            HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.UNKNOWN,
+                "v1", "v1", "draft"));
+        check("unscheduled same-version draft restores",
+            HistoryRouteLoad.DraftRestore.RESTORE,
+            HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.UNSCHEDULED,
+                "v1", "v1", "draft"));
+        check("scheduled same-version draft drops",
+            HistoryRouteLoad.DraftRestore.DROP_CONFLICT,
+            HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.SCHEDULED,
+                "v1", "v1", "draft"));
+        check("unknown schedule with moved version is a real conflict",
+            HistoryRouteLoad.DraftRestore.DROP_CONFLICT,
+            HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.UNKNOWN,
+                "v2", "v1", "draft"));
+        check("landed draft stays saved while schedule unknown",
+            HistoryRouteLoad.DraftRestore.ALREADY_SAVED,
+            HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.UNKNOWN,
+                "draft", "v1", "draft"));
+        check("no pending draft is nothing to restore",
+            HistoryRouteLoad.DraftRestore.NONE,
+            HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.UNKNOWN,
+                "v1", "v1", null));
+        check("unparseable held draft drops once editable confirmed",
+            HistoryRouteLoad.DraftRestore.DROP_CONFLICT,
+            HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.UNSCHEDULED,
+                "v1", "v1", "draft", false));
+        check("unparseable draft still held while schedule unknown",
+            HistoryRouteLoad.DraftRestore.HOLD_UNKNOWN,
+            HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.UNKNOWN,
+                "v1", "v1", "draft", false));
+
         System.out.println("HistoryRouteLoadHostTest: " + cases + " cases passed");
     }
 

@@ -41,6 +41,41 @@ final class HistoryRouteLoad {
         return hasSchedule ? Schedule.SCHEDULED : Schedule.UNSCHEDULED;
     }
 
+    /** What to do with an unsaved-edit restore pair on this read. */
+    enum DraftRestore { NONE, RESTORE, ALREADY_SAVED, HOLD_UNKNOWN, DROP_CONFLICT }
+
+    static DraftRestore draftRestore(Schedule schedule, String stored,
+            String pendingOriginal, String pendingDraft) {
+        return draftRestore(schedule, stored, pendingOriginal, pendingDraft, true);
+    }
+
+    /**
+     * Judge the restore pair against this read (issue #614). An
+     * unreadable day-schedule state is unknown, not a confirmed
+     * conflict: when the record version is unchanged the draft is
+     * held read-only for a re-read that can confirm the trip is
+     * still editable, instead of being dropped with a conflict
+     * notice. A moved version is a real conflict in every state,
+     * a confirmed schedule freezes the edit, and a draft that
+     * already landed stays saved. An unparseable draft only drops
+     * once editing is confirmed open; while unknown it is held
+     * and judged on the re-read like any other draft.
+     */
+    static DraftRestore draftRestore(Schedule schedule, String stored,
+            String pendingOriginal, String pendingDraft,
+            boolean draftParseable) {
+        if (pendingDraft == null) return DraftRestore.NONE;
+        if (pendingDraft.equals(stored)
+                && !pendingDraft.equals(pendingOriginal))
+            return DraftRestore.ALREADY_SAVED;
+        if (stored == null || !stored.equals(pendingOriginal))
+            return DraftRestore.DROP_CONFLICT;
+        if (schedule == Schedule.UNKNOWN) return DraftRestore.HOLD_UNKNOWN;
+        if (schedule == Schedule.SCHEDULED || !draftParseable)
+            return DraftRestore.DROP_CONFLICT;
+        return DraftRestore.RESTORE;
+    }
+
     /** Status line for a schedule state; null when editing is open. */
     static String scheduleMessage(Schedule schedule) {
         switch (schedule) {
