@@ -75,7 +75,10 @@ final class MapDraftFlowCheck {
             submit(chat, "按顺序试跑");
             waitFor(chat, "Vika 地图草案", false);
             waitFor(chat, "丙测试点", false);
-            // The context panel follows the draft order, not the original selection.
+            // The original selection stays under 从地图带入; the draft
+            // order is labelled 当前草案, not passed off as the input (#470).
+            waitFor(chat, "乙测试点  ·  丙测试点", false);
+            waitFor(chat, "当前草案", false);
             waitFor(chat, "丙测试点  ·  乙测试点", false);
             require(find(chat, v -> v instanceof TextView && "甲测试点".contentEquals(((TextView) v).getText())) == null,
                 "prior response may not overwrite the new selection");

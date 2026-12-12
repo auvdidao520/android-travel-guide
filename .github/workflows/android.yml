@@ -55,6 +55,8 @@ jobs:
         run: python3 tests/test_async_retry_draft.py
       - name: Check edit-trip returns to existing chat
         run: python3 tests/test_edit_trip_reuse.py
+      - name: Check context card keeps submitted places after map edit
+        run: python3 tests/test_context_card_original_places.py
       - name: Check Amap consent granted elsewhere applies on resume
         run: python3 tests/test_amap_consent_resume.py
       - name: Check detail refresh failure keeps last readable trip
