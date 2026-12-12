@@ -369,8 +369,12 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
             // Keep what drew; a partial draw is not a complete
             // success, so it joins the existing draw recovery
             // (#430): resume (or tapping the status) redraws once
-            // with this draw's fit intent (#604).
-            drawFailed = missingStops > 0;
+            // with this draw's fit intent. That covers a missing
+            // stop (#604) and a found road whose polyline the SDK
+            // could not create (#638) alike -- the geometry is
+            // already cached, so the redraw needs no new query.
+            // No road found at all is not redraw debt.
+            drawFailed = missingStops > 0 || drawnLegs < visible.size();
             failedFit = fit;
         } catch (RuntimeException | LinkageError ignored) {
             drawFailed = true;

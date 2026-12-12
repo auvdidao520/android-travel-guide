@@ -79,11 +79,15 @@ final class ItineraryRoads {
         } else if (drawn >= found) {
             roads = "已绘制 " + found + " / " + total + " 段高德" + transport + "路线。";
         } else {
+            // The geometry is already in hand, so offer the same
+            // in-place redraw a missing stop gets (#638).
             roads = "已查到 " + found + " / " + total + " 段高德" + transport + "路线，其中 "
-                + drawn + " 段已绘制，" + (found - drawn) + " 段未能画到地图上。";
+                + drawn + " 段已绘制，" + (found - drawn) + " 段未能画到地图上，点此重绘。";
         }
         if (missingStops <= 0) return roads;
-        return roads + "有 " + missingStops + " 个站点未能画到地图上，点此重绘。";
+        // One redraw offer covers both misses; do not repeat it.
+        return roads + "有 " + missingStops + " 个站点未能画到地图上"
+            + (drawn < found ? "。" : "，点此重绘。");
     }
 
     /** Drop every queried road; the route itself stays so a new explicit query can redraw. */

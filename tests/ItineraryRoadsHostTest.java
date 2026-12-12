@@ -140,10 +140,10 @@ final class ItineraryRoadsHostTest {
                 .equals("已绘制 1 / 1 段高德步行路线。"),
             "issue 255: fully drawn status unchanged");
         check(ItineraryRoads.drawStatus(0, 1, 1, "步行")
-                .equals("已查到 1 / 1 段高德步行路线，其中 0 段已绘制，1 段未能画到地图上。"),
-            "issue 255: found-but-undrawn is not reported as drawn");
+                .equals("已查到 1 / 1 段高德步行路线，其中 0 段已绘制，1 段未能画到地图上，点此重绘。"),
+            "issue 638: found-but-undrawn offers an in-place redraw");
         check(ItineraryRoads.drawStatus(1, 2, 3, "驾车")
-                .equals("已查到 2 / 3 段高德驾车路线，其中 1 段已绘制，1 段未能画到地图上。"),
+                .equals("已查到 2 / 3 段高德驾车路线，其中 1 段已绘制，1 段未能画到地图上，点此重绘。"),
             "issue 255: partial draw counts only added legs");
         check(ItineraryRoads.drawStatus(0, 0, 2, "步行")
                 .equals("未绘制步行路线，地图只显示站点。"),
@@ -175,9 +175,9 @@ final class ItineraryRoadsHostTest {
                 .equals("未绘制步行路线。有 2 个站点未能画到地图上，点此重绘。"),
             "issue 604: no road and missing stops both reported");
         check(ItineraryRoads.drawStatus(0, 1, 1, "驾车", 1)
-                .equals("已查到 1 / 1 段高德驾车路线，其中 0 段已绘制，1 段未能画到地图上。"
-                    + "有 1 个站点未能画到地图上，点此重绘。"),
-            "issue 604: undrawn leg and missing stop both reported");
+                .equals("已查到 1 / 1 段高德驾车路线，其中 0 段已绘制，1 段未能画到地图上，点此重绘。"
+                    + "有 1 个站点未能画到地图上。"),
+            "issue 638: undrawn leg and missing stop share one redraw offer");
 
         System.out.println("PASS_ITINERARY_ROADS " + assertions + " assertions");
     }
