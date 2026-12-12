@@ -314,13 +314,27 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
 
     boolean updateRoute(long id, String expectedJson, ItineraryRoute edited) {
         if (id <= 0 || expectedJson == null || edited == null) return false;
-        ContentValues row = new ContentValues();
-        row.put("title", edited.title());
-        row.put("route_json", edited.toJson());
-        row.put("route_edited", 1);
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
+            // Read the stored title under the same CAS guard (#459):
+            // an explicitly given title (e.g. imported) must survive
+            // a stop reorder, while the auto-generated stop summary
+            // follows the edited route.
+            String storedTitle;
+            try (Cursor cursor = db.query("trips", new String[]{"title"},
+                    "id = ? AND route_json = ? AND is_demo = 0",
+                    new String[]{Long.toString(id), expectedJson},
+                    null, null, null, "1")) {
+                if (!cursor.moveToFirst()) return false;
+                storedTitle = cursor.getString(0);
+            }
+            ItineraryRoute before = ItineraryRoute.parse(expectedJson);
+            ContentValues row = new ContentValues();
+            row.put("title", HistoryRouteSave.titleAfterEdit(storedTitle,
+                before == null ? null : before.title(), edited.title()));
+            row.put("route_json", edited.toJson());
+            row.put("route_edited", 1);
             if (db.update("trips", row, "id = ? AND route_json = ? AND is_demo = 0",
                     new String[]{Long.toString(id), expectedJson}) != 1) return false;
             // A replaced stop must not regain an old check-in if it is later added back.
@@ -422,8 +436,12 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
 
         /** Local view of a route updateRoute() already committed, for when reading it back fails. */
         Entry withSavedRoute(ItineraryRoute saved) {
-            return new Entry(id, saved.title(), preferences, snapshot, demo, createdAt,
-                saved.toJson(), true);
+            // Same title rule as updateRoute (#459): the local view
+            // after a committed edit must not rename a custom title
+            // just because reading the row back failed.
+            return new Entry(id, HistoryRouteSave.titleAfterEdit(title,
+                    route == null ? null : route.title(), saved.title()),
+                preferences, snapshot, demo, createdAt, saved.toJson(), true);
         }
     }
 }

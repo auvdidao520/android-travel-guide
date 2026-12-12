@@ -41,4 +41,18 @@ final class HistoryRouteSave {
                 + "请从历史行程重新打开核对新版，再重新应用修改；直接重试不会覆盖新版。"
             : "未能保存。请重试，或从历史行程重新打开。";
     }
+
+    /**
+     * Title a route edit leaves behind (#459). A stored title that
+     * differs from the old route's auto-generated stop summary was
+     * explicitly given (e.g. an imported trip's name) and survives
+     * reordering/replacing stops; only the auto summary itself
+     * follows the edited route. An unknown old summary preserves
+     * the stored title rather than guessing a rename.
+     */
+    static String titleAfterEdit(String storedTitle, String beforeTitle,
+            String editedTitle) {
+        return beforeTitle != null && beforeTitle.equals(storedTitle)
+            ? editedTitle : storedTitle;
+    }
 }
