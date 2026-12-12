@@ -313,6 +313,21 @@ public final class ItineraryDaysHostTest {
             "issue 356: single-day labels stay sequential");
         // A layout that exists but could not be read must not fall
         // back to route-order numbers either: position is unknown.
+        // Issue #423: the timeline rows themselves must follow the
+        // saved days, not just their numbers. With lingyin on day 2
+        // the list runs west, longjing, lingyin; west's same-day leg
+        // arrow then points at the row below it (longjing), and no
+        // connector joins day 1's last stop to day 2's first.
+        check(ItineraryDays.timelineOrder(trip, scheduled)
+                .equals(List.of(west, longjing, lingyin)),
+            "issue 423: timeline rows group same-day stops together");
+        check(ItineraryDays.timelineOrder(trip, null).equals(trip.stops()),
+            "issue 423: unscheduled timeline keeps route order");
+        check(ItineraryDays.connectorAfter(scheduled, "west", "longjing")
+                && !ItineraryDays.connectorAfter(scheduled, "longjing", "lingyin"),
+            "issue 423: connector only joins same-day neighbours");
+        check(ItineraryDays.connectorAfter(null, "west", "lingyin"),
+            "issue 423: unscheduled connector unchanged");
         var unknownLabels = ItineraryDays.stopLabels(trip, null, true);
         check("?".equals(unknownLabels.get("west"))
             && "?".equals(unknownLabels.get("lingyin"))
