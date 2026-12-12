@@ -74,7 +74,10 @@ final class PlanTripClient {
      * capability minted by {@link AsyncPlanTrip} before submission so the
      * same receipt can be polled across Activity recreation (#125).
      *
-     * <p>Returns true when the server confirmed acceptance (202). An
+     * <p>Returns a confirmed {@link Submission} when the server
+     * accepted (202), carrying that reply's Retry-After hint so the
+     * first status query waits as advertised (#662), not only later
+     * polls (#456). An
      * explicit HTTP rejection surfaces at once as {@link OvsaClient.Failure}
      * and its receipt must never be polled. A bare gateway 502/503/504
      * with no explicit {@code {"error":...}} body is not such a rejection
@@ -82,12 +85,19 @@ final class PlanTripClient {
      * hold the receipt, so it is uncertain like any other outcome -- the
      * accepted 202 body stalled past the read timeout, the connection
      * dropped, the reply was truncated. The submission may
-     * already be accepted, so false is returned and the caller must ask the
+     * already be accepted, so an unconfirmed submission is returned
+     * and the caller must ask the
      * original receipt directly instead of reporting a timeout or resending
      * the POST (#124). Acceptance is never assumed: if the receipt does not
      * exist, the status GET's own answer says so.
      */
-    boolean submit(ItineraryRoute route, String goal, String authorization, long deadline,
+    /** Submit outcome: confirmed acceptance plus its Retry-After
+     *  pacing for the first poll (0 = no usable hint), or
+     *  unconfirmed -- the receipt may still exist and is asked
+     *  directly (#124). */
+    record Submission(boolean confirmed, int retryAfterMs) {}
+
+    Submission submit(ItineraryRoute route, String goal, String authorization, long deadline,
             Consumer<String> progress) throws IOException {
         final byte[] request;
         try {
@@ -100,8 +110,8 @@ final class PlanTripClient {
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REQUEST,0);
         }
         try {
-            call(submit,authorization,request,deadline,progress);
-            return true;
+            Reply accepted = call(submit,authorization,request,deadline,progress);
+            return new Submission(true, accepted.retryAfterMs);
         } catch (OvsaClient.Failure explicitRejection) {
             // A bare gateway 502/503/504 (no explicit {"error":...}
             // body) does not prove the backend refused: it may have
@@ -116,7 +126,7 @@ final class PlanTripClient {
                         || explicitRejection.status == 504)) {
                 if (System.nanoTime() >= deadline)
                     throw new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT,0);
-                return false;
+                return new Submission(false, 0);
             }
             // The server answered with a definite HTTP status: report it
             // at once, never poll a receipt it refused (#124). A 404 here
@@ -135,7 +145,7 @@ final class PlanTripClient {
             // budget is already spent.
             if (System.nanoTime() >= deadline)
                 throw new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT,0);
-            return false;
+            return new Submission(false, 0);
         }
     }
 
@@ -194,7 +204,8 @@ final class PlanTripClient {
         }
     }
 
-    /** A 200/202 reply body; retryAfterMs only on a waiting 202 poll. */
+    /** A 200/202 reply body; retryAfterMs only on a waiting 202,
+     *  whether the submit acceptance (#662) or a status poll (#456). */
     private record Reply(JSONObject json, int retryAfterMs) {}
 
     private Reply call(URL url, String authorization, byte[] body, long deadline, Consumer<String> progress)
@@ -259,10 +270,12 @@ final class PlanTripClient {
             // uncertain there, so it is never swallowed here.
             boolean waitingPoll=code==202 && body==null;
             // A still-processing 202 may advertise when to ask again
-            // (#456); read the hint before the body so even an
-            // unreadable waiting body (#168) keeps the pacing. The
-            // value is capped like the gateway form (#364).
-            int retryAfterMs=waitingPoll ? retryAfterMs(c) : 0;
+            // -- on a status poll (#456) and on the submit acceptance
+            // itself, pacing the first query (#662). Read the hint
+            // before the body so even an unreadable waiting body
+            // (#168) keeps the pacing. The value is capped like the
+            // gateway form (#364).
+            int retryAfterMs=code==202 ? retryAfterMs(c) : 0;
             try {
                 String type=c.getContentType();
                 if(type==null || !"application/json".equals(type.split(";",2)[0].trim().toLowerCase(Locale.ROOT))

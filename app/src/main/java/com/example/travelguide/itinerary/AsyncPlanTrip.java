@@ -20,6 +20,12 @@ final class AsyncPlanTrip {
     private final String authorization;
     private final long deadline = System.nanoTime() + PlanTripClient.TIMEOUT_MS * 1_000_000L;
     private boolean started;
+    // Earliest first status query after a confirmed submission:
+    // the acceptance's Retry-After when advertised (#662), else the
+    // default pause. Shared so a page recreated during that wait
+    // does not query early either; 0 when no wait applies (resumed
+    // or uncertain submission, asked at once as before).
+    private volatile long firstPollNotBeforeNanos;
     private IOException submitFailure;
     private volatile String stage;
     private volatile PlanTripClient.Draft completed;
@@ -45,15 +51,21 @@ final class AsyncPlanTrip {
         PlanTripClient.Draft settled = settledDraft();
         if (settled != null) return settled;
         if (!active.getAsBoolean()) return null;
-        boolean confirmedHere = startOnce(client, active, progress);
+        startOnce(client, active, progress);
         if (!active.getAsBoolean()) return null;
-        // A confirmed fresh submission waits one poll interval before its
-        // first GET, as before. A resumed receipt is checked at once so the
-        // recreated page does not sit on a stale waiting label, and so is a
-        // submission whose POST outcome was uncertain (#124): the original
-        // receipt is asked directly, never resent.
-        if (confirmedHere) {
-            PlanTripClient.Draft done = pause();
+        // A confirmed submission waits before its first GET: the
+        // acceptance's Retry-After when it advertised one (#662),
+        // else one default poll interval, as before. A resumed
+        // receipt whose wait already elapsed is checked at once so
+        // the recreated page does not sit on a stale waiting label,
+        // and so is a submission whose POST outcome was uncertain
+        // (#124): the original receipt is asked directly, never
+        // resent. pause() still caps the wait by the deadline.
+        long firstWaitNanos = firstPollNotBeforeNanos - System.nanoTime();
+        if (firstWaitNanos > 0) {
+            PlanTripClient.Draft done = pause(
+                (int) Math.min(Integer.MAX_VALUE,
+                    (firstWaitNanos + 999_999L) / 1_000_000L));
             if (done != null) return done;
         }
         while (active.getAsBoolean()) {
@@ -113,22 +125,31 @@ final class AsyncPlanTrip {
 
     // A recreated Activity may arrive while the response to POST is still in
     // flight. Serialize the decision and let it use the same receipt after
-    // that call finishes; the POST itself is sent exactly once. Returns true
-    // only for a submission the server confirmed here; an uncertain POST
-    // outcome (#124) returns false so the receipt is polled at once, and
-    // only a definite failure (explicit rejection, spent budget) is cached
-    // for a recreated owner.
-    private synchronized boolean startOnce(PlanTripClient client, BooleanSupplier active,
+    // that call finishes; the POST itself is sent exactly once. A
+    // submission the server confirmed here records when the first
+    // GET may go out (its Retry-After, else the default pause,
+    // #662); an uncertain POST outcome (#124) records no wait so
+    // the receipt is polled at once, and only a definite failure
+    // (explicit rejection, spent budget) is cached for a recreated
+    // owner.
+    private synchronized void startOnce(PlanTripClient client, BooleanSupplier active,
             Consumer<String> progress) throws IOException {
         if (started) {
             if (submitFailure != null) throw submitFailure;
-            return false;
+            return;
         }
-        if (!active.getAsBoolean()) return false;
+        if (!active.getAsBoolean()) return;
         started = true;
         try {
-            return client.submit(selected, goal, authorization, deadline,
+            PlanTripClient.Submission submission = client.submit(
+                selected, goal, authorization, deadline,
                 stage -> reportStage(stage, progress));
+            if (submission.confirmed()) {
+                int waitMs = submission.retryAfterMs() > 0
+                    ? submission.retryAfterMs() : 2_000;
+                firstPollNotBeforeNanos =
+                    System.nanoTime() + waitMs * 1_000_000L;
+            }
         } catch (IOException failure) {
             submitFailure = failure;
             throw failure;
@@ -188,11 +209,6 @@ final class AsyncPlanTrip {
     private PlanTripClient.Draft recordTimeout() throws OvsaClient.Failure {
         return recordTerminal(
             new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT, 0));
-    }
-
-    private PlanTripClient.Draft pause()
-            throws InterruptedException, OvsaClient.Failure {
-        return pause(2_000);
     }
 
     private PlanTripClient.Draft pause(int millis)
