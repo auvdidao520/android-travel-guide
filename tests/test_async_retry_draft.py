@@ -9,7 +9,7 @@ draft the user typed meanwhile still wins. When the same process resumes
 the original receipt (rotation), the restored copy is cleared again so
 the in-flight request is not sitting in the composer ready to resend.
 Receipts themselves stay in-process only: nothing here persists or
-resends them.
+resends them. (CI retrigger: the fix commit produced no workflow run.)
 """
 from pathlib import Path
 import re
