@@ -324,5 +324,7 @@ jobs:
             app/src/main/java/com/example/travelguide/ProfilePreview.java \
             tests/ProfilePreviewHostTest.java
           java -cp "$classes" com.example.travelguide.ProfilePreviewHostTest
+      - name: Check send and category actions carry icons
+        run: python3 tests/test_action_icons.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

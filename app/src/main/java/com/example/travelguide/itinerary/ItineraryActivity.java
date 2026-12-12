@@ -19,6 +19,7 @@ import android.widget.TextView;
 
 import com.example.travelguide.ui.TravelUi;
 import com.example.travelguide.BuildConfig;
+import com.example.travelguide.R;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -222,8 +223,12 @@ public final class ItineraryActivity extends Activity {
         composer.setBackground(TravelUi.outline(this, 0x99ffffff, 16));
         composer.setMinimumHeight(dp(52));
         controls.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
-        send = button("发送", true);
-        send.setTextSize(14);
+        // Icon-only send key (#62); the meaning stays as the accessible
+        // name and the long-press tooltip.
+        send = button("", true);
+        send.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ico_send, 0, 0, 0);
+        send.setContentDescription("发送");
+        send.setTooltipText("发送");
         LinearLayout.LayoutParams sendSpace = new LinearLayout.LayoutParams(dp(56), dp(56));
         sendSpace.leftMargin = dp(8);
         TravelUi.soften(this, send, ACCENT, WHITE, 28);

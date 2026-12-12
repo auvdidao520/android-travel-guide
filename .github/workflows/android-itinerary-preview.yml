@@ -233,7 +233,8 @@ jobs:
               assert len(found) == 1, (label, len(found))
               tabs[label] = bounds(found[0])
               assert tabs[label][3] > tabs[label][1], (label, tabs[label])
-          send = [n for n in nodes if n.get('text') == '发送']
+          # #62: icon-only send key; meaning is the accessible name.
+          send = [n for n in nodes if n.get('content-desc') == '发送']
           edit = [n for n in nodes if n.get('class') == 'android.widget.EditText']
           assert len(send) == 1 and len(edit) == 1, (len(send), len(edit))
           dock_top = min(b[1] for b in tabs.values())
