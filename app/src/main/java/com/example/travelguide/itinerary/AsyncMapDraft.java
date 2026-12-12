@@ -126,7 +126,27 @@ final class AsyncMapDraft {
     }
 
     private static boolean transientNetwork(OvsaClient.Failure failure) {
-        return (failure.status == 0 || failure.status == 200 || failure.status == 202)
-            && (failure.problem == OvsaClient.Problem.UNAVAILABLE || failure.problem == OvsaClient.Problem.TIMED_OUT);
+        if ((failure.status == 0 || failure.status == 200 || failure.status == 202)
+                && (failure.problem == OvsaClient.Problem.UNAVAILABLE
+                    || failure.problem == OvsaClient.Problem.TIMED_OUT)) return true;
+        // A bare gateway 502/503/504 with no recognised terminal
+        // error body says nothing about the accepted receipt: the
+        // gateway in front of the Connector answered for itself
+        // (e.g. 503 {"error":"service_unavailable"}). Keep polling
+        // the same receipt inside the original deadline instead of
+        // discarding the draft, mirroring the plan-trip entry
+        // (#151/#397, here #465). An explicit terminal body (native
+        // failure, stopped, cancelled) still ends the wait at once,
+        // and the POST is never resent: startOnce already ran.
+        if (!failure.explicitError
+                && (failure.status == 502 || failure.status == 503 || failure.status == 504))
+            return true;
+        // An unreadable 202 at the exchange layer (wrong content type,
+        // truncated bytes) is the same still-awaiting ticket (#480):
+        // repoll the original receipt within the deadline, on the
+        // acceptance POST as well as on polls — never resubmit, and
+        // never confuse it with a damaged final 200 draft.
+        return failure.status == 202
+            && failure.problem == OvsaClient.Problem.INVALID_REPLY;
     }
 }
