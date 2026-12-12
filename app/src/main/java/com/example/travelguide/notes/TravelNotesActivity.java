@@ -369,9 +369,17 @@ public final class TravelNotesActivity extends Activity {
         }
     }
 
+    /** An import still running (or undelivered) bars another import (#478). */
+    private boolean importGateHeld() {
+        return attachedNoteImport != null && attachedNoteImport.blocksNewImport();
+    }
+
     private void showList() {
         draft = null;
-        busy = false;
+        // Refreshing/retrying the list must not release an import
+        // still in flight: busy stays held by the pending import
+        // until its own outcome is delivered (#478).
+        busy = importGateHeld();
         listRendered = false;
         noteRowViews.clear();
         noteRowIds.clear();
@@ -380,6 +388,7 @@ public final class TravelNotesActivity extends Activity {
         final int request = ++generation;
         newNoteFab.setVisibility(View.VISIBLE);
         header("返回", v -> finish(), "导入游记", v -> chooseImport());
+        setBusy(busy); // rebuilt header inherits the import gate
         showListTitle();
         add(GlassDetails.skeletonCard(this, "正在读取笔记"), -2, 0);
         IO.execute(() -> {
@@ -821,7 +830,7 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void chooseImport() {
-        if (busy || draft != null) return;
+        if (busy || importGateHeld() || draft != null) return;
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain",
@@ -1018,7 +1027,8 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void importNote(Uri selection) {
-        if (busy || draft != null || !"content".equals(selection.getScheme())) return;
+        if (busy || importGateHeld() || draft != null
+                || !"content".equals(selection.getScheme())) return;
         // The outcome is retained across recreation (#400): rotating
         // while the file is read/parsed no longer swallows the result
         // or the error, and the import itself runs exactly once.
