@@ -199,7 +199,9 @@ public final class ItineraryRouteActivity extends Activity {
         actions.setPadding(dp(8), dp(8), dp(8), dp(8));
         nextStop = button("规划去下一站", v -> {
             if (saving || dirty() || visited == null) return;
-            ItineraryRoute.Stop next = new ItineraryVisitProgress(progressOrder(), visited).next;
+            java.util.List<ItineraryRoute.Stop> order = progressOrder();
+            if (order == null) return;
+            ItineraryRoute.Stop next = new ItineraryVisitProgress(order, visited).next;
             if (next != null) chooseDirections(next);
         });
         nextStop.setVisibility(View.GONE);
@@ -227,9 +229,16 @@ public final class ItineraryRouteActivity extends Activity {
         }
     }
 
-    /** Order the next stop is picked in: saved day schedule, else route order. */
+    /**
+     * Order the next stop is picked in: saved day schedule, else route
+     * order. Null when a layout exists but could not be read back —
+     * progress is then unknown and no next stop is offered, rather
+     * than falling back to a possibly cross-day route order (#224).
+     * {@code readOnly} carries the fail-closed scheduled flag.
+     */
     private java.util.List<ItineraryRoute.Stop> progressOrder() {
-        return scheduleOrder != null ? scheduleOrder : entry.route.stops();
+        return ItineraryVisitProgress.order(readOnly, scheduleOrder,
+            entry == null ? null : entry.route.stops());
     }
 
     private void load(Bundle state) {
@@ -251,7 +260,15 @@ public final class ItineraryRouteActivity extends Activity {
                         // A layout that cannot be read must not fall back
                         // to route order and send the user to a later
                         // day's stop: progress stays unknown instead.
-                        ItineraryDayStore.State layout = ItineraryDayStore.load(store, id);
+                        ItineraryDayStore.State layout;
+                        try {
+                            layout = ItineraryDayStore.load(store, id);
+                        } catch (RuntimeException unreadable) {
+                            // Known to be scheduled, order unknown: the
+                            // visits already read must not be judged in
+                            // route order (#224).
+                            layout = null;
+                        }
                         if (layout == null) read = null;
                         else {
                             order = layout.days.orderedStops(found.route);
@@ -295,8 +312,9 @@ public final class ItineraryRouteActivity extends Activity {
             : dirty || entry.routeEdited ? "原始安排时间不会随手动编辑更新。" : "可调整顺序或从本机收藏替换一站。");
         save.setVisibility(readOnly ? View.GONE : View.VISIBLE);
         save.setEnabled(dirty && !saving && !readOnly);
-        ItineraryVisitProgress progress = visited == null ? null
-            : new ItineraryVisitProgress(progressOrder(), visited);
+        java.util.List<ItineraryRoute.Stop> order = progressOrder();
+        ItineraryVisitProgress progress = visited == null || order == null ? null
+            : new ItineraryVisitProgress(order, visited);
         if (originalDraft == null) renderProgress(progress, dirty);
         rows.removeAllViews();
         // Vertical stop timeline inside the sheet: node + connector per stop.
