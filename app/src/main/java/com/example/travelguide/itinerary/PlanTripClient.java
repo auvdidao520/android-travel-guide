@@ -74,7 +74,9 @@ final class PlanTripClient {
      * capability minted by {@link AsyncPlanTrip} before submission so the
      * same receipt can be polled across Activity recreation (#125).
      *
-     * <p>Returns true when the server confirmed acceptance (202). An
+     * <p>Returns true when the server confirmed acceptance (202),
+     * even if the waiting body does not match the strict shape
+     * (#661): the receipt is then polled, never dropped. An
      * explicit HTTP rejection surfaces at once as {@link OvsaClient.Failure}
      * and its receipt must never be polled. A bare gateway 502/503/504
      * with no explicit {@code {"error":...}} body is not such a rejection
@@ -246,18 +248,21 @@ final class PlanTripClient {
                     throw new GatewayTransient(code,retryAfterMs(c));
                 throw failure;
             }
-            // On a status GET the 202 itself is the server saying the
-            // accepted ticket is not done yet; the waiting body only
-            // confirms it. If that body arrives truncated or otherwise
-            // unreadable, the ticket is still awaiting -- report null so
-            // the caller repolls the same receipt until the deadline
-            // instead of abandoning it as an invalid reply (#168).
-            // Explicit outcomes (failed, cancelled, unknown receipt)
-            // arrive as non-202 statuses and were handled above, and a
-            // damaged 200 draft body stays terminal below. The POST
-            // keeps #124's rule: an unreadable acceptance body is
-            // uncertain there, so it is never swallowed here.
-            boolean waitingPoll=code==202 && body==null;
+            // The 202 itself is the server saying the ticket was
+            // accepted and is not done yet; the waiting body only
+            // confirms it. If that body arrives truncated, carries an
+            // extra wrapper field, or otherwise does not match the
+            // strict shape, the ticket is still awaiting -- report
+            // null so the caller polls the same receipt until the
+            // deadline instead of abandoning an accepted ticket as an
+            // invalid reply, on the first POST exactly as on a status
+            // GET (#168, #661). Explicit outcomes (failed, cancelled,
+            // unknown receipt, a definite submit rejection) arrive as
+            // non-202 statuses and were handled above, and a damaged
+            // 200 draft body stays terminal below. A body that cannot
+            // even be read (dropped/stalled) is not swallowed here:
+            // that IOException keeps #124's uncertain-outcome path.
+            boolean waitingPoll=code==202;
             // A still-processing 202 may advertise when to ask again
             // (#456); read the hint before the body so even an
             // unreadable waiting body (#168) keeps the pacing. The
