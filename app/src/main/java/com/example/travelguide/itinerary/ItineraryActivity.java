@@ -216,14 +216,28 @@ public final class ItineraryActivity extends Activity {
         ArrayList<String> intentIds = getIntent().getStringArrayListExtra(IDS);
         ArrayList<String> restored = state == null || state.getBoolean(SAMPLE_PLACES) ? null
             : state.getStringArrayList(PLACES);
+        // Names, original IDs and route coordinates are one selection
+        // (#610): after reuse for a new selection and process death,
+        // Android hands back the original launch Intent plus the
+        // latest saved state, so taking names from state but IDs and
+        // route from the Intent displayed the new places while the
+        // planner submitted the old ones. Restore the whole trio
+        // from state when a selection was saved -- a state saved by
+        // an older build without IDs/route must not be spliced with
+        // the Intent's stale pair either -- and use the Intent trio
+        // only when nothing was saved.
+        boolean restoredSelection = restored != null && !restored.isEmpty();
         // Names and IDs normalize together (dedupe by ID, not name) so a
         // same-name selection stays at 3 and aligned across recreation.
         var selection = PlaceSelection.normalize(
-            restored != null && !restored.isEmpty() ? restored
-                : getIntent().getStringArrayListExtra(PLACES), intentIds, 3);
+            restoredSelection ? restored
+                : getIntent().getStringArrayListExtra(PLACES),
+            restoredSelection ? state.getStringArrayList(IDS) : intentIds, 3);
         places = selection.names();
         originalIds = selection.ids();
-        selectedRoute = ItineraryRoute.parse(getIntent().getStringExtra(SELECTED_ROUTE));
+        selectedRoute = ItineraryRoute.parse(restoredSelection
+            ? state.getString(SELECTED_ROUTE)
+            : getIntent().getStringExtra(SELECTED_ROUTE));
         LinearLayout page = column();
         // Lightweight glass bar floating over the page gradient.
         LinearLayout bar = new LinearLayout(this);
@@ -391,6 +405,12 @@ public final class ItineraryActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putStringArrayList(PLACES, new ArrayList<>(places));
+        // The whole selection rides together (#610): names alone
+        // would restore over the launch Intent's older IDs/route.
+        if (originalIds != null)
+            state.putStringArrayList(IDS, new ArrayList<>(originalIds));
+        if (selectedRoute != null)
+            state.putString(SELECTED_ROUTE, selectedRoute.toJson());
         state.putString(REQUEST, lastRequest);
         state.putString(REVISION, draftRevision);
         state.putString(SAVED, savedFingerprint);
