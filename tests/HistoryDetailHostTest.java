@@ -48,6 +48,18 @@ public final class HistoryDetailHostTest {
             List.of("西湖", "灵隐寺"), true);
         check("readonly label", "地图行程（只读）", scheduled.mapActionLabel);
 
+        // #225: the day-schedule lookup failed while the history list
+        // itself read fine. The trip stays listed and its schedule state
+        // is labelled unknown — never presented as unscheduled/editable.
+        HistoryDetail unknown = HistoryDetail.of(
+            "西湖 · 灵隐寺", "12月3日 09:30", false, "正文", "",
+            List.of("西湖", "灵隐寺"), null);
+        check("unknown map label", "地图行程（分天状态未知）", unknown.mapActionLabel);
+        if (!unknown.caption.contains("分天状态暂时无法读取"))
+            throw new AssertionError("unknown caption: " + unknown.caption);
+        cases++;
+        check("unknown keeps actions", true, unknown.showMapAction && unknown.showDaysAction);
+
         // Blank title falls back honestly.
         check("blank title", "未命名行程", HistoryDetail.of(
             " ", "1月1日", false, "文", "", null, false).title);
