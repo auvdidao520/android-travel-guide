@@ -276,9 +276,9 @@ public final class ItineraryHistoryActivity extends Activity {
             card.addView(content);
             LinearLayout headline = new LinearLayout(this);
             headline.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            // Arrows go between structured stops only (#240): a stop
-            // name containing " · " keeps it, and a title without stop
-            // data is shown as stored.
+            // The stored title is the headline (#368); the stop
+            // order is the route summary below it, arrows between
+            // structured stops only (#240).
             java.util.List<String> stopNames = null;
             if (item.route != null) {
                 stopNames = new ArrayList<>();
@@ -291,6 +291,15 @@ public final class ItineraryHistoryActivity extends Activity {
             chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             headline.addView(chevron);
             content.addView(headline);
+            String summary = HistoryDetail.routeSummary(item.title, stopNames);
+            if (!summary.isEmpty()) {
+                android.widget.TextView chain = TravelUi.text(this, summary,
+                    13, TravelUi.BLUE, true);
+                chain.setLineSpacing(0, 1.3f);
+                LinearLayout.LayoutParams chainSpace = new LinearLayout.LayoutParams(-1, -2);
+                chainSpace.topMargin = dp(4);
+                content.addView(chain, chainSpace);
+            }
             String time = DateFormat.format("HH:mm", item.createdAt).toString();
             android.widget.TextView caption = TravelUi.text(this,
                 time + (item.demo ? "  ·  本地示例" : ""), 13, TravelUi.SECONDARY, false);

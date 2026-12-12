@@ -68,11 +68,41 @@ public final class HistoryDetailHostTest {
         HistoryDetail dotted = HistoryDetail.of(
             "西湖 · 湖滨码头 · 龙井村", "12月3日 09:30", false, "正文", "",
             List.of("西湖 · 湖滨码头", "龙井村"), false);
-        check("dotted stop title", "西湖 · 湖滨码头 → 龙井村", dotted.title);
+        // Issue #368 supersedes the title half of #240: the stored
+        // title is the headline verbatim (it may be a custom name),
+        // and the stop order is the separate route summary, arrows
+        // between structured stops only.
+        check("dotted stop title verbatim", "西湖 · 湖滨码头 · 龙井村", dotted.title);
         check("dotted stop chain", "西湖 · 湖滨码头 → 龙井村", dotted.stopChain);
-        check("headline from stops", "西湖 · 湖滨码头 → 龙井村",
+        check("headline is stored title", "西湖 · 湖滨码头 · 龙井村",
             HistoryDetail.headline("西湖 · 湖滨码头 · 龙井村",
                 List.of("西湖 · 湖滨码头", "龙井村")));
+        check("route summary from stops", "西湖 · 湖滨码头 → 龙井村",
+            HistoryDetail.routeSummary("西湖 · 湖滨码头 · 龙井村",
+                List.of("西湖 · 湖滨码头", "龙井村")));
+        // Imported custom title with coordinate stops (#368): the
+        // name survives in list and detail; stops summarise below.
+        HistoryDetail imported = HistoryDetail.of(
+            "期末散心：杭州西湖线", "12月3日 09:30", false, "正文", "",
+            List.of("西湖", "灵隐寺", "龙井村"), false);
+        check("custom title kept", "期末散心：杭州西湖线", imported.title);
+        check("custom title chain", "西湖 → 灵隐寺 → 龙井村", imported.stopChain);
+        check("custom headline kept", "期末散心：杭州西湖线",
+            HistoryDetail.headline("期末散心：杭州西湖线",
+                List.of("西湖", "灵隐寺", "龙井村")));
+        check("custom route summary", "西湖 → 灵隐寺 → 龙井村",
+            HistoryDetail.routeSummary("期末散心：杭州西湖线",
+                List.of("西湖", "灵隐寺", "龙井村")));
+        // No stored title: the stop chain itself is the headline and
+        // is not repeated as its own summary; actions still show.
+        HistoryDetail untitled = HistoryDetail.of(
+            " ", "12月3日 09:30", false, "正文", "",
+            List.of("西湖", "灵隐寺"), false);
+        check("untitled headline is chain", "西湖 → 灵隐寺", untitled.title);
+        check("untitled chain not repeated", "", untitled.stopChain);
+        check("untitled keeps map action", true, untitled.showMapAction);
+        check("untitled summary empty", "",
+            HistoryDetail.routeSummary(" ", List.of("西湖", "灵隐寺")));
         check("headline without stops verbatim", "西湖 · 湖滨码头 · 龙井村",
             HistoryDetail.headline("西湖 · 湖滨码头 · 龙井村", List.of()));
         check("headline blank title", "未命名行程",

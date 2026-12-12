@@ -44,14 +44,17 @@ public final class HistoryDetail {
 
     private HistoryDetail(String title, String caption, String body,
                           String preferences, String stopChain,
-                          Boolean scheduled) {
+                          boolean hasStops, Boolean scheduled) {
         this.title = title;
         this.caption = caption;
         this.body = body;
         this.preferences = preferences;
         this.showPreferences = !preferences.isEmpty();
         this.stopChain = stopChain;
-        this.showMapAction = !stopChain.isEmpty();
+        // Actions follow the structured stops themselves, not the
+        // summary line: an untitled trip's headline already is the
+        // chain, so its summary is empty but its actions remain.
+        this.showMapAction = hasStops;
         this.showDaysAction = showMapAction;
         // Null means the schedule lookup failed (#225): label it unknown
         // instead of presenting the trip as unscheduled and editable.
@@ -60,16 +63,31 @@ public final class HistoryDetail {
     }
 
     /**
-     * History headline for one trip (issue #240). With structured stops
-     * the arrows go between stops only, so a stop name containing the
-     * separator ("西湖 · 湖滨码头") keeps its punctuation and no phantom
-     * stop appears. Without stop data the stored title is shown exactly
-     * as written; guessing its separators rewrites real names.
+     * History headline for one trip (#368). The stored title is the
+     * headline exactly as written -- an imported trip's custom name
+     * ("期末散心：杭州西湖线") must not be replaced by its stop chain,
+     * and guessing a title's separators rewrites real names (#240).
+     * Only a trip with no stored title falls back to its stop chain,
+     * then to an honest unnamed label.
      */
     public static String headline(String title, List<String> stopNames) {
+        if (title != null && !title.trim().isEmpty()) return title.trim();
         if (stopNames != null && !stopNames.isEmpty())
             return String.join(" → ", stopNames);
-        return title == null || title.trim().isEmpty() ? "未命名行程" : title.trim();
+        return "未命名行程";
+    }
+
+    /**
+     * Route summary under the headline: the stop order with arrows
+     * between structured stops only, so a stop name containing the
+     * separator ("西湖 · 湖滨码头") keeps its punctuation and no
+     * phantom stop appears (#240). Empty when there are no stops or
+     * the headline already is the chain (untitled trip).
+     */
+    public static String routeSummary(String title, List<String> stopNames) {
+        if (stopNames == null || stopNames.isEmpty()) return "";
+        String chain = String.join(" → ", stopNames);
+        return chain.equals(headline(title, stopNames)) ? "" : chain;
     }
 
     public static HistoryDetail of(String title, String dateLabel, boolean demo,
@@ -82,8 +100,8 @@ public final class HistoryDetail {
         String body = snapshot == null || snapshot.trim().isEmpty()
             ? "（这份行程没有保存正文。）" : snapshot.trim();
         String prefs = preferences == null ? "" : preferences.trim();
-        String chain = stopNames == null || stopNames.isEmpty()
-            ? "" : String.join(" → ", stopNames);
-        return new HistoryDetail(name, caption, body, prefs, chain, scheduled);
+        String chain = routeSummary(title, stopNames);
+        boolean hasStops = stopNames != null && !stopNames.isEmpty();
+        return new HistoryDetail(name, caption, body, prefs, chain, hasStops, scheduled);
     }
 }
