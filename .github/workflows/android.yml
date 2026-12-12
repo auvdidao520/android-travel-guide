@@ -226,6 +226,8 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacesSearchState.java \
             tests/PlacesSearchStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacesSearchStateHostTest
+      - name: Check rejected search is not written to recent searches
+        run: python3 tests/test_search_history_validation.py
       - name: Check closed-detail photos do not block place search
         run: |
           classes="$(mktemp -d)"
