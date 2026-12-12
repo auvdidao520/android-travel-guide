@@ -98,8 +98,19 @@ final class RouteEstimate {
     private Query latest;
 
     Query begin(Segment segment) {
-        Query existing = queries.get(segment);
-        if (existing != null && pending(existing)) return null;
+        // A leg is its direction and endpoint ids/coordinates, not
+        // the Segment object (#620): saving an unrelated stop
+        // change re-reads the route from storage under fresh Stop
+        // objects, and the unchanged leg's in-flight query (kept
+        // by retainLegs on exactly this identity) must still bar
+        // a duplicate. Two racing queries let the older failure
+        // erase the newer query's road line.
+        for (Query existing : queries.values())
+            if (pending(existing) && sameEndpoints(existing.segment, segment))
+                return null;
+        // A settled query for the same leg is replaced whole, so
+        // its late callbacks are rejected by finish below.
+        queries.values().removeIf(existing -> sameEndpoints(existing.segment, segment));
         Query query = new Query(segment);
         queries.put(segment, query);
         latest = query;
@@ -156,7 +167,10 @@ final class RouteEstimate {
     }
 
     boolean finish(Query token, Mode mode, Result result) {
-        if (token == null || queries.get(token.segment) != token) return false;
+        // Identity, not the segment key (#620): a superseded or
+        // dropped token is no longer among the live queries, so
+        // only the latest query for a leg can change its result.
+        if (token == null || !queries.containsValue(token)) return false;
         if (mode == Mode.WALK && token.walk == null) token.walk = result;
         else if (mode == Mode.DRIVE && token.drive == null) token.drive = result;
         else return false;
