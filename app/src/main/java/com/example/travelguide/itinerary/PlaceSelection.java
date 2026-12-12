@@ -35,6 +35,24 @@ final class PlaceSelection {
     }
 
     /**
+     * Whether an incoming selection is exactly the one the chat already
+     * holds -- same names, same original IDs, same order and the same
+     * coordinate route JSON. Re-picking the identical three places on the
+     * map must reuse the conversation (draft, messages, unsent input)
+     * instead of clearing it (#250); any real difference starts a new
+     * draft. A missing ID list or route on either side is a difference:
+     * identity that cannot be verified is not identity.
+     */
+    static boolean sameSelection(List<String> currentNames, List<String> currentIds,
+            String currentRouteJson, Selection incoming, String incomingRouteJson) {
+        return incoming != null
+            && currentNames != null && !currentNames.isEmpty()
+            && currentNames.equals(incoming.names())
+            && currentIds != null && currentIds.equals(incoming.ids())
+            && currentRouteJson != null && currentRouteJson.equals(incomingRouteJson);
+    }
+
+    /**
      * Rows offered by the place picker, deduped by original ID so the same
      * place cannot be picked twice under two rows (which would normalize
      * back below 3 and block sending). Display names stay as supplied;

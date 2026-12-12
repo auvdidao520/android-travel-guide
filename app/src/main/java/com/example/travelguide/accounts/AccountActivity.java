@@ -53,6 +53,11 @@ public final class AccountActivity extends Activity {
     private GuestDraft guestDraft = GuestDraft.of(false, null, null);
     private EditText guestUsername;
     private EditText guestNickname;
+    // Profile nickname field as last rendered (#216), so a re-render
+    // after saving an avatar can keep an unsaved nickname edit.
+    private EditText nicknameField;
+    private long nicknameAccountId = -1;
+    private String nicknameSaved;
 
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
@@ -114,6 +119,9 @@ public final class AccountActivity extends Activity {
     private void showGuest(boolean registration) {
         showingGuest = true;
         guestDraft = GuestDraft.of(registration, guestDraft.username, guestDraft.nickname);
+        nicknameField = null;
+        nicknameAccountId = -1;
+        nicknameSaved = null;
         page.removeAllViews();
         hero(registration ? "注册本机账号" : "登录本机账号");
         form = TravelUi.card(this);
@@ -192,7 +200,12 @@ public final class AccountActivity extends Activity {
         addButton("选择头像", false, v -> pickAvatar(account.id));
         addText("账号：" + account.username, 15);
         EditText nickname = field("昵称", InputType.TYPE_CLASS_TEXT, 48);
-        nickname.setText(account.nickname);
+        nickname.setText(NicknameDraft.resolve(account.id, account.nickname,
+                nicknameAccountId, nicknameSaved,
+                nicknameField == null ? null : nicknameField.getText().toString()));
+        nicknameField = nickname;
+        nicknameAccountId = account.id;
+        nicknameSaved = account.nickname;
         addButton("保存昵称", true, v -> {
             String input = nickname.getText().toString();
             submit(() -> store.updateNickname(account.id, input), "昵称已保存。");
