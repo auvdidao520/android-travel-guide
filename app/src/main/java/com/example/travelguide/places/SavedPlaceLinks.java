@@ -16,6 +16,18 @@ import java.util.List;
 public final class SavedPlaceLinks {
     private SavedPlaceLinks() {}
 
+    /**
+     * Exact saved-places total, matching the list PlacesActivity renders.
+     * forNotebook() is not a total: it drops places without coordinates and
+     * stops at the 100-pin notebook cap, so counting it under-reported any
+     * collection over 100 (issue #172).
+     */
+    public static int savedCount(Context app) throws JSONException {
+        try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
+            return db.list().size();
+        }
+    }
+
     public static List<NotesStore.Pin> forNotebook(Context app) throws JSONException {
         List<NotesStore.Pin> pins = new ArrayList<>();
         try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
@@ -60,13 +72,9 @@ public final class SavedPlaceLinks {
         try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
             for (Place place : db.list()) {
                 if (!id.equals(place.id) || !place.hasCoordinates()) continue;
-                ArrayList<String> names = new ArrayList<>(), labels = new ArrayList<>();
-                names.add(place.name); labels.add(place.demo ? "本地示例" : place.address);
-                return new Intent(app, PlacesMapActivity.class)
-                    .putStringArrayListExtra("names", names)
-                    .putStringArrayListExtra("labels", labels)
-                    .putExtra("coordinates", new double[]{place.longitude, place.latitude})
-                    .putExtra("configured", AmapGate.hasConfiguredKey(app));
+                // Same factory as the places entry, so the pin keeps its id
+                // and plannable-coordinate flag for AI itinerary (#171).
+                return PlacesMapActivity.intent(app, List.of(place));
             }
         }
         return null;

@@ -10,6 +10,11 @@ import java.util.Objects;
  * <p>Also covers issue #173: the profile "收藏地点" entries must open the
  * saved-marks screen directly, while category entries still open search,
  * and a later rotation must keep whichever screen the user switched to.
+ *
+ * Regression for issue #166: rotation must restore the input boxes as a
+ * draft only. Text edited after the last submitted search is not a
+ * submission: recreation re-queries the committed city/keyword/category
+ * (without recording history), never the unconfirmed draft.
  */
 public final class PlacesSearchStateHostTest {
     private static int cases;
@@ -21,6 +26,12 @@ public final class PlacesSearchStateHostTest {
         equal("", fresh.keyword);
         equal("FOOD", fresh.category);
         equal(false, fresh.saved);
+        // The automatic first search is the committed query, so editing
+        // the boxes before any manual search cannot become the query a
+        // rotation re-runs.
+        equal("杭州", fresh.committedCity);
+        equal("", fresh.committedKeyword);
+        equal("FOOD", fresh.committedCategory);
         cases++;
 
         // No/blank intent category falls back to sights.
@@ -32,38 +43,68 @@ public final class PlacesSearchStateHostTest {
         // every field the user set survives the recreate, overriding the
         // intent category the activity was first opened with.
         PlacesSearchState rotated = PlacesSearchState.restore(
-            "杭州", "shaxianxiaochi", "FOOD", false, PlacesSearchState.initial("SIGHT", false));
+            "杭州", "shaxianxiaochi", "FOOD",
+            "杭州", "shaxianxiaochi", "FOOD", false, PlacesSearchState.initial("SIGHT"));
         equal("杭州", rotated.city);
         equal("shaxianxiaochi", rotated.keyword);
         equal("FOOD", rotated.category);
         equal(false, rotated.saved);
+        equal("杭州", rotated.committedCity);
+        equal("shaxianxiaochi", rotated.committedKeyword);
+        equal("FOOD", rotated.committedCategory);
         cases++;
 
         // A second rotation (landscape back to portrait) keeps the same state.
         PlacesSearchState rotatedBack = PlacesSearchState.restore(
-            rotated.city, rotated.keyword, rotated.category, rotated.saved,
-            PlacesSearchState.initial("SIGHT", false));
+            rotated.city, rotated.keyword, rotated.category,
+            rotated.committedCity, rotated.committedKeyword, rotated.committedCategory,
+            rotated.saved, PlacesSearchState.initial("SIGHT"));
         equal(rotated.city, rotatedBack.city);
         equal(rotated.keyword, rotatedBack.keyword);
         equal(rotated.category, rotatedBack.category);
+        equal(rotated.committedCity, rotatedBack.committedCity);
+        equal(rotated.committedKeyword, rotatedBack.committedKeyword);
+        equal(rotated.committedCategory, rotatedBack.committedCategory);
         cases++;
 
         // Deliberately cleared fields stay cleared; they are not refilled
         // with defaults just because they are empty.
         PlacesSearchState cleared = PlacesSearchState.restore(
-            "", "", "HOTEL", false, PlacesSearchState.initial("SIGHT", false));
+            "", "", "HOTEL", "杭州", "西湖", "SIGHT", false,
+            PlacesSearchState.initial("SIGHT"));
         equal("", cleared.city);
         equal("", cleared.keyword);
         equal("HOTEL", cleared.category);
+        // Clearing the boxes without searching does not clear the query
+        // whose results are on screen.
+        equal("杭州", cleared.committedCity);
+        equal("西湖", cleared.committedKeyword);
+        equal("SIGHT", cleared.committedCategory);
         cases++;
 
         // Missing values (older bundle / partial save) fall back per field.
         PlacesSearchState partial = PlacesSearchState.restore(
-            null, null, null, true, PlacesSearchState.initial("FOOD", false));
+            null, null, null, null, null, null, true, PlacesSearchState.initial("FOOD"));
         equal("杭州", partial.city);
         equal("", partial.keyword);
         equal("FOOD", partial.category);
         equal(true, partial.saved);
+        equal("杭州", partial.committedCity);
+        equal("", partial.committedKeyword);
+        equal("FOOD", partial.committedCategory);
+        cases++;
+
+        // Legacy bundle (saved before committed fields existed) with an
+        // edited draft: the draft stays a draft; the fallback committed
+        // query is what recreation may re-run.
+        PlacesSearchState legacy = PlacesSearchState.restore(
+            "绍兴", "兰亭", "SIGHT", null, null, null, false,
+            PlacesSearchState.initial("SIGHT"));
+        equal("绍兴", legacy.city);
+        equal("兰亭", legacy.keyword);
+        equal("杭州", legacy.committedCity);
+        equal("", legacy.committedKeyword);
+        equal("SIGHT", legacy.committedCategory);
         cases++;
 
         // Issue #173: a profile "收藏地点" entry asks for the saved-marks
@@ -81,15 +122,53 @@ public final class PlacesSearchStateHostTest {
         // search keeps search; the intent's start-saved flag must not
         // pull the recreated page back to the saved-marks screen.
         equal(false, PlacesSearchState.restore(
-            "杭州", "西湖", "SIGHT", false, savedEntry).saved);
+            "杭州", "西湖", "SIGHT", "杭州", "西湖", "SIGHT", false, savedEntry).saved);
         // Rotating while still on the saved-marks screen keeps it.
         equal(true, PlacesSearchState.restore(
-            "杭州", "", "SIGHT", true, savedEntry).saved);
+            "杭州", "", "SIGHT", "杭州", "", "SIGHT", true, savedEntry).saved);
         cases++;
 
         // The saved-marks screen is part of the page state too.
         equal(true, PlacesSearchState.restore(
-            "苏州", "园林", "SIGHT", true, PlacesSearchState.initial(null, false)).saved);
+            "苏州", "园林", "SIGHT", "苏州", "园林", "SIGHT", true,
+            PlacesSearchState.initial(null, false)).saved);
+        PlacesSearchState savedScreen = PlacesSearchState.restore(
+            "绍兴", "兰亭", "SIGHT", "苏州", "园林", "SIGHT", true,
+            PlacesSearchState.initial(null));
+        equal(true, savedScreen.saved);
+        equal("绍兴", savedScreen.city);
+        equal("兰亭", savedScreen.keyword);
+        equal("苏州", savedScreen.committedCity);
+        equal("园林", savedScreen.committedKeyword);
+        cases++;
+
+        // Issue #166: searched 杭州/西湖, then edited the boxes to
+        // 绍兴/兰亭 without pressing search, then rotated. The boxes
+        // come back with the draft, but the committed query recreation
+        // re-runs is still 杭州/西湖.
+        PlacesSearchState edited = PlacesSearchState.restore(
+            "绍兴", "兰亭", "SIGHT", "杭州", "西湖", "SIGHT", false,
+            PlacesSearchState.initial("SIGHT"));
+        equal("绍兴", edited.city);
+        equal("兰亭", edited.keyword);
+        equal("杭州", edited.committedCity);
+        equal("西湖", edited.committedKeyword);
+        equal("SIGHT", edited.committedCategory);
+        cases++;
+
+        // Pressing search is what commits: commit() moves the committed
+        // query to the confirmed text, and only then may a rotation
+        // re-run it.
+        PlacesSearchState confirming = PlacesSearchState.restore(
+            "绍兴", "兰亭", "FOOD", "杭州", "西湖", "SIGHT", false,
+            PlacesSearchState.initial("SIGHT"));
+        confirming.commit("绍兴", "兰亭", "FOOD");
+        equal("绍兴", confirming.committedCity);
+        equal("兰亭", confirming.committedKeyword);
+        equal("FOOD", confirming.committedCategory);
+        // Draft fields are untouched by committing.
+        equal("绍兴", confirming.city);
+        equal("兰亭", confirming.keyword);
         cases++;
 
         // Rapid rotation: a response for a superseded query, or one that

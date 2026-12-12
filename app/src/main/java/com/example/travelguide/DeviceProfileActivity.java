@@ -231,7 +231,8 @@ public final class DeviceProfileActivity extends Activity {
                     return store.count();
                 }
             });
-            String places = count(() -> SavedPlaceLinks.forNotebook(this).size());
+            // Exact total; forNotebook() is the capped pin-candidate list (#172).
+            String places = count(() -> SavedPlaceLinks.savedCount(this));
             String notes = count(() -> {
                 try (NotesStore store = new NotesStore(getApplicationContext())) {
                     return store.list().size();
