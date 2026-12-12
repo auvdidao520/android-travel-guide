@@ -151,6 +151,43 @@ final class RouteEstimateHostTest {
         check(Math.abs(original - (RouteEstimate.straightMeters(a, b)
             + RouteEstimate.straightMeters(b, c))) < 0.001,
             "issue 463: no layout keeps original adjacency total");
+        // Issue #568: three stops, query B->C in flight, then the
+        // unrelated first stop A is replaced. B->C is the same
+        // directed leg with the same endpoint coordinates, so its
+        // query must survive the edit and its 420s walk result must
+        // still land; a query for a leg that did change is dropped
+        // and its late result rejected.
+        var edited = new RouteEstimate();
+        var bcQuery = edited.begin(bc);
+        var abQuery = edited.begin(ab);
+        var replacement = new ItineraryRoute.Stop("D", "丁", 120.4, 30.4);
+        var newRoute = ItineraryRoute.ordered(List.of(replacement, b, c),
+            List.of("D", "B", "C"));
+        var dropped = edited.retainLegs(RouteEstimate.segments(newRoute, null));
+        check(dropped.equals(List.of(abQuery)),
+            "issue 568: only the changed leg's query is dropped");
+        check(!edited.finish(abQuery, WALK, seconds(300)),
+            "issue 568: changed leg's late result rejected");
+        check(edited.finish(bcQuery, WALK, seconds(420)),
+            "issue 568: unchanged leg's result still lands");
+        check(edited.finish(bcQuery, DRIVE, seconds(600)) && !edited.pending(),
+            "issue 568: unchanged leg settles both modes");
+        check(edited.display().contains("乙 → 丙") && edited.display().contains("7 分钟"),
+            "issue 568: status describes the surviving leg, not querying forever");
+        // Same endpoints under fresh Stop objects (re-parsed route)
+        // are the same leg; moved coordinates are not.
+        var reparsed = new RouteEstimate();
+        var bcAgain = reparsed.begin(bc);
+        var freshB = new ItineraryRoute.Stop("B", "乙", b.longitude, b.latitude);
+        var freshC = new ItineraryRoute.Stop("C", "丙", c.longitude, c.latitude);
+        check(reparsed.retainLegs(List.of(new RouteEstimate.Segment(freshB, freshC)))
+                .isEmpty() && reparsed.finish(bcAgain, WALK, seconds(420)),
+            "issue 568: same id/coordinate endpoints survive re-parse");
+        var movedC = new ItineraryRoute.Stop("C", "丙", c.longitude + 0.01, c.latitude);
+        check(reparsed.retainLegs(List.of(new RouteEstimate.Segment(freshB, movedC)))
+                .equals(List.of(bcAgain)),
+            "issue 568: moved endpoint drops the query");
+
         System.out.println("PASS_ROUTE_ESTIMATE " + assertions + " assertions");
     }
 
