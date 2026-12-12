@@ -136,7 +136,11 @@ final class ItineraryEstimatePanel {
 
     private void request(RouteEstimate.Segment segment) {
         if (segment.samePoint()) {
-            clearEstimate();
+            // This leg sends no request, so it must not cancel another
+            // leg's in-flight query: clearing here dropped that leg's
+            // callbacks, timer and pending result (#358). Only the
+            // notice for this leg is shown; a late answer for the other
+            // leg still lands and redraws the status.
             setStatus(segment.label() + "\n起点和终点坐标相同，无法查询用时。");
             return;
         }
