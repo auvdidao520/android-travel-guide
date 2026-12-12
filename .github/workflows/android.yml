@@ -210,6 +210,8 @@ jobs:
             tests/RouteEstimateHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.RouteEstimateHostTest
+      - name: Check Android route candidates cover requested endpoints
+        run: python3 tests/test_android_route_endpoint_coverage.py
       - name: Check trip map preview handoff
         run: |
           # TripMapPreview/PlanTripClient pull in org.json; reuse the pinned,
