@@ -49,8 +49,11 @@ class HistoryAdoptedTransferRelease(unittest.TestCase):
 
     def test_release_is_by_token_and_keeps_own_work(self):
         release = method(ACTIVITY, 'private void releaseAdoptedTransfer(')
-        self.assertIn('token != adoptedTransfer', release,
-                      'only the adopted occupation is released')
+        self.assertIn('active == adoptedTransfer', release,
+                      'while the adopted transfer still runs, its '
+                      'occupation stands; only once it has settled '
+                      '(or a newer transfer owns the flag) does the '
+                      'waiting copy give way')
         self.assertIn('attachedHistoryImport != null', release,
                       'the import owner keeps its occupation until '
                       'its outcome is delivered')
