@@ -97,7 +97,6 @@ public final class TravelNotesActivity extends Activity {
         ArrayList<String> ids = new ArrayList<>();
         ArrayList<String> labels = new ArrayList<>();
         for (NotesStore.Pin pin : pins) {
-            if (ids.size() >= 100) break;
             ids.add(pin.id);
             labels.add(pin.label);
         }
@@ -249,7 +248,7 @@ public final class TravelNotesActivity extends Activity {
         ArrayList<String> ids = getIntent().getStringArrayListExtra(EXTRA_PIN_IDS);
         ArrayList<String> labels = getIntent().getStringArrayListExtra(EXTRA_PIN_LABELS);
         if (ids == null || labels == null) return;
-        for (int i = 0; i < Math.min(100, Math.min(ids.size(), labels.size())); i++) {
+        for (int i = 0; i < Math.min(ids.size(), labels.size()); i++) {
             NotesStore.Pin pin = pinOrNull(ids.get(i), labels.get(i));
             if (pin != null && knownPins.stream().noneMatch(old -> old.id.equals(pin.id))) knownPins.add(pin);
         }

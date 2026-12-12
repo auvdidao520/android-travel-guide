@@ -3,14 +3,14 @@
 One saved place that violates NotesStore.Pin limits (id > 200, label empty or
 > 120) must not make the whole notebook place list disappear: over-long names
 are truncated to 120 and invalid entries are skipped one by one. The pin cap
-must stay aligned with TravelNotesActivity.withSavedPins and the docs (100),
+must not cap the candidate list (issue #263),
 and the preview workflow must trigger on both notebook entry files.
 
 The profile's saved-places total must not reuse that capped candidate list:
 with 101 or 104 saved places it reported 100 while the saved list showed
 101/104 (issue #172). The count must come from the same uncapped
 PlaceStore.list() the saved list renders, coordinates filter included in
-neither, while the notebook pin cap itself stays.
+neither, and the notebook chooser itself must not cap candidates (#263).
 
 A failed saved-marks read must end the loading state in place: the
 skeleton cards are removed and a retry that re-runs loadSaved() is
