@@ -473,6 +473,8 @@ jobs:
             app/src/main/java/com/example/travelguide/ProfileLaunchGate.java \
             tests/ProfileLaunchGateHostTest.java
           java -cp "$classes" com.example.travelguide.ProfileLaunchGateHostTest
+      - name: Check profile saved-map double tap opens once
+        run: python3 tests/test_profile_saved_map_double_tap.py
       - name: Check profile previews list the newest records
         run: |
           classes="$(mktemp -d)"
