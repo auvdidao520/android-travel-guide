@@ -302,6 +302,13 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingExport.java \
             tests/PendingExportHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingExportHostTest
+      - name: Check photo preview does not stack on double tap
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/PhotoPreviewGate.java \
+            tests/PhotoPreviewGateHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.PhotoPreviewGateHostTest
       - name: Check save identity survives road-result labels
         run: |
           # PlanRow pulls in ItineraryRoute/TripMapPreview (org.json);

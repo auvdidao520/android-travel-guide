@@ -84,6 +84,8 @@ public final class TravelNotesActivity extends Activity {
     private String pendingExport;
     private PendingExport preparingExport;
     private boolean busy;
+    // At most one full-photo preview loading or showing (#344).
+    private final PhotoPreviewGate photoPreview = new PhotoPreviewGate();
     private boolean listRendered;
     private int generation;
 
@@ -896,17 +898,21 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void openPhoto(String photoId) {
-        if (busy) return;
+        // A second tap while the first load is in flight (or its dialog
+        // is showing) must not queue a second identical preview (#344).
+        if (busy || !photoPreview.tryBegin(photoId)) return;
         final int request = generation;
         IO.execute(() -> {
             try (NotesStore store = new NotesStore(getApplicationContext())) {
                 Bitmap bitmap = store.loadPreview(photoId, 1440);
                 runOnUiThread(() -> {
                     if (!alive() || generation != request) {
+                        photoPreview.finish(photoId);
                         if (bitmap != null) bitmap.recycle();
                         return;
                     }
                     if (bitmap == null) {
+                        photoPreview.finish(photoId);
                         toast("找不到此照片。");
                         return;
                     }
@@ -915,10 +921,16 @@ public final class TravelNotesActivity extends Activity {
                     full.setScaleType(ImageView.ScaleType.FIT_CENTER);
                     full.setContentDescription("笔记照片");
                     full.setImageBitmap(bitmap);
-                    new AlertDialog.Builder(this).setView(full).setPositiveButton("关闭", null).show();
+                    AlertDialog preview = new AlertDialog.Builder(this).setView(full)
+                            .setPositiveButton("关闭", null).create();
+                    // Closing once returns to the note; the same photo
+                    // can then be opened again.
+                    preview.setOnDismissListener(dialog -> photoPreview.finish(photoId));
+                    preview.show();
                 });
             } catch (RuntimeException e) {
                 runOnUiThread(() -> {
+                    photoPreview.finish(photoId);
                     if (alive() && generation == request) toast("暂时无法打开照片。");
                 });
             }
