@@ -394,6 +394,53 @@ final class PlanTripClientHostTest {
         }
     }
 
+
+    /** Issue #456: a still-processing status reply (202) carrying
+     *  Retry-After: 4 must pace the next poll of the same receipt by
+     *  that hint, like a bare gateway 503 does, instead of the
+     *  default two-second pause. The POST is never resent. */
+    private static void awaiting202RetryAfterIsHonoured() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        AtomicReference<String> submittedReceipt = new AtomicReference<>();
+        AtomicReference<String> polledReceipt = new AtomicReference<>();
+        AtomicReference<Long> firstGetAt = new AtomicReference<>();
+        AtomicReference<Long> secondGetAt = new AtomicReference<>();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                submittedReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else if (gets.incrementAndGet() == 1) {
+                polledReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                firstGetAt.set(System.nanoTime());
+                exchange.getResponseHeaders().set("Retry-After", "4");
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                polledReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                secondGetAt.set(System.nanoTime());
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            check(posts.get() == 1, "202 Retry-After does not resend the POST");
+            check(gets.get() == 2, "202 Retry-After is repolled once, got " + gets.get());
+            check(submittedReceipt.get() != null
+                    && submittedReceipt.get().equals(polledReceipt.get()),
+                "the repoll after a 202 uses the submitted receipt");
+            check(draft.route().stops().size() == 2,
+                "draft recovered after a 202 Retry-After keeps both stops");
+            long gapMs = (secondGetAt.get() - firstGetAt.get()) / 1_000_000L;
+            check(gapMs >= 3_500,
+                "202 Retry-After is honoured before repolling, gap was " + gapMs + " ms");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     /** Issue #364: Retry-After may be an HTTP-date (RFC 9110
      *  §10.2.3), not only delay-seconds. A gateway date about four
      *  seconds out must pace the repoll like the numeric form, not
