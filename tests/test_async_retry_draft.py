@@ -43,6 +43,20 @@ class AsyncRetryDraft(unittest.TestCase):
         self.assertIn('resumePlanReceipt((AsyncPlanTrip) retained)', create)
         self.assertIn('composer.setText("")', create)
 
+    def test_manual_same_text_is_not_the_retry_copy(self):
+        # Issue #466: the user may hand-type exactly the last request
+        # while waiting; string equality alone must not mark that
+        # input as the system-generated retry copy. Saved state must
+        # record which kind of text the draft is, and the restore
+        # clear must key on that record, not on equality.
+        save = method('onSaveInstanceState')
+        self.assertIn('DRAFT_RETRY_COPY', save)
+        create = method('onCreate')
+        self.assertIn('DRAFT_RETRY_COPY', create)
+        self.assertNotIn(
+            'resumingReceipt && lastRequest.equals(composer.getText()'
+            '.toString())', create)
+
     def test_receipts_stay_in_process_only(self):
         save = method('onSaveInstanceState')
         # Only the error text mentions the ticket; the draft stored is
