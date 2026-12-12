@@ -209,10 +209,10 @@ public final class ItineraryDaysActivity extends Activity {
                 render();
                 if (edit != null) editDay(edit.index, edit, pickerDate);
                 if (pendingSaveOutcome != null) {
-                    ItineraryDaysSaveMailbox.Outcome outcome =
+                    ItineraryDaysSaveMailbox.Outcome saveOutcome =
                         pendingSaveOutcome;
                     pendingSaveOutcome = null;
-                    handleSaveOutcome(outcome);
+                    handleSaveOutcome(saveOutcome);
                 }
             });
         });
