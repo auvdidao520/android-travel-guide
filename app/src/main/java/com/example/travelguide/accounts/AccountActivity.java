@@ -90,6 +90,18 @@ public final class AccountActivity extends Activity {
     private boolean guestAuthStartedHere;
     private final Runnable guestAuthWakeup =
         () -> runOnUiThread(this::deliverGuestAuth);
+    // A local logout still running (or finished but not yet shown)
+    // across recreation (#617): retained in-process so the
+    // recreated page receives the one submitted logout's outcome
+    // and refreshes to the real session instead of staying on the
+    // profile while already signed out. The logout is never
+    // re-submitted; if the process dies first, the recreated
+    // page's session re-read settles the state.
+    private static PendingLogout retainedLogout;
+    private PendingLogout attachedLogout;
+    private boolean logoutStartedHere;
+    private final Runnable logoutWakeup =
+        () -> runOnUiThread(this::deliverLogout);
 
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
@@ -134,6 +146,11 @@ public final class AccountActivity extends Activity {
             guestAuthStartedHere = false;
             attachedGuestAuth.attach(guestAuthWakeup);
         }
+        if (retainedLogout != null && retainedLogout.isActive()) {
+            attachedLogout = retainedLogout;
+            logoutStartedHere = false;
+            attachedLogout.attach(logoutWakeup);
+        }
         if (retainedAvatarSave != null && retainedAvatarSave.isActive()) {
             attachedAvatarSave = retainedAvatarSave;
             avatarSaveStartedHere = false;
@@ -162,6 +179,25 @@ public final class AccountActivity extends Activity {
         // success refresh once more to the real session. A failure
         // keeps the form already on screen, with the result above.
         if (pending.succeeded() && !guestAuthStartedHere)
+            enqueue(() -> {}, null);
+    }
+
+    /** Show the retained logout outcome exactly once (#617). */
+    private void deliverLogout() {
+        PendingLogout pending = attachedLogout;
+        if (pending == null || isDestroyed() || isFinishing()) return;
+        if (!pending.tryConsume()) return;
+        if (retainedLogout == pending) retainedLogout = null;
+        String message = pending.message();
+        if (message != null) showToast(message);
+        // The instance that submitted re-renders from its own
+        // callback; a recreated page may have read the session
+        // before the clear landed and be showing the profile, so
+        // re-read the real session once -- login form after a
+        // confirmed clear, profile kept when the clear or the
+        // re-read failed. Success is never assumed and the logout
+        // is never submitted again.
+        if (!logoutStartedHere)
             enqueue(() -> {}, null);
     }
 
@@ -222,6 +258,13 @@ public final class AccountActivity extends Activity {
         if (attachedGuestAuth != null) attachedGuestAuth.detach(guestAuthWakeup);
         if (isFinishing() && retainedGuestAuth == attachedGuestAuth)
             retainedGuestAuth = null;
+        // Same for the logout outcome (#617): it stays retained
+        // for the recreated instance; leaving for good drops it,
+        // so a stale notice cannot pop up on the next visit (whose
+        // own session re-read shows the real state either way).
+        if (attachedLogout != null) attachedLogout.detach(logoutWakeup);
+        if (isFinishing() && retainedLogout == attachedLogout)
+            retainedLogout = null;
         io.execute(store::close);
         io.shutdown();
         super.onDestroy();
@@ -351,7 +394,24 @@ public final class AccountActivity extends Activity {
             submit(() -> store.updateNickname(account.id, input), "昵称已保存。");
         });
         form = page;
-        addButton("退出登录", false, v -> submit(() -> store.logout(account.id), "已退出登录。"));
+        addButton("退出登录", false, v -> {
+            if (busy) return;
+            // A logout submitted before recreation may still be
+            // running; a second submit would race its clear while
+            // its outcome is pending.
+            if (retainedLogout != null && retainedLogout.isActive()) {
+                showToast("正在退出，请稍候。");
+                return;
+            }
+            // Retain the outcome (#617) so rotation during the
+            // clear cannot strand the recreated page on the profile.
+            PendingLogout pending = new PendingLogout();
+            retainedLogout = pending;
+            attachedLogout = pending;
+            logoutStartedHere = true;
+            pending.attach(logoutWakeup);
+            enqueue(() -> store.logout(account.id), "已退出登录。", null, null, pending);
+        });
         enterPage("profile");
     }
 
@@ -412,17 +472,24 @@ public final class AccountActivity extends Activity {
     private int pending;
 
     private void enqueue(Work work, String successMessage) {
-        enqueue(work, successMessage, null, null);
+        enqueue(work, successMessage, null, null, null);
     }
 
     private void enqueue(Work work, String successMessage,
                          PendingAvatarSave avatarSave) {
-        enqueue(work, successMessage, avatarSave, null);
+        enqueue(work, successMessage, avatarSave, null, null);
     }
 
     private void enqueue(Work work, String successMessage,
                          PendingAvatarSave avatarSave,
                          PendingGuestAuth guestAuth) {
+        enqueue(work, successMessage, avatarSave, guestAuth, null);
+    }
+
+    private void enqueue(Work work, String successMessage,
+                         PendingAvatarSave avatarSave,
+                         PendingGuestAuth guestAuth,
+                         PendingLogout logout) {
         pending++;
         busy = true;
         setControlsEnabled(false);
@@ -471,6 +538,8 @@ public final class AccountActivity extends Activity {
             if (avatarSave != null) avatarSave.complete(!workFailed, error);
             // Same retained delivery for guest auth (#602).
             if (guestAuth != null) guestAuth.complete(!workFailed, error);
+            // Same retained delivery for logout (#617).
+            if (logout != null) logout.complete(!workFailed, error);
             runOnUiThread(() -> {
                 pending--;
                 if (isDestroyed() || isFinishing()) {
@@ -498,7 +567,8 @@ public final class AccountActivity extends Activity {
                 }
                 busy = pending > 0;
                 setControlsEnabled(!busy);
-                if (error != null && avatarSave == null && guestAuth == null)
+                if (error != null && avatarSave == null && guestAuth == null
+                        && logout == null)
                     showToast(error);
             });
         });
