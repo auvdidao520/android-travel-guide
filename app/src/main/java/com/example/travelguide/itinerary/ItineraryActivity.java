@@ -693,7 +693,7 @@ public final class ItineraryActivity extends Activity {
         ArrayList<PlanRow> output = new ArrayList<>();
         for (int i = 0; i < plan.stops.size(); i++) {
             OvsaClient.Stop stop = plan.stops.get(i);
-            output.add(PlanRow.stop(stop.arrival + "–" + stop.departure + "   " + names.get(stop.placeId)));
+            output.add(PlanRow.timedStop(stop.arrival + "–" + stop.departure, names.get(stop.placeId)));
             if (i < plan.legs.size()) {
                 OvsaClient.Leg leg = plan.legs.get(i);
                 String mode = leg.mode == OvsaClient.Transport.WALK ? "步行"
@@ -800,7 +800,7 @@ public final class ItineraryActivity extends Activity {
                     new LinearLayout.LayoutParams(dp(2), 0, 1));
                 stop.addView(rail, new LinearLayout.LayoutParams(dp(26), -1));
                 LinearLayout info = column();
-                String time = timePrefix(line);
+                String time = row.time();
                 if (time != null) {
                     TextView badge = label(time, 13, ACCENT, true);
                     badge.setBackground(round(0x99d9ecec, 10));
@@ -809,8 +809,7 @@ public final class ItineraryActivity extends Activity {
                     badgeSpace.bottomMargin = dp(4);
                     info.addView(badge, badgeSpace);
                 }
-                info.addView(label(time == null ? line : line.substring(time.length()).trim(),
-                    15, INK, true));
+                info.addView(label(line, 15, INK, true));
                 LinearLayout.LayoutParams infoSpace = new LinearLayout.LayoutParams(0, -2, 1);
                 infoSpace.leftMargin = dp(10);
                 infoSpace.topMargin = dp(2);
@@ -896,15 +895,6 @@ public final class ItineraryActivity extends Activity {
         params.leftMargin = dp(12);
         params.rightMargin = dp(12);
         return params;
-    }
-
-    /** Leading "09:00" / "09:00–10:30" token of a plan row, or null. */
-    private static String timePrefix(String line) {
-        int end = 0;
-        while (end < line.length() && "0123456789:–-".indexOf(line.charAt(end)) >= 0) end++;
-        if (end == 0 || end >= line.length() || line.charAt(end) != ' ') return null;
-        String token = line.substring(0, end);
-        return token.contains(":") ? token : null;
     }
 
     /** Title of the plan as it currently stands: the (possibly edited) route wins over the original selection. */
