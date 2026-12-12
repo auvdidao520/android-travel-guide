@@ -61,6 +61,7 @@ public final class DeviceProfileActivity extends Activity {
     private TextView historyCount;
     private TextView placesCount;
     private TextView notesCount;
+    private final ProfileLaunchGate notesLaunch = new ProfileLaunchGate();
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -514,6 +515,10 @@ public final class DeviceProfileActivity extends Activity {
 
     /** Notebook entry, optionally straight into one note (issue #64). */
     private void openNotes(String noteId, View trigger) {
+        // The per-record action passes no trigger to disable, so gate
+        // the launch itself: a double tap while pins load must not
+        // stack two notebook pages (issue #258).
+        if (!notesLaunch.tryBegin()) return;
         if (trigger != null) trigger.setEnabled(false);
         links.execute(() -> {
             Intent notes = new Intent(this, TravelNotesActivity.class);
@@ -521,6 +526,7 @@ public final class DeviceProfileActivity extends Activity {
             try { TravelNotesActivity.withSavedPins(notes, SavedPlaceLinks.forNotebook(this)); }
             catch (Exception ignored) { /* Notebook still opens without pins. */ }
             runOnUiThread(() -> {
+                notesLaunch.finish();
                 if (isFinishing() || isDestroyed()) return;
                 if (trigger != null) trigger.setEnabled(true);
                 startActivityForResult(notes, NOTE_SCREEN);
