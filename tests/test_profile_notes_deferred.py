@@ -15,8 +15,8 @@ class ProfileNotesDeferred(unittest.TestCase):
     def test_open_notes_defers_while_paused(self):
         block = re.search(r'private void openNotes\(.*?\n    \}\n', PROFILE, re.S).group(0)
         self.assertIn('pendingNotes', block)
-        self.assertIn('SavedMapDelivery.DEFER', block)
-        self.assertIn('SavedMapDelivery.DROP', block)
+        self.assertIn('savedMapDelivery(', block)
+        self.assertIn('case DEFER: pendingNotes = deliver', block)
 
     def test_resume_delivers_pending_notes_once(self):
         block = re.search(r'protected void onResume\(\) \{.*?\n    \}\n', PROFILE, re.S).group(0)
