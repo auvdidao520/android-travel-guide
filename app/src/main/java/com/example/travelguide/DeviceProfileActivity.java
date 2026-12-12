@@ -354,17 +354,18 @@ public final class DeviceProfileActivity extends Activity {
                 card = ProfileCard.of(null, null, false);
             }
             Bitmap loaded = avatar;
+            ProfileCard state = card;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) {
                     if (loaded != null) loaded.recycle();
                     return;
                 }
-                profileTitle.setText(card.title);
-                profileSubtitle.setText(card.subtitle);
-                profileAction.setText(card.action);
-                profileAction.setContentDescription(card.signedIn ? "账户资料" : "登录");
-                avatarGlyph.setText(card.glyph);
-                if (card.showPhoto && loaded != null) {
+                profileTitle.setText(state.title);
+                profileSubtitle.setText(state.subtitle);
+                profileAction.setText(state.action);
+                profileAction.setContentDescription(state.signedIn ? "账户资料" : "登录");
+                avatarGlyph.setText(state.glyph);
+                if (state.showPhoto && loaded != null) {
                     avatarPhoto.setImageBitmap(loaded);
                     avatarPhoto.setVisibility(View.VISIBLE);
                     avatarGlyph.setVisibility(View.GONE);
@@ -375,7 +376,7 @@ public final class DeviceProfileActivity extends Activity {
                     if (loaded != null) loaded.recycle();
                 }
                 Bitmap previous = shownAvatar;
-                shownAvatar = card.showPhoto ? loaded : null;
+                shownAvatar = state.showPhoto ? loaded : null;
                 if (previous != null && previous != shownAvatar) previous.recycle();
             });
         });
