@@ -40,6 +40,14 @@ import java.util.concurrent.atomic.AtomicReference;
  * uppercase "HTTPS://" constructs, and the local-host restriction for
  * debug HTTP is unchanged.
  *
+ * Regression check for issue #168: the ticket is accepted (202), then a
+ * status GET answers 202 again but only the first bytes of the waiting
+ * body arrive. That unreadable "still awaiting" reply is not the ticket's
+ * outcome: polling must continue on the original receipt within the
+ * whole-request budget -- one POST, no second ticket -- and return the
+ * draft once a complete reply arrives. A truncated 200 draft body is
+ * different: incomplete content is never rendered and stays terminal.
+ *
  * Regression check for issue #125: rotating while the plan-trip ticket is
  * still awaiting its reply destroys and recreates the Activity in the same
  * process. The retained request must keep polling the original receipt --
@@ -116,6 +124,9 @@ final class PlanTripClientHostTest {
         gatewayTransientWithoutErrorBodyRecovers(502);
         gatewayTransientWithoutErrorBodyRecovers(504);
         explicitErrorBodyOn503IsTerminal();
+        truncated202WaitingBodyRecoversOnOriginalReceipt(false);
+        truncated202WaitingBodyRecoversOnOriginalReceipt(true);
+        truncated200DraftBodyIsTerminal();
         terminalStatusIsNotRetried(410);
         terminalStatusIsNotRetried(502);
         // Issue #126: terminal 502s are classified by the server's error
@@ -367,6 +378,93 @@ final class PlanTripClientHostTest {
                 "explicit error body on 503 surfaces as a terminal failure");
             check(posts.get() == 1 && gets.get() == 1,
                 "explicit error body on 503 is not retried and the POST is not resent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #168: POST accepted, first GET answers 202 but only the
+     *  first 10 bytes of {"state":"awaiting_reply"} arrive -- either as a
+     *  complete short HTTP response ({@code midStream == false}) or cut
+     *  off under the original Content-Length. The accepted ticket is
+     *  still being worked on, so the same receipt must be polled again
+     *  and return the draft; the POST is never resent. */
+    private static void truncated202WaitingBodyRecoversOnOriginalReceipt(boolean midStream)
+            throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        AtomicReference<String> submittedReceipt = new AtomicReference<>();
+        AtomicReference<String> polledReceipt = new AtomicReference<>();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                submittedReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else if (gets.incrementAndGet() == 1) {
+                polledReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                byte[] full = "{\"state\":\"awaiting_reply\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(202, midStream ? full.length : 10);
+                exchange.getResponseBody().write(full, 0, 10);
+                exchange.getResponseBody().flush();
+                exchange.close();
+            } else {
+                polledReceipt.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            String variant = midStream ? "mid-stream" : "complete-short";
+            check(posts.get() == 1,
+                "truncated 202 (" + variant + ") does not resend the POST");
+            check(gets.get() == 2,
+                "truncated 202 (" + variant + ") is repolled once, got " + gets.get());
+            check(submittedReceipt.get() != null
+                    && submittedReceipt.get().equals(polledReceipt.get()),
+                "the repoll after a truncated 202 (" + variant + ") uses the submitted receipt");
+            check(draft.route().stops().stream().map(stop -> stop.id).toList()
+                    .equals(List.of("A", "B")),
+                "draft recovered after a truncated 202 (" + variant + ") keeps both stops");
+            check(draft.legs().get(0).road() != null
+                    && draft.legs().get(0).road().seconds() == 600,
+                "draft recovered after a truncated 202 (" + variant + ") keeps the road");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #168 guard: only the 202 waiting body gets this grace. A
+     *  truncated 200 draft body is incomplete content: it must surface
+     *  as INVALID_REPLY at once, never be rendered or repolled into a
+     *  draft. */
+    private static void truncated200DraftBodyIsTerminal() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 200, roadDraft().substring(0, 40));
+            }
+        });
+        try {
+            OvsaClient.Failure failure = null;
+            try {
+                new AsyncPlanTrip(twoStops(), "慢慢逛").await(
+                    new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            } catch (OvsaClient.Failure expected) {
+                failure = expected;
+            }
+            check(failure != null && failure.problem == OvsaClient.Problem.INVALID_REPLY,
+                "truncated 200 draft body surfaces as INVALID_REPLY");
+            check(posts.get() == 1 && gets.get() == 1,
+                "truncated 200 draft body is not repolled and the POST is not resent");
         } finally {
             server.stop(0);
         }

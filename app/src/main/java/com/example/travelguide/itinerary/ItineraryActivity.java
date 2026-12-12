@@ -643,6 +643,15 @@ public final class ItineraryActivity extends Activity {
         // its confirmed mode/duration, as its road does on the map (#148).
         rows = PlanRow.afterEdit(plannedRoute, rows, edit);
         plannedRoute = edit;
+        if (pendingSaveFingerprint != null) {
+            // A save of the pre-edit route may still be in flight (its
+            // completion was dropped by recreation, which left editing
+            // enabled). That operation keeps its captured route and
+            // lands as itself; the edited route is a new save operation,
+            // so its receipt can never be the old route's (#163).
+            pendingSaveFingerprint = null;
+            saveOperationId = java.util.UUID.randomUUID().toString();
+        }
         // The map gets the same edited route (#123): changed legs lose their
         // old-direction road at once and are re-queried when the map shows
         // them. Cancelling returns above, leaving the drawn trip untouched.
