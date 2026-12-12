@@ -122,6 +122,10 @@ public final class ProfilePreview {
         String summary = (imported ? "收到的游记 · " : "") + dateLabel
             + (pinLabel == null || pinLabel.trim().isEmpty() ? "" : " · " + pinLabel.trim());
         String detail = body == null || body.trim().isEmpty() ? "（没有正文）" : body.trim();
+        // Expanded preview shows the saved place as plain text (#262);
+        // a received note's place is not a local pin link.
+        if (pinLabel != null && !pinLabel.trim().isEmpty())
+            detail = pinLabel.trim() + "\n\n" + detail;
         return new Row(id, fallback(title, "未命名游记"), summary, detail);
     }
 
