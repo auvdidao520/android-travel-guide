@@ -263,7 +263,7 @@ final class PlanTripClient {
                 // body as INVALID_REPLY; on a waiting poll that is the
                 // same unreadable 202 as above, not a terminal outcome.
                 if(waitingPoll && unreadable.problem==OvsaClient.Problem.INVALID_REPLY)
-                    return null;
+                    return new Reply(null,retryAfterMs);
                 throw unreadable;
             }
         } finally {c.disconnect();}
