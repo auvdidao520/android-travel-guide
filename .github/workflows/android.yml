@@ -573,6 +573,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.ProfileLaunchGateHostTest
       - name: Check profile saved-map double tap opens once
         run: python3 tests/test_profile_saved_map_double_tap.py
+      - name: Check profile direct open supersedes pending launch
+        run: python3 tests/test_profile_direct_open_supersedes_pending.py
       - name: Check profile previews list the newest records
         run: |
           classes="$(mktemp -d)"
