@@ -39,6 +39,24 @@ record PlanRow(Kind kind, String text, String time) {
      * trip. Stops and tips keep their text — a stop legally named like
      * a transport label (#113) is still a stop here, by kind.
      */
+    /**
+     * Plain plan text stored as the history snapshot (#457). Every
+     * row keeps its place, transport rows included, and a stop that
+     * really carries an arrival window (legacy text plan) keeps it
+     * beside its name instead of losing it at save time; rows with
+     * no window gain none. Unlike {@link #identityText} this is the
+     * record itself, so leg labels stay as shown when saved.
+     */
+    static String historyText(List<PlanRow> rows) {
+        StringBuilder text = new StringBuilder();
+        for (PlanRow row : rows) {
+            if (text.length() > 0) text.append('\n');
+            if (row.time() != null) text.append(row.time()).append(' ');
+            text.append(row.text());
+        }
+        return text.toString();
+    }
+
     static String identityText(List<PlanRow> rows) {
         StringBuilder text = new StringBuilder();
         for (PlanRow row : rows) {
