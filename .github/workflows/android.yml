@@ -747,5 +747,7 @@ jobs:
         run: python3 tests/test_pin_save_second_draft.py
       - name: Check pin inputs freeze while saving
         run: python3 tests/test_pin_save_inputs_frozen.py
+      - name: Check returning history page adopts in-flight transfer
+        run: python3 tests/test_history_resume_adopts_transfer.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
