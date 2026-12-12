@@ -309,6 +309,14 @@ public final class ItineraryRouteActivity extends Activity {
             : new ItineraryVisitProgress(progressOrder(), visited);
         if (originalDraft == null) renderProgress(progress, dirty);
         rows.removeAllViews();
+        // One leg list for the timeline, the query panel and the map:
+        // same-day neighbours with a saved layout, and no leg at all when
+        // the layout is unreadable instead of falling back to cross-day
+        // original pairs (#195, #210, #222).
+        java.util.List<RouteEstimate.Segment> roadLegs = readOnly && scheduleDays == null
+            ? java.util.List.of() : RouteEstimate.segments(route, scheduleDays);
+        java.util.Map<String, RouteEstimate.Segment> timelineLegs =
+            RouteEstimate.timelineLegs(roadLegs);
         // Vertical stop timeline inside the sheet: node + connector per stop.
         for (int i = 0; i < route.stops().size(); i++) {
             int index = i;
@@ -374,10 +382,13 @@ public final class ItineraryRouteActivity extends Activity {
             LinearLayout.LayoutParams controlsSpace = new LinearLayout.LayoutParams(-1, -2);
             controlsSpace.topMargin = dp(8);
             content.addView(controls, controlsSpace);
-            if (i < route.stops().size() - 1) {
+            RouteEstimate.Segment timelineLeg = timelineLegs.get(stop.id);
+            if (timelineLeg != null) {
                 // Distance from saved coordinates (straight line, labelled);
                 // durations only from the provider query, otherwise "—".
-                ItineraryRoute.Stop next = route.stops().get(i + 1);
+                // The successor is the same-day next stop, never the
+                // original route neighbour across a day boundary (#222).
+                ItineraryRoute.Stop next = timelineLeg.to();
                 String key = legKey(stop, next);
                 TextView leg = TravelUi.text(this,
                     "↓ 直线约 " + RouteEstimate.formatDistance(
@@ -399,12 +410,6 @@ public final class ItineraryRouteActivity extends Activity {
             itemSpace.topMargin = dp(i == 0 ? 16 : 0);
             rows.addView(item, itemSpace);
         }
-        // One leg list for both the query panel and the map: same-day
-        // neighbours with a saved layout, and no leg at all when the
-        // layout is unreadable instead of falling back to cross-day
-        // original pairs (#195, #210).
-        java.util.List<RouteEstimate.Segment> roadLegs = readOnly && scheduleDays == null
-            ? java.util.List.of() : RouteEstimate.segments(route, scheduleDays);
         map.show(route, roadLegs);
         estimate.show(route, roadLegs, !saving);
         if (!rowsEntered) {
