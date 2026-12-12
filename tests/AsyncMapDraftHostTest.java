@@ -77,6 +77,12 @@ final class AsyncMapDraftHostTest {
         // deadline but its reply arrives after it. The late draft must
         // not be delivered as this round's normal completion, and the
         // original POST must not be resubmitted.
+        // Issue #480: one truncated 202 waiting body on the legacy
+        // receipt must not abandon an accepted ticket (#168 fixed the
+        // new PlanTripClient; MapDraftWire still parsed strictly).
+        truncatedWaitingBodyRepollsSameReceipt();
+        // A damaged final 200 draft stays terminal, never repolled.
+        damagedFinalDraftStaysTerminal();
         lateReplyPastTotalDeadlineIsNotDelivered();
         terminalReceiptClassifies("plan_trip_stopped", OvsaClient.Problem.STOPPED);
         terminalReceiptClassifies("plan_trip_failed", OvsaClient.Problem.UNAVAILABLE);
@@ -181,6 +187,92 @@ final class AsyncMapDraftHostTest {
             check(posts.get() == 1 && gets.get() == 1,
                 "one POST and one GET, never resubmitted: posts=" + posts.get()
                     + " gets=" + gets.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void truncatedWaitingBodyRepollsSameReceipt() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/plan-trip", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            boolean post = "POST".equals(exchange.getRequestMethod());
+            int get = post ? 0 : gets.incrementAndGet();
+            if (post) posts.incrementAndGet();
+            // POST accepted; first poll's 202 waiting body is truncated,
+            // second is a complete waiting body, third the final draft.
+            String text;
+            int code;
+            if (post || get == 2) { text = "{\"state\":\"awaiting_reply\"}"; code = 202; }
+            else if (get == 1) { text = "{\"state\":\"await"; code = 202; }
+            else {
+                text = "{\"draft\":{\"status\":\"draft\",\"revision\":\"r1\","
+                    + "\"coordinateSystem\":\"GCJ-02\",\"stops\":["
+                    + "{\"placeId\":\"A\",\"name\":\"甲测试点\",\"longitude\":120.12,\"latitude\":30.25,\"lockedVisited\":false},"
+                    + "{\"placeId\":\"B\",\"name\":\"乙测试点\",\"longitude\":120.17,\"latitude\":30.26,\"lockedVisited\":false}],"
+                    + "\"legs\":[{\"fromPlaceId\":\"A\",\"toPlaceId\":\"B\",\"mode\":\"walk\",\"status\":\"pending\"}],\"notes\":[]}}";
+                code = 200;
+            }
+            byte[] body = text.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("Retry-After", "1");
+            exchange.sendResponseHeaders(code, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/api/plan-trip";
+            var a = new ItineraryRoute.Stop("A", "甲测试点", 120.12, 30.25);
+            var b = new ItineraryRoute.Stop("B", "乙测试点", 120.17, 30.26);
+            ItineraryRoute selected = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+            MapDraftWire.Reply reply = new AsyncMapDraft(selected, "慢慢逛").await(
+                OvsaClient.forMapDraft(endpoint, true), () -> true, progress -> { });
+            check(reply != null && reply.route.stops().size() == 2,
+                "truncated 202 waiting body still delivers the same draft");
+            check(posts.get() == 1, "never resubmits: posts=" + posts.get());
+            check(gets.get() == 3, "repolls the same receipt: gets=" + gets.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void damagedFinalDraftStaysTerminal() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/plan-trip", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            boolean post = "POST".equals(exchange.getRequestMethod());
+            if (post) posts.incrementAndGet(); else gets.incrementAndGet();
+            byte[] body = (post ? "{\"state\":\"awaiting_reply\"}" : "{\"draft\":")
+                .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("Retry-After", "1");
+            exchange.sendResponseHeaders(post ? 202 : 200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/api/plan-trip";
+            var a = new ItineraryRoute.Stop("A", "甲测试点", 120.12, 30.25);
+            var b = new ItineraryRoute.Stop("B", "乙测试点", 120.17, 30.26);
+            ItineraryRoute selected = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+            OvsaClient.Failure failure = null;
+            try {
+                new AsyncMapDraft(selected, "慢慢逛").await(
+                    OvsaClient.forMapDraft(endpoint, true), () -> true, progress -> { });
+            } catch (OvsaClient.Failure caught) {
+                failure = caught;
+            }
+            check(failure != null && failure.problem == OvsaClient.Problem.INVALID_REPLY,
+                "damaged 200 draft is INVALID_REPLY, got "
+                    + (failure == null ? "no failure" : failure.problem));
+            check(posts.get() == 1 && gets.get() == 1,
+                "damaged 200 is terminal: posts=" + posts.get() + " gets=" + gets.get());
         } finally {
             server.stop(0);
         }
