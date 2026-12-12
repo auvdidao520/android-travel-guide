@@ -190,7 +190,10 @@ public final class AccountStore extends SQLiteOpenHelper {
     public Account register(String rawUsername, char[] password, String rawNickname) throws AccountException {
         String username = normalizeUsername(rawUsername);
         validatePassword(password);
-        String nickname = rawNickname == null || rawNickname.trim().isEmpty()
+        // strip(), not trim(): an optional nickname of only
+        // full-width spaces (U+3000) is invisible blank and falls
+        // back to the username like ASCII spaces (#683).
+        String nickname = rawNickname == null || rawNickname.strip().isEmpty()
                 ? username : normalizeNickname(rawNickname);
         byte[] salt = new byte[16];
         random.nextBytes(salt);
@@ -435,7 +438,9 @@ public final class AccountStore extends SQLiteOpenHelper {
     }
 
     private static String normalizeNickname(String raw) throws AccountException {
-        String nickname = raw == null ? "" : raw.trim();
+        // strip() so an all-full-width-space nickname (U+3000) is
+        // rejected as blank, not saved as an invisible name (#683).
+        String nickname = raw == null ? "" : raw.strip();
         if (nickname.isEmpty() || nickname.codePointCount(0, nickname.length()) > 24) {
             throw new AccountException("昵称需要 1–24 个字符。");
         }

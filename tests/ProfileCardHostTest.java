@@ -50,6 +50,20 @@ public final class ProfileCardHostTest {
         check("blank glyph", "m", blank.glyph);
         check("blank signedIn", true, blank.signedIn);
 
+        // Issue #683: a legacy nickname of only full-width spaces
+        // (U+3000, Chinese IME) is invisible blank, exactly like
+        // ASCII spaces: the card falls back to the username for
+        // both title and default-avatar glyph instead of showing
+        // a blank name and a blank glyph. Surrounding full-width
+        // spaces around a real name are trimmed the same way.
+        ProfileCard wideBlank = ProfileCard.of("\u3000\u3000", "ming01", false);
+        check("full-width blank title", "ming01", wideBlank.title);
+        check("full-width blank glyph", "m", wideBlank.glyph);
+        check("full-width blank signedIn", true, wideBlank.signedIn);
+        ProfileCard widePadded = ProfileCard.of("\u3000小明\u3000", "ming01", false);
+        check("full-width padded title", "小明", widePadded.title);
+        check("full-width padded glyph", "小", widePadded.glyph);
+
         // Emoji nickname: glyph is one whole code point, not half a pair.
         ProfileCard emoji = ProfileCard.of("🚲骑手", "rider", false);
         check("emoji glyph", "🚲", emoji.glyph);

@@ -795,6 +795,8 @@ jobs:
         run: python3 tests/test_history_adoption_consistent_read.py
       - name: Check nickname draft typed after failed re-read survives
         run: python3 tests/test_nickname_save_refresh_failure_draft.py
+      - name: Check full-width blank nickname follows blank rule
+        run: python3 tests/test_nickname_fullwidth_blank.py
       - name: Check notes browsing position survives rotation
         run: python3 tests/test_note_list_browsing_anchor_rotation.py
       - name: Build and lint
