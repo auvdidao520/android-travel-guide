@@ -53,7 +53,7 @@ public final class LocalTravelChecks {
             }
             try (NotesStore notes = new NotesStore(app)) {
                 photoId = notes.importPhoto(photo);
-                notes.save(id, "西湖测试", "一次离线图文验收", new NotesStore.Pin(pinId, "西湖测试"),
+                notes.save(id, false, "西湖测试", "一次离线图文验收", new NotesStore.Pin(pinId, "西湖测试"),
                     Collections.singletonList(photoId));
             }
             NoteExchangePreviewChecks.roundTrip(app, id);

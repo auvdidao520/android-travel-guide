@@ -77,6 +77,7 @@ public final class TravelNotesActivity extends Activity {
     private View newNoteFab;
     private Draft draft;
     private PendingPhotoImport pendingPhotos;
+    private PendingNoteDelete pendingDelete;
     private String pendingExport;
     private boolean busy;
     private int generation;
@@ -159,6 +160,13 @@ public final class TravelNotesActivity extends Activity {
         } else {
             showList();
         }
+        // A deletion confirmed just before recreation (e.g. rotation
+        // while the background delete runs) is finished by this
+        // instance: the editor stays busy and returns to the list, so
+        // the deleted note cannot be edited or saved back (issue #160).
+        pendingDelete = savedState == null ? null
+                : PendingNoteDelete.restore(savedState.getString("pendingDelete"));
+        if (pendingDelete != null) runDelete();
         // Photos picked just before recreation (e.g. rotation during the
         // background copy) are re-imported into the restored draft; the
         // destroyed instance only cleans up its own copies. If the saved
@@ -170,11 +178,11 @@ public final class TravelNotesActivity extends Activity {
                     savedImport.getString("draftId"),
                     savedImport.getStringArrayList("uris"),
                     savedImport.getBoolean("overflow"), NotesStore.MAX_PHOTOS);
-            if (restored != null && draft != null && !draft.imported
+            if (restored != null && pendingDelete == null && draft != null && !draft.imported
                     && restored.belongsTo(draft.id)) {
                 pendingPhotos = restored;
                 startPhotoImport(restored);
-            } else if (restored != null) {
+            } else if (restored != null && pendingDelete == null) {
                 toast("未能恢复刚选的照片，请重新选择。");
             }
         }
@@ -190,6 +198,7 @@ public final class TravelNotesActivity extends Activity {
             pending.putBoolean("overflow", pendingPhotos.overflow);
             out.putBundle("pendingPhotos", pending);
         }
+        if (pendingDelete != null) out.putString("pendingDelete", pendingDelete.noteId);
         out.putString("pendingExport", pendingExport);
         super.onSaveInstanceState(out);
     }
@@ -783,6 +792,7 @@ public final class TravelNotesActivity extends Activity {
         if (busy || draft == null || draft.imported) return;
         syncFields();
         final String id = draft.id;
+        final boolean existing = draft.existing;
         final String title = draft.title;
         final String body = draft.body;
         final NotesStore.Pin pin = draft.pin;
@@ -791,10 +801,16 @@ public final class TravelNotesActivity extends Activity {
         setBusy(true);
         IO.execute(() -> {
             try (NotesStore store = new NotesStore(getApplicationContext())) {
-                store.save(id, title, body, pin, photos);
+                store.save(id, existing, title, body, pin, photos);
                 runOnUiThread(() -> {
                     if (!alive() || generation != request) return;
                     showList();
+                });
+            } catch (NotesStore.DeletedException deleted) {
+                runOnUiThread(() -> {
+                    if (!alive() || generation != request) return;
+                    showList();
+                    toast(deleted.getMessage());
                 });
             } catch (IllegalArgumentException invalid) {
                 runOnUiThread(() -> fail(request, invalid.getMessage()));
@@ -809,22 +825,40 @@ public final class TravelNotesActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("删除这条笔记？")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("删除", (d, which) -> {
-                    final int request = generation;
-                    final String noteId = draft.id;
-                    final List<String> photos = draft.pendingPhotos();
-                    setBusy(true);
-                    IO.execute(() -> {
-                        try (NotesStore store = new NotesStore(getApplicationContext())) {
-                            store.delete(noteId);
-                            discardUnattached(photos);
-                            runOnUiThread(() -> {
-                                if (alive() && generation == request) showList();
-                            });
-                        } catch (RuntimeException e) {
-                            runOnUiThread(() -> fail(request, "未能删除笔记，请重试。"));
-                        }
-                    });
+                    pendingDelete = PendingNoteDelete.begin(draft.id);
+                    if (pendingDelete != null) runDelete();
                 }).show();
+    }
+
+    /**
+     * Runs the confirmed deletion. Safe to re-run after recreation: the
+     * store delete is idempotent, and {@link #pendingDelete} stays in
+     * saved state until a live instance observes the outcome, so a
+     * rotation mid-delete neither loses it nor revives the editor.
+     */
+    private void runDelete() {
+        final PendingNoteDelete pending = pendingDelete;
+        final int request = generation;
+        final List<String> photos = draft != null && pending.belongsTo(draft.id)
+                ? draft.pendingPhotos() : Collections.emptyList();
+        setBusy(true);
+        IO.execute(() -> {
+            try (NotesStore store = new NotesStore(getApplicationContext())) {
+                store.delete(pending.noteId);
+                discardUnattached(photos);
+                runOnUiThread(() -> {
+                    if (!alive() || generation != request) return;
+                    pendingDelete = null;
+                    showList();
+                });
+            } catch (RuntimeException e) {
+                runOnUiThread(() -> {
+                    if (!alive() || generation != request) return;
+                    pendingDelete = null;
+                    fail(request, "未能删除笔记，请重试。");
+                });
+            }
+        });
     }
 
     private void closeEditor() {
