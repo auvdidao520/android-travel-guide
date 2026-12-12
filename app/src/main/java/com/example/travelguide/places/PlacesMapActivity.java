@@ -14,11 +14,13 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import com.amap.api.maps.AMap;
 import com.amap.api.maps.CameraUpdateFactory;
 import com.amap.api.maps.MapView;
 import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.LatLngBounds;
 import com.amap.api.maps.model.BitmapDescriptorFactory;
+import com.amap.api.maps.model.Marker;
 import com.amap.api.maps.model.MarkerOptions;
 import java.util.ArrayList;
 import java.util.List;
@@ -47,6 +49,9 @@ public final class PlacesMapActivity extends Activity {
     // ignored instead of overwriting the reload in progress.
     private int mapGeneration;
     private boolean mapLoaded;
+    // Markers actually on the map, so a redraw (#565) removes the
+    // drawn ones first instead of stacking duplicates.
+    private final ArrayList<Marker> drawnMarkers = new ArrayList<>();
     private final Runnable loadTimeout = this::slowLoad;
     private ArrayList<String> names, labels, ids;
     private static final String STATE_PICKER_SELECTION = "places_map_picker_selection";
@@ -338,8 +343,21 @@ public final class PlacesMapActivity extends Activity {
 
     /** In-place retry after a load timeout (#348); external open stays. */
     private void addRetryButton() {
-        if (page.findViewWithTag("amapRetry") != null) return;
-        Button button = pill("重试加载地图", 0x00ffffff, TravelUi.BLUE, v -> retryMap());
+        showRetryButton("重试加载地图", v -> retryMap());
+    }
+
+    /**
+     * Redraw offer after markers fell short on a loaded base map
+     * (#565): the base map is not loading any more, so the retry
+     * redraws markers in place instead of reloading the map.
+     */
+    private void addRedrawButton() {
+        showRetryButton("重新绘制标记", v -> redrawMarkers());
+    }
+
+    private void showRetryButton(String label, View.OnClickListener action) {
+        removeRetryButton();
+        Button button = pill(label, 0x00ffffff, TravelUi.BLUE, action);
         button.setTag("amapRetry");
         button.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         button.setMinHeight(dp(44));
@@ -361,6 +379,8 @@ public final class PlacesMapActivity extends Activity {
     private void retryMap() {
         if (page != null) page.removeCallbacks(loadTimeout);
         removeRetryButton();
+        drawnMarkers.clear();
+        mapLoaded = false;
         MapView old = mapView;
         mapView = null;
         if (old != null) {
@@ -410,47 +430,13 @@ public final class PlacesMapActivity extends Activity {
             map.setOnMapLoadedListener(() -> {
                 if (mapView == null || isDestroyed()
                         || !PlacesMapCamera.isCurrentLoad(generation, mapGeneration)) return;
+                // The base map loaded: that fact stands whatever the
+                // markers do (#565). Timeout/retry for loading are
+                // done; marker shortfalls get their own status and
+                // redraw offer from drawMarkersOnMap.
                 mapLoaded = true;
                 if (page != null) page.removeCallbacks(loadTimeout);
-                removeRetryButton();
-                LatLngBounds.Builder bounds = LatLngBounds.builder();
-                LatLng first = null;
-                boolean hasDifferentPoint = false;
-                int drawn = 0;
-                for (int i = 0; i < names.size(); i++) {
-                    LatLng point = new LatLng(coords[i * 2 + 1], coords[i * 2]);
-                    // Glass pin drawn in code; title/snippet and tap semantics unchanged.
-                    // addMarker returns null when the SDK fails to draw
-                    // (#347): only drawn markers count, frame the
-                    // camera, and may be claimed in the header. The
-                    // place data itself stays for the other actions.
-                    if (map.addMarker(new MarkerOptions().position(point).title(names.get(i))
-                        .snippet(labels.get(i)).anchor(0.5f, 1f)
-                        .icon(BitmapDescriptorFactory.fromBitmap(
-                            GlassDetails.glassPin(this, null, names.size() == 1)))) == null) {
-                        continue;
-                    }
-                    drawn++;
-                    if (first == null) first = point;
-                    else if (!first.equals(point)) hasDifferentPoint = true;
-                    bounds.include(point);
-                }
-                status.setText(PlacesMapCamera.markerStatus(drawn, names.size()));
-                // Markers redraw on every load; the camera only moves
-                // on a cold start. After recreation the MapView has
-                // restored the user's centre/zoom and moving again
-                // would discard it (#174). Reading the field (not a
-                // captured flag) also keeps a repeat load callback
-                // from re-framing a view the user already adjusted.
-                PlacesMapCamera.InitialMove move =
-                    PlacesMapCamera.initialMove(cameraPositioned, hasDifferentPoint);
-                if (move == PlacesMapCamera.InitialMove.ALL_POINTS)
-                    map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(), 64));
-                else if (move == PlacesMapCamera.InitialMove.SINGLE_POINT && first != null)
-                    map.moveCamera(CameraUpdateFactory.newLatLngZoom(first, 15f));
-                // Nothing drawn is not a positioned view: a later
-                // load may still draw and must frame then (#347).
-                if (drawn > 0) cameraPositioned = true;
+                drawMarkersOnMap(map);
             });
         } catch (RuntimeException | LinkageError e) {
             if (page != null) page.removeCallbacks(loadTimeout);
@@ -462,6 +448,64 @@ public final class PlacesMapActivity extends Activity {
             status.setText("无法初始化应用内地图。请检查 Android Key 或使用高德地图打开。");
             addConsentButton();
         }
+    }
+
+    /**
+     * Draw all markers on the loaded base map and settle the status
+     * (#565): each marker is guarded, drawn markers stay, a
+     * shortfall is named and offers an in-place redraw, and the
+     * status never stays on the loading text. The camera only
+     * moves on a cold start (#174); a camera failure likewise
+     * offers redraw instead of escaping the callback.
+     */
+    private void drawMarkersOnMap(AMap map) {
+        LatLngBounds.Builder bounds = LatLngBounds.builder();
+        LatLng[] first = {null};
+        boolean[] hasDifferentPoint = {false};
+        int drawn = PlacesMapCamera.drawMarkers(names.size(), i -> {
+            LatLng point = new LatLng(coords[i * 2 + 1], coords[i * 2]);
+            // Glass pin drawn in code; title/snippet and tap
+            // semantics unchanged. addMarker returns null when the
+            // SDK fails to draw (#347): only drawn markers count,
+            // frame the camera, and may be claimed in the header.
+            Marker marker = map.addMarker(new MarkerOptions().position(point)
+                .title(names.get(i)).snippet(labels.get(i)).anchor(0.5f, 1f)
+                .icon(BitmapDescriptorFactory.fromBitmap(
+                    GlassDetails.glassPin(this, null, names.size() == 1))));
+            if (marker == null) return false;
+            drawnMarkers.add(marker);
+            if (first[0] == null) first[0] = point;
+            else if (!first[0].equals(point)) hasDifferentPoint[0] = true;
+            bounds.include(point);
+            return true;
+        });
+        status.setText(PlacesMapCamera.markerStatus(drawn, names.size()));
+        boolean cameraFailed = false;
+        try {
+            PlacesMapCamera.InitialMove move =
+                PlacesMapCamera.initialMove(cameraPositioned, hasDifferentPoint[0]);
+            if (move == PlacesMapCamera.InitialMove.ALL_POINTS)
+                map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(), 64));
+            else if (move == PlacesMapCamera.InitialMove.SINGLE_POINT && first[0] != null)
+                map.moveCamera(CameraUpdateFactory.newLatLngZoom(first[0], 15f));
+        } catch (RuntimeException | LinkageError cameraError) {
+            cameraFailed = true;
+        }
+        // Nothing drawn is not a positioned view: a later redraw may
+        // still draw and must frame then (#347).
+        if (drawn > 0 && !cameraFailed) cameraPositioned = true;
+        if (drawn < names.size() || cameraFailed) addRedrawButton();
+        else removeRetryButton();
+    }
+
+    /** Redraw markers in place on the already-loaded base map (#565). */
+    private void redrawMarkers() {
+        if (mapView == null || isDestroyed() || !mapLoaded) return;
+        for (Marker marker : drawnMarkers) {
+            try { marker.remove(); } catch (RuntimeException | LinkageError ignored) { }
+        }
+        drawnMarkers.clear();
+        drawMarkersOnMap(mapView.getMap());
     }
 
     private void openExternal(int index) {

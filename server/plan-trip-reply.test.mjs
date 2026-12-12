@@ -86,3 +86,46 @@ test('refuse redirected snapshot directories', async (t) => {
   }
   await assert.rejects(read({ ...content, path: join(link, MAP_DRAFT_FILENAME) }), rejection);
 });
+
+test('an oversized first road candidate falls back to a fitting candidate in the same response (#546)', async () => {
+  const { enrichDraftReply } = await import('./plan-trip-reply.mjs');
+  const { createAmapRoadLookup } = await import('./amap-road-lookup.mjs');
+  const nearRequest = {
+    goal: '短途步行', coordinateSystem: 'GCJ-02',
+    selectedPlaces: [
+      { placeId: 'one', name: '甲', longitude: 120.14, latitude: 30.25 },
+      { placeId: 'two', name: '乙', longitude: 120.15, latitude: 30.27 },
+    ],
+  };
+  const longPoints = Array.from({ length: 1001 }, (_, i) =>
+    (120.14 + i * 0.00001).toFixed(6) + ',' + (30.25 + i * 0.00002).toFixed(6)).join(';');
+  const longCandidate = { cost: { duration: '600' }, steps: [{ polyline: longPoints }] };
+  const shortCandidate = { cost: { duration: '700' }, steps: [
+    { polyline: '120.14,30.25;120.145,30.26;120.15,30.27' },
+  ] };
+  const parsed = { proposal: { stops: [{ placeId: 'one' }, { placeId: 'two' }],
+    modes: ['walk'], notes: [] } };
+  for (const [paths, expected] of [
+    [[longCandidate, shortCandidate], { status: 'ready', durationSeconds: 700 }],
+    [[longCandidate], { status: 'unavailable' }],
+  ]) {
+    let calls = 0;
+    const roadLookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: () => {
+      calls++;
+      return Response.json({ status: '1', route: {
+        origin: '120.140000,30.250000', destination: '120.150000,30.270000', paths,
+      } });
+    } });
+    const draft = await enrichDraftReply(parsed, { request: nearRequest, revision,
+      taskId: 't1', roadLookup, signal: new AbortController().signal });
+    assert.equal(calls, 1, 'no second provider request');
+    assert.ok(Buffer.byteLength(JSON.stringify({ draft })) <= 16_384);
+    assert.equal(draft.legs[0].status, expected.status);
+    if (expected.status === 'ready') {
+      // Geometry and duration come from the same (second) candidate.
+      assert.equal(draft.legs[0].durationSeconds, 700);
+      assert.deepEqual(draft.legs[0].geometry,
+        [[120.14, 30.25], [120.145, 30.26], [120.15, 30.27]]);
+    }
+  }
+});

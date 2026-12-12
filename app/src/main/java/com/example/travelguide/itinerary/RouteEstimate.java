@@ -103,6 +103,44 @@ final class RouteEstimate {
 
     void clear() { queries.clear(); latest = null; }
 
+    /**
+     * Keep queries whose directed leg survives an edit (#568): same
+     * direction and same endpoint ids/coordinates, even under fresh
+     * Stop objects after a re-parse. Replacing an unrelated stop
+     * used to clear every query while the timeline kept the
+     * unchanged leg's 查询中 marker, so it waited forever. Queries
+     * for changed legs are dropped and their late results rejected
+     * by {@link #finish}; the caller cancels their timers/callbacks.
+     *
+     * @return the dropped queries, in no particular order
+     */
+    List<Query> retainLegs(List<Segment> surviving) {
+        List<Query> dropped = new ArrayList<>();
+        queries.values().removeIf(query -> {
+            boolean keep = surviving != null && surviving.stream()
+                .anyMatch(leg -> leg != null && sameEndpoints(leg, query.segment));
+            if (!keep) dropped.add(query);
+            return !keep;
+        });
+        if (latest != null && dropped.contains(latest)) {
+            latest = null;
+            for (Query query : queries.values())
+                if (pending(query)) { latest = query; break; }
+            if (latest == null && !queries.isEmpty())
+                latest = queries.values().iterator().next();
+        }
+        return dropped;
+    }
+
+    private static boolean sameEndpoints(Segment a, Segment b) {
+        return sameStop(a.from(), b.from()) && sameStop(a.to(), b.to());
+    }
+
+    private static boolean sameStop(ItineraryRoute.Stop a, ItineraryRoute.Stop b) {
+        return a.id.equals(b.id) && a.latitude == b.latitude
+            && a.longitude == b.longitude;
+    }
+
     boolean pending() {
         for (Query query : queries.values()) if (pending(query)) return true;
         return false;

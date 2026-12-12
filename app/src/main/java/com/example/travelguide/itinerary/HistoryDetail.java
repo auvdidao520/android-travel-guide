@@ -116,12 +116,30 @@ public final class HistoryDetail {
     public static HistoryDetail of(String title, String dateLabel, boolean demo,
                                    String snapshot, String preferences,
                                    List<String> stopNames, Boolean scheduled) {
+        return of(title, dateLabel, demo, snapshot, preferences, stopNames,
+            scheduled, false);
+    }
+
+    /**
+     * @param routeEdited the stored route was edited after saving
+     * (#549): title and stop chain follow the current stops, but the
+     * snapshot is still the original arrangement. Label it as such --
+     * as the profile preview already does (#253) -- instead of
+     * presenting the replaced stop and its old durations as the new
+     * route's plan. The original text itself is never rewritten.
+     */
+    public static HistoryDetail of(String title, String dateLabel, boolean demo,
+                                   String snapshot, String preferences,
+                                   List<String> stopNames, Boolean scheduled,
+                                   boolean routeEdited) {
         String name = headline(title, stopNames);
         String caption = dateLabel + (demo ? " · 本地示例" : "")
             + (scheduled == null && stopNames != null && !stopNames.isEmpty()
                 ? " · 分天状态暂时无法读取" : "");
-        String body = snapshot == null || snapshot.trim().isEmpty()
-            ? "（这份行程没有保存正文。）" : snapshot.trim();
+        boolean hasSnapshot = snapshot != null && !snapshot.trim().isEmpty();
+        String body = !hasSnapshot ? "（这份行程没有保存正文。）"
+            : routeEdited ? "原始安排（不随手动编辑更新）：\n" + snapshot.trim()
+            : snapshot.trim();
         String prefs = preferences == null ? "" : preferences.trim();
         String chain = routeSummary(title, stopNames);
         boolean hasStops = stopNames != null && !stopNames.isEmpty();

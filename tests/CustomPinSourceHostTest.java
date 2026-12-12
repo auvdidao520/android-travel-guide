@@ -1,6 +1,9 @@
 package com.example.travelguide.places;
 
 import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
@@ -128,7 +131,43 @@ public final class CustomPinSourceHostTest {
             throw new AssertionError("full-width-space-only POI name must be rejected");
         } catch (IllegalArgumentException expected) { cases++; }
 
+        // #564: the provider delivered every byte and EOF and the file
+        // validated, but close() threw: the import must stand instead
+        // of being reported as an unreadable file with nothing saved.
+        List<Place> closeFails = MapPinCodec.readAndClose(closeFails(json));
+        equal(1, closeFails.size());
+        equal("导入点", closeFails.get(0).name);
+        cases++;
+        // An invalid file whose close also fails is still invalid:
+        // the read failure is not masked and nothing is committed.
+        try {
+            MapPinCodec.readAndClose(closeFails("{not pins"));
+            throw new AssertionError("invalid pin file accepted via readAndClose");
+        } catch (MapPinCodec.InvalidFile expected) { cases++; }
+        // A mid-read failure still propagates even if close succeeds.
+        try {
+            MapPinCodec.readAndClose(new InputStream() {
+                @Override public int read() throws IOException {
+                    throw new IOException("provider died mid-read");
+                }
+            });
+            throw new AssertionError("mid-read failure accepted via readAndClose");
+        } catch (IOException expected) {
+            if (expected instanceof MapPinCodec.InvalidFile)
+                throw new AssertionError("mid-read failure misreported as invalid file");
+            cases++;
+        }
+
         System.out.println("PASS_CUSTOM_PIN_SOURCE (" + cases + " cases)");
+    }
+
+    private static InputStream closeFails(String contents) {
+        return new FilterInputStream(
+                new ByteArrayInputStream(contents.getBytes(StandardCharsets.UTF_8))) {
+            @Override public void close() throws IOException {
+                throw new IOException("provider close failed");
+            }
+        };
     }
 
     private static void equal(Object expected, Object actual) {
