@@ -398,6 +398,13 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryDetail.java \
             tests/HistoryDetailHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryDetailHostTest
+      - name: Check history map read failure is not missing coordinates
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/HistoryRouteLoad.java \
+            tests/HistoryRouteLoadHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.HistoryRouteLoadHostTest
       - name: Check replacement picker distinguishes same-name places
         run: |
           classes="$(mktemp -d)"
