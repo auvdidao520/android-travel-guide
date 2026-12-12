@@ -118,5 +118,45 @@ class ImportRefresh(unittest.TestCase):
         self.assertLess(finish.index('shown = null;'), finish.index('refresh()'))
 
 
+class LoadedRangeSurvivesRecreation(unittest.TestCase):
+    """Issue #239: history loaded to the 61st trip, then rotation shrank
+    the list back to the first 60 because the loaded-range boundary lived
+    only in the old activity instance. The boundary (oldest loaded trip's
+    id + created_at, the same composite cursor #149 refreshes from) must
+    ride in saved state and seed the recreated page's first refresh; the
+    interval query itself already keeps exactly that range (see
+    test_loaded_interval_refresh_keeps_anchor_and_newer_only)."""
+
+    def activity(self):
+        return (SOURCE.parent / 'ItineraryHistoryActivity.java').read_text(
+            encoding='utf-8')
+
+    def test_boundary_saved_and_restored(self):
+        activity = self.activity()
+        save = re.search(r'protected void onSaveInstanceState\(.*?\n    }',
+                         activity, re.S).group(0)
+        self.assertIn('LOADED_OLDEST_ID', save)
+        self.assertIn('LOADED_OLDEST_CREATED_AT', save)
+        create = re.search(r'protected void onCreate\(.*?\n    }',
+                           activity, re.S).group(0)
+        self.assertIn('LOADED_OLDEST_ID', create)
+        self.assertIn('LOADED_OLDEST_CREATED_AT', create)
+
+    def test_first_refresh_uses_restored_boundary(self):
+        activity = self.activity()
+        refresh = re.search(r'private void refresh\(\).*?\n    }',
+                            activity, re.S).group(0)
+        # No rows loaded yet in the new instance: the restored boundary
+        # still selects the whole loaded interval, not list()'s page.
+        self.assertIn('restoredOldestId', refresh)
+        self.assertIn('listLoadedFrom(', refresh)
+        # An import still reloads page one (#200): it clears the restored
+        # boundary together with the loaded rows.
+        finish = re.search(r'private void finishTransfer\(.*?
+    }',
+                           activity, re.S).group(0)
+        self.assertIn('restoredOldestId = -1;', finish)
+
+
 if __name__ == '__main__':
     unittest.main()
