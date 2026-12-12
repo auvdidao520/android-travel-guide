@@ -138,6 +138,20 @@ final class ItineraryDayStore {
     }
 
     /**
+     * The saved day layout parsed against the current route, for
+     * read-only display (#687). Null when no layout is saved or
+     * the stored layout no longer parses against this route --
+     * callers that must tell those apart ask {@link #hasSchedule}
+     * as well and label the fallback honestly.
+     */
+    static ItineraryDays layout(DeviceItineraryStore store, long id,
+                                ItineraryRoute route) {
+        if (route == null) return null;
+        String stored = stored(store.getReadableDatabase(), id);
+        return stored == null ? null : ItineraryDays.parse(stored, route);
+    }
+
+    /**
      * Writes an imported trip's layout under its new id, inside the
      * import transaction (#35). The untouched default single day has no
      * row, matching save(); callers pass only a real saved layout.

@@ -151,16 +151,60 @@ public final class HistoryDetail {
                                    String snapshot, String preferences,
                                    List<String> stopNames, Boolean scheduled,
                                    boolean routeEdited) {
-        String name = headline(title, stopNames);
+        return of(title, dateLabel, demo, snapshot, preferences, stopNames,
+            scheduled, routeEdited, List.of(), List.of());
+    }
+
+    /**
+     * With a saved day layout (#687) the stop chain groups by day
+     * in schedule order -- a stop moved to day 2 must not sit
+     * between day 1's stops in the original route order. The
+     * stored title and snapshot are untouched, and an untitled
+     * trip's headline follows schedule order. A scheduled trip
+     * whose layout could not be read keeps the original chain but
+     * labels it as such; unscheduled trips keep the plain chain.
+     *
+     * @param dayLabels one label per saved day, empty without a layout
+     * @param dayStopNames stop names per saved day, same length
+     */
+    public static HistoryDetail of(String title, String dateLabel, boolean demo,
+                                   String snapshot, String preferences,
+                                   List<String> stopNames, Boolean scheduled,
+                                   boolean routeEdited,
+                                   List<String> dayLabels,
+                                   List<List<String>> dayStopNames) {
+        boolean grouped = dayLabels != null && dayStopNames != null
+            && !dayLabels.isEmpty()
+            && dayLabels.size() == dayStopNames.size();
+        List<String> scheduleOrder = new java.util.ArrayList<>();
+        if (grouped) for (List<String> day : dayStopNames)
+            if (day != null) scheduleOrder.addAll(day);
+        String name = headline(title, grouped ? scheduleOrder : stopNames);
         String caption = dateLabel + (demo ? " · 本地示例" : "")
             + (scheduled == null && stopNames != null && !stopNames.isEmpty()
-                ? " · 分天状态暂时无法读取" : "");
+                ? " · 分天状态暂时无法读取" : "")
+            + (Boolean.TRUE.equals(scheduled) && !grouped
+                && stopNames != null && !stopNames.isEmpty()
+                ? " · 站点为原始顺序" : "");
         boolean hasSnapshot = snapshot != null && !snapshot.trim().isEmpty();
         String body = !hasSnapshot ? "（这份行程没有保存正文。）"
             : routeEdited ? "原始安排（不随手动编辑更新）：\n" + snapshot.trim()
             : snapshot.trim();
         String prefs = preferences == null ? "" : preferences.trim();
-        String chain = routeSummary(title, stopNames);
+        String chain;
+        if (grouped) {
+            StringBuilder groupedChain = new StringBuilder();
+            for (int i = 0; i < dayLabels.size(); i++) {
+                if (i > 0) groupedChain.append('\n');
+                List<String> day = dayStopNames.get(i);
+                groupedChain.append(dayLabels.get(i)).append('：')
+                    .append(day == null || day.isEmpty()
+                        ? "（无站点）" : String.join(" → ", day));
+            }
+            chain = groupedChain.toString();
+        } else {
+            chain = routeSummary(title, stopNames);
+        }
         boolean hasStops = stopNames != null && !stopNames.isEmpty();
         return new HistoryDetail(name, caption, body, prefs, chain, hasStops, scheduled);
     }
