@@ -15,6 +15,18 @@ import java.util.Set;
 
 /** Versioned, offline note exchange. This fixed JSON grammar has no recursive values or file references. */
 final class NoteExchange {
+    /**
+     * The provider stream could not be opened or read to the end
+     * (#467): the file itself was never judged, so the UI advises
+     * retrying the same file once the provider recovers instead of
+     * asking for a valid JSON. Malformed content stays a plain
+     * {@link IOException}.
+     */
+    static final class ReadFailed extends IOException {
+        ReadFailed(Throwable cause) { super("未能读取游记文件。", cause); }
+        ReadFailed(String message) { super(message); }
+    }
+
     static final int MAX_PHOTO_BYTES = 450 * 1024;
     static final int MAX_PHOTO_EDGE = 960;
     static final int MAX_FILE_BYTES = 4 * 1024 * 1024;
@@ -112,8 +124,16 @@ final class NoteExchange {
     static Payload read(InputStream stream) throws IOException {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         byte[] chunk = new byte[8192];
-        int count;
-        while ((count = stream.read(chunk)) != -1) {
+        while (true) {
+            int count;
+            try {
+                count = stream.read(chunk);
+            } catch (IOException interrupted) {
+                // The provider dropped mid-transfer (#467): nothing
+                // about the file's validity follows from this.
+                throw new ReadFailed(interrupted);
+            }
+            if (count == -1) break;
             if (count == 0) continue;
             if (buffer.size() + count > MAX_FILE_BYTES) throw tooLarge();
             buffer.write(chunk, 0, count);
