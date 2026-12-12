@@ -50,8 +50,11 @@ public final class ProfileCard {
      * @param hasAvatar whether an avatar bitmap was loaded for that account
      */
     public static ProfileCard of(String nickname, String username, boolean hasAvatar) {
-        String name = nickname == null ? "" : nickname.trim();
-        String user = username == null ? "" : username.trim();
+        // strip(): a legacy nickname of only full-width spaces
+        // (U+3000) is invisible blank and falls back to the
+        // username for title and glyph alike (#683).
+        String name = nickname == null ? "" : nickname.strip();
+        String user = username == null ? "" : username.strip();
         if (user.isEmpty()) {
             return new ProfileCard(false, "未登录",
                     "行程和游记保存在此设备，无需登录。", "登录", "旅", false);
