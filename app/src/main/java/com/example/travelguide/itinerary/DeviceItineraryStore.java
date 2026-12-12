@@ -78,10 +78,13 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
      * inserts its own row even if its content is identical to an earlier trip.
      * Reusing an ID for different content is a {@link SaveResult#CONFLICT} —
      * the stored row is some other save, so this content was not saved.
-     * Title/route are not compared: they stay editable in history after the
-     * save lands, unlike preferences/snapshot/demo. The class lock serializes
-     * check-then-insert across Activity instances; the unique index covers
-     * writers outside this process.
+     * The route compares as part of identity ({@link ItinerarySaveIdentity}):
+     * same-named stops can keep the text identical while the coordinates
+     * change, and this save's receipt must not vouch for a route it never
+     * stored (#163). Title stays uncompared, and a route edited in history
+     * after the save landed still counts as this save. The class lock
+     * serializes check-then-insert across Activity instances; the unique
+     * index covers writers outside this process.
      */
     SaveResult saveOnce(String operationId, String title, String preferences, String snapshot,
             boolean demo, ItineraryRoute route) {
@@ -91,14 +94,15 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         if (!ItineraryEntry.isValid(title, preferences, snapshot)) {
             throw new IllegalArgumentException("Invalid itinerary");
         }
+        String routeJson = !demo && route != null ? route.toJson() : null;
         synchronized (DeviceItineraryStore.class) {
-            SaveResult existing = operationOutcome(operationId, preferences, snapshot, demo);
+            SaveResult existing = operationOutcome(operationId, preferences, snapshot, demo, routeJson);
             if (existing != null) return existing;
             try {
                 insert(title, preferences, snapshot, demo, route, operationId);
                 return SaveResult.INSERTED;
             } catch (SQLiteConstraintException raced) {
-                SaveResult outcome = operationOutcome(operationId, preferences, snapshot, demo);
+                SaveResult outcome = operationOutcome(operationId, preferences, snapshot, demo, routeJson);
                 if (outcome != null) return outcome;
                 throw raced;
             }
@@ -106,13 +110,15 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
     }
 
     /** ALREADY_SAVED/CONFLICT if this operation already landed, else null. */
-    private SaveResult operationOutcome(String operationId, String preferences, String snapshot, boolean demo) {
+    private SaveResult operationOutcome(String operationId, String preferences, String snapshot,
+            boolean demo, String routeJson) {
         try (Cursor c = getReadableDatabase().query("trips",
-                new String[]{"preferences", "snapshot", "is_demo"},
+                new String[]{"preferences", "snapshot", "is_demo", "route_json", "route_edited"},
                 "save_operation_id = ?", new String[]{operationId}, null, null, null, "1")) {
             if (!c.moveToFirst()) return null;
-            boolean same = preferences.equals(c.getString(0)) && snapshot.equals(c.getString(1))
-                && demo == (c.getInt(2) == 1);
+            boolean same = ItinerarySaveIdentity.matches(preferences, snapshot, demo, routeJson,
+                    c.getString(0), c.getString(1), c.getInt(2) == 1,
+                    c.getString(3), c.getInt(4) == 1);
             return same ? SaveResult.ALREADY_SAVED : SaveResult.CONFLICT;
         }
     }
