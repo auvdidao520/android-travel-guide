@@ -36,6 +36,26 @@ final class ItineraryRoads {
 
     int legCount() { return legs.size(); }
 
+    /**
+     * Whether one leg's geometry actually reached the map: every line's
+     * {@code addPolyline} returned an overlay. The SDK swallows renderer
+     * failures and returns null (#255), so a found route whose polyline
+     * was never added must not count as drawn.
+     */
+    static boolean legDrawn(List<Boolean> overlaysAdded) {
+        return overlaysAdded != null && !overlaysAdded.isEmpty()
+            && overlaysAdded.stream().allMatch(Boolean.TRUE::equals);
+    }
+
+    /** Road status separating "route found" from "road drawn" (#255). */
+    static String drawStatus(int drawn, int found, int total, String transport) {
+        if (found <= 0) return "未绘制" + transport + "路线，地图只显示站点。";
+        if (drawn >= found)
+            return "已绘制 " + found + " / " + total + " 段高德" + transport + "路线。";
+        return "已查到 " + found + " / " + total + " 段高德" + transport + "路线，其中 "
+            + drawn + " 段已绘制，" + (found - drawn) + " 段未能画到地图上。";
+    }
+
     /** Drop every queried road; the route itself stays so a new explicit query can redraw. */
     void clear() { results.clear(); }
 
