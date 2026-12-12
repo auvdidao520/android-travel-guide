@@ -43,6 +43,11 @@ public final class ItineraryActivity extends Activity {
     private static final String PENDING_SAVE = "pending_save_fingerprint";
     private static final String SAVE_OPERATION = "save_operation_id";
     private static final String DRAFT = "draft_preferences";
+    // Whether DRAFT holds the system-generated retry copy of the last
+    // request (saved against process death, #237) rather than text
+    // the user actually typed, which may coincidentally be identical
+    // to the last request (#466).
+    private static final String DRAFT_RETRY_COPY = "draft_is_retry_copy";
     private static final int INK = TravelUi.INK;
     private static final int MUTED = TravelUi.SECONDARY;
     private static final int ACCENT = TravelUi.BLUE;
@@ -312,11 +317,13 @@ public final class ItineraryActivity extends Activity {
                 && lastRequest.equals(((AsyncMapDraft) retained).goal)
             || retained instanceof AsyncPlanTrip && lastRequest != null
                 && lastRequest.equals(((AsyncPlanTrip) retained).goal);
-        if (resumingReceipt && lastRequest.equals(composer.getText().toString())) {
+        if (resumingReceipt && state != null && state.getBoolean(DRAFT_RETRY_COPY)) {
             // Rotation in the same process: the original receipt resumes,
             // so the retry copy saved against process death (#237) must
-            // not sit in the composer ready to resend. A different draft
-            // the user typed meanwhile is kept.
+            // not sit in the composer ready to resend. Text the user
+            // actually typed meanwhile is kept even when it happens to
+            // equal the last request (#466): only the recorded
+            // system-generated copy is cleared, never by string equality.
             composer.setText("");
         }
         if (retained instanceof AsyncMapDraft && lastRequest != null
@@ -402,6 +409,11 @@ public final class ItineraryActivity extends Activity {
         // A newer draft the user typed meanwhile still wins, and the
         // receipt itself is never persisted or resent.
         state.putString(DRAFT, loading && input.isEmpty() ? lastRequest : input);
+        // Record whether that draft is the system-generated retry copy
+        // or the user's own typing, so a same-process resume clears
+        // only the copy (#466).
+        state.putBoolean(DRAFT_RETRY_COPY,
+            loading && input.isEmpty() && lastRequest != null);
         super.onSaveInstanceState(state);
     }
 

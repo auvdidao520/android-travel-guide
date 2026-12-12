@@ -478,14 +478,14 @@ public final class TravelNotesActivity extends Activity {
 
         // 自绘矢量封面（无外部版权素材），按标题选景；玻璃场景签压图采样封面。
         card.addView(GlassDetails.coverWithGlassChip(this,
-            note.title.isEmpty() ? "未命名笔记" : note.title, "", 86, 24, true));
+            NoteRules.blank(note.title) ? "未命名笔记" : note.title, "", 86, 24, true));
 
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
         words.setPadding(dp(18), dp(14), dp(18), 0);
         card.addView(words);
 
-        TextView title = label(note.title.isEmpty() ? "未命名笔记" : note.title, 17, INK, true);
+        TextView title = label(NoteRules.blank(note.title) ? "未命名笔记" : note.title, 17, INK, true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         words.addView(title);
@@ -655,7 +655,7 @@ public final class TravelNotesActivity extends Activity {
         TextView eyebrow = label("收到的游记", 13, ACCENT, true);
         eyebrow.setLetterSpacing(.08f);
         add(eyebrow, -2, 7);
-        add(TravelUi.heading(this, current.title.isEmpty() ? "未命名游记" : current.title, 28), -2, 10);
+        add(TravelUi.heading(this, NoteRules.blank(current.title) ? "未命名游记" : current.title, 28), -2, 10);
         if (current.receivedPlace != null) {
             add(label(current.receivedPlace, 15, MUTED, false), -2, 12);
         }
@@ -1032,6 +1032,12 @@ public final class TravelNotesActivity extends Activity {
             try {
                 new NoteTransfer(getApplicationContext()).importFrom(selection);
                 outcome = PendingNoteImport.Outcome.SUCCESS;
+            } catch (NoteExchange.ReadFailed e) {
+                // The provider could not open or finish reading the
+                // file (#467); it was never judged invalid, so advise
+                // retrying the same file, retained across recreation
+                // like every other outcome (#400).
+                outcome = PendingNoteImport.Outcome.READ_FAILURE;
             } catch (NoteTransfer.SaveFailed e) {
                 // The file was valid; only the local write failed, so
                 // do not send the user to pick another file (#361).
@@ -1059,6 +1065,9 @@ public final class TravelNotesActivity extends Activity {
         } else if (outcome == PendingNoteImport.Outcome.SAVE_FAILURE) {
             setBusy(false);
             toast("游记文件有效，但未能保存到本机。请检查存储空间后重试。");
+        } else if (outcome == PendingNoteImport.Outcome.READ_FAILURE) {
+            setBusy(false);
+            toast("未能读取所选文件，文件提供器可能暂时中断。请稍后用同一个文件重试。");
         } else {
             setBusy(false);
             toast("未能导入。请选择有效的旅行游记 JSON（不超过 4 MB）。");

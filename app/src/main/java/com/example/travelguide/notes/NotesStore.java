@@ -129,8 +129,8 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
             }
             previouslyAttached = photoIds(db, id);
             ContentValues values = new ContentValues();
-            values.put("title", content.title.trim());
-            values.put("body", content.body.trim());
+            values.put("title", NoteRules.cleaned(content.title));
+            values.put("body", NoteRules.cleaned(content.body));
             values.put("pin_id", pin == null ? null : pin.id);
             values.put("pin_label", pin == null ? null : pin.label);
             values.put("imported", imported ? 1 : 0);

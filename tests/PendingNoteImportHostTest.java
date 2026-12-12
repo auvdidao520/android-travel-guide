@@ -63,6 +63,15 @@ public final class PendingNoteImportHostTest {
             PendingNoteImport.Outcome.SAVE_FAILURE, saveFailed.outcome());
         check("save failure consumed once", true, saveFailed.tryConsume());
 
+        // A provider read failure (#467) is retained as its own
+        // outcome, so the recreated page keeps the retry-the-same-file
+        // advice instead of the invalid-JSON message.
+        PendingNoteImport readFailed = new PendingNoteImport();
+        readFailed.complete(PendingNoteImport.Outcome.READ_FAILURE);
+        check("read failure outcome retained",
+            PendingNoteImport.Outcome.READ_FAILURE, readFailed.outcome());
+        check("read failure consumed once", true, readFailed.tryConsume());
+
         // Still running: attach does not wake, nothing to consume yet.
         PendingNoteImport running = new PendingNoteImport();
         List<String> waitingPage = new ArrayList<>();
