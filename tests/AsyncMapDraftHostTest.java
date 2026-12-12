@@ -84,6 +84,7 @@ final class AsyncMapDraftHostTest {
         // A damaged final 200 draft stays terminal, never repolled.
         damagedFinalDraftStaysTerminal();
         lateReplyPastTotalDeadlineIsNotDelivered();
+        gatewayTransientGetRetriesSameReceipt();
         terminalReceiptClassifies("plan_trip_stopped", OvsaClient.Problem.STOPPED);
         terminalReceiptClassifies("plan_trip_failed", OvsaClient.Problem.UNAVAILABLE);
         System.out.println("PASS_ASYNC_MAP_DRAFT " + assertions + " assertions");
@@ -186,6 +187,59 @@ final class AsyncMapDraftHostTest {
             check(elapsed < 2_500, "wait ends near the deadline, took " + elapsed + "ms");
             check(posts.get() == 1 && gets.get() == 1,
                 "one POST and one GET, never resubmitted: posts=" + posts.get()
+                    + " gets=" + gets.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    // Issue #465: the legacy receipt entry must survive one bare
+    // gateway 503 on the status GET (the gateway's own
+    // service_unavailable body, not a terminal receipt outcome) and
+    // keep polling the same receipt, never resending the POST --
+    // mirroring the plan-trip entry (#151/#397).
+    private static void gatewayTransientGetRetriesSameReceipt() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/plan-trip", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            boolean post = "POST".equals(exchange.getRequestMethod());
+            int status;
+            String text;
+            if (post) {
+                posts.incrementAndGet();
+                status = 202;
+                text = "{\"state\":\"awaiting_reply\"}";
+            } else if (gets.incrementAndGet() == 1) {
+                status = 503;
+                text = "{\"error\":\"service_unavailable\"}";
+            } else {
+                status = 200;
+                text = "{\"draft\":{\"status\":\"draft\",\"revision\":\"r1\","
+                    + "\"coordinateSystem\":\"GCJ-02\",\"stops\":["
+                    + "{\"placeId\":\"A\",\"name\":\"\u7532\u6d4b\u8bd5\u70b9\",\"longitude\":120.12,\"latitude\":30.25,\"lockedVisited\":false},"
+                    + "{\"placeId\":\"B\",\"name\":\"\u4e59\u6d4b\u8bd5\u70b9\",\"longitude\":120.17,\"latitude\":30.26,\"lockedVisited\":false}],"
+                    + "\"legs\":[{\"fromPlaceId\":\"A\",\"toPlaceId\":\"B\",\"mode\":\"walk\",\"status\":\"pending\"}],\"notes\":[]}}";
+            }
+            byte[] body = text.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("Retry-After", "1");
+            exchange.sendResponseHeaders(status, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/api/plan-trip";
+            var a = new ItineraryRoute.Stop("A", "\u7532\u6d4b\u8bd5\u70b9", 120.12, 30.25);
+            var b = new ItineraryRoute.Stop("B", "\u4e59\u6d4b\u8bd5\u70b9", 120.17, 30.26);
+            ItineraryRoute selected = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+            MapDraftWire.Reply reply = new AsyncMapDraft(selected, "\u6162\u6162\u901b").await(
+                OvsaClient.forMapDraft(endpoint, true), () -> true, progress -> { });
+            check(reply != null, "draft survives one gateway 503 on the receipt GET");
+            check(posts.get() == 1 && gets.get() == 2,
+                "same receipt polled again, POST never resent: posts=" + posts.get()
                     + " gets=" + gets.get());
         } finally {
             server.stop(0);
