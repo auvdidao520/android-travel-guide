@@ -228,6 +228,7 @@ final class PlanTripClientHostTest {
         rotationResumesOriginalReceipt();
         recreationDuringSubmitDoesNotResendPost();
         lateCreatedDoesNotRegressStartedStage();
+        validDraftSurvivesLaterCorruptPoll();
 
         System.out.println("PASS_PLAN_TRIP_CLIENT " + assertions + " assertions");
     }
@@ -745,6 +746,94 @@ final class PlanTripClientHostTest {
         }
     }
 
+
+    /** Issue #615: rotation leaves the destroyed page's GET in flight
+     *  while the recreated page polls the same receipt. The old GET
+     *  returns a complete valid draft first; the new GET then returns
+     *  a corrupt HTTP 200. One receipt has one terminal outcome: the
+     *  validated draft must reach the recreated page, the later
+     *  INVALID_REPLY must not overwrite it, and no second POST is
+     *  sent to recover. A lone corrupt reply stays terminal (covered
+     *  by truncated200DraftBodyIsTerminal). */
+    private static void validDraftSurvivesLaterCorruptPoll() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        CountDownLatch firstGetArrived = new CountDownLatch(1);
+        CountDownLatch secondGetArrived = new CountDownLatch(1);
+        CountDownLatch releaseFirstGet = new CountDownLatch(1);
+        CountDownLatch releaseSecondGet = new CountDownLatch(1);
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                // Bare gateway 503: submission outcome uncertain, so
+                // the first owner polls the receipt at once (#124)
+                // and its GET is the one in flight at rotation.
+                reply(exchange, 503, "gateway unavailable");
+            } else if (gets.incrementAndGet() == 1) {
+                firstGetArrived.countDown();
+                releaseFirstGet.await(10, TimeUnit.SECONDS);
+                reply(exchange, 200, roadDraft());
+            } else {
+                secondGetArrived.countDown();
+                releaseSecondGet.await(10, TimeUnit.SECONDS);
+                reply(exchange, 200, roadDraft().substring(0, 40));
+            }
+        });
+        try {
+            AsyncPlanTrip request = new AsyncPlanTrip(twoStops(), "慢慢逛");
+            PlanTripClient client = new PlanTripClient(endpoint(server), true);
+            AtomicReference<PlanTripClient.Draft> oldDraft = new AtomicReference<>();
+            AtomicReference<Throwable> oldFailure = new AtomicReference<>();
+            Thread oldOwner = new Thread(() -> {
+                try {
+                    oldDraft.set(request.await(client, () -> true, stage -> { }));
+                } catch (Throwable failure) {
+                    oldFailure.set(failure);
+                }
+            });
+            oldOwner.start();
+            check(firstGetArrived.await(10, TimeUnit.SECONDS),
+                "old owner's GET is in flight before rotation");
+            AtomicReference<PlanTripClient.Draft> newDraft = new AtomicReference<>();
+            AtomicReference<Throwable> newFailure = new AtomicReference<>();
+            Thread newOwner = new Thread(() -> {
+                try {
+                    newDraft.set(request.await(client, () -> true, stage -> { }));
+                } catch (Throwable failure) {
+                    newFailure.set(failure);
+                }
+            });
+            newOwner.start();
+            check(secondGetArrived.await(10, TimeUnit.SECONDS),
+                "recreated owner's GET polls the same receipt");
+            // The old GET lands a complete draft first and caches it;
+            // only then does the corrupt reply reach the new owner.
+            releaseFirstGet.countDown();
+            oldOwner.join(10_000);
+            check(oldFailure.get() == null && oldDraft.get() != null,
+                "old owner received the valid draft, failure=" + oldFailure.get());
+            releaseSecondGet.countDown();
+            newOwner.join(10_000);
+            check(newFailure.get() == null,
+                "later corrupt reply does not overwrite the valid draft, failure="
+                    + newFailure.get());
+            check(newDraft.get() != null
+                    && newDraft.get().route().stops().stream()
+                        .map(stop -> stop.id).toList().equals(List.of("A", "B")),
+                "recreated page receives the already-validated draft");
+            check(posts.get() == 1 && gets.get() == 2,
+                "one POST and two GETs, no recovery resubmission, posts="
+                    + posts.get() + " gets=" + gets.get());
+            var again = request.await(client, () -> true, stage -> { });
+            check(again == newDraft.get() && gets.get() == 2,
+                "the same terminal draft is served without another GET");
+        } finally {
+            releaseFirstGet.countDown();
+            releaseSecondGet.countDown();
+            server.stop(0);
+        }
+    }
 
     /** Issue #125: POST accepted, first GET still 202, then the owning
      *  Activity is destroyed for rotation. The recreated instance resumes
