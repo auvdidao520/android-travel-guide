@@ -74,6 +74,9 @@ public final class DeviceProfileActivity extends Activity {
     // accepted tap claims the launch order, only the last tap's
     // outcome is restored on resume, and a superseded outcome
     // releases its gate/trigger instead of stacking a second page.
+    // Direct (synchronous) entries claim too (#668), so opening
+    // history/account/saved places supersedes an async outcome
+    // that has not been delivered yet; pure tab switches do not.
     private boolean resumed;
     private final ProfileLaunchGate pendingLaunches = new ProfileLaunchGate();
 
@@ -442,6 +445,11 @@ public final class DeviceProfileActivity extends Activity {
                     boolean hasRoute = entry.hasRoute();
                     DeviceItineraryStore.Entry selected = entry;
                     historyDirect.put(Long.toString(id), new Direct("打开行程", () -> {
+                        // A direct navigation is the newest tap (#668):
+                        // claim the launch order so an earlier async
+                        // outcome (saved map / notes) still undelivered
+                        // is released instead of stacking over this page.
+                        pendingLaunches.claimLaunch();
                         if (hasRoute) startActivity(ItineraryRouteActivity.open(this, id));
                         // Route-less records open their own detail page;
                         // the list would drop the selection (#267).
@@ -570,6 +578,11 @@ public final class DeviceProfileActivity extends Activity {
 
     private void open(Class<? extends Activity> screen, View trigger) {
         if (screen == PlacesActivity.class) {
+            // Direct navigation supersedes any undelivered async
+            // launch (#668): claim the shared order before starting,
+            // so a late saved-map/notes outcome is released rather
+            // than delivered over this page or deferred to resume.
+            pendingLaunches.claimLaunch();
             // Every "收藏地点" entry (overview stat, preview header) lands
             // here; open the saved-marks screen directly, not search
             // (issue #173). Search stays one tap away on that page.
@@ -579,6 +592,10 @@ public final class DeviceProfileActivity extends Activity {
             return;
         }
         if (screen != TravelNotesActivity.class) {
+            // Same direct-entry claim as above (#668). The notes
+            // branch below must not claim here: openNotes claims
+            // only after its double-tap gate accepts the tap.
+            pendingLaunches.claimLaunch();
             startActivity(new Intent(this, screen));
             return;
         }
