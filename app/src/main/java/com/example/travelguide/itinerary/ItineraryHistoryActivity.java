@@ -713,23 +713,31 @@ public final class ItineraryHistoryActivity extends Activity {
         pending.attach(historyImportWakeup);
         IO.execute(() -> {
             HistoryPendingImport.Outcome outcome;
+            ItineraryExchange.Trip trip = null;
             try {
-                ItineraryExchange.Trip trip;
-                try (InputStream input = getContentResolver().openInputStream(file)) {
-                    trip = ItineraryExchange.read(input);
-                }
-                try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                    store.importCopy(trip);
-                }
-                outcome = HistoryPendingImport.Outcome.SUCCESS;
+                InputStream input = getContentResolver().openInputStream(file);
+                // readAndClose (#474): a close() failure after the
+                // complete, validated read does not abandon the
+                // import; only a real read/parse failure lands here.
+                trip = ItineraryExchange.readAndClose(input);
             } catch (ItineraryExchange.BadFile bad) {
                 if (bad.problem == ItineraryExchange.Problem.VERSION)
                     outcome = HistoryPendingImport.Outcome.VERSION;
                 else if (bad.problem == ItineraryExchange.Problem.TOO_LARGE)
                     outcome = HistoryPendingImport.Outcome.TOO_LARGE;
                 else outcome = HistoryPendingImport.Outcome.BAD_FILE;
+                pending.complete(outcome);
+                return;
             } catch (IOException | RuntimeException failed) {
-                outcome = HistoryPendingImport.Outcome.FAILED;
+                pending.complete(HistoryPendingImport.Outcome.FAILED);
+                return;
+            }
+            try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
+                store.importCopy(trip);
+                outcome = HistoryPendingImport.Outcome.SUCCESS;
+            } catch (RuntimeException failed) {
+                // The file was fine; the local write was not (#474).
+                outcome = HistoryPendingImport.Outcome.SAVE_FAILED;
             }
             pending.complete(outcome);
         });
@@ -766,8 +774,11 @@ public final class ItineraryHistoryActivity extends Activity {
             case BAD_FILE:
                 notifyUser("文件不是有效的行程，未导入。");
                 break;
+            case SAVE_FAILED:
+                notifyUser("文件已读取，但无法保存到本机，未导入。请检查存储后重试。");
+                break;
             default:
-                notifyUser("无法读取或保存该文件，未导入。");
+                notifyUser("无法读取该文件，未导入。");
                 break;
         }
     }

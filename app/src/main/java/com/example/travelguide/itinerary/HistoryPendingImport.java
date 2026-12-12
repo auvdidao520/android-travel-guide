@@ -17,7 +17,9 @@ package com.example.travelguide.itinerary;
  * unconfirmed rather than guessing or re-importing.
  */
 final class HistoryPendingImport {
-    enum Outcome { SUCCESS, VERSION, TOO_LARGE, BAD_FILE, FAILED }
+    // SAVE_FAILED (#474): the file read and validated, the local
+    // write did not; FAILED is the read itself failing.
+    enum Outcome { SUCCESS, VERSION, TOO_LARGE, BAD_FILE, FAILED, SAVE_FAILED }
 
     private Outcome outcome;
     private boolean consumed;

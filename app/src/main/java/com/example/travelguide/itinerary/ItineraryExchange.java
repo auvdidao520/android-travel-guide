@@ -147,6 +147,39 @@ final class ItineraryExchange {
         }
     }
 
+    /**
+     * Read a whole itinerary file and close the stream, distinguishing
+     * a read failure from a cleanup failure (#474, as note import
+     * does since #399). {@link #read} only returns after consuming
+     * the stream to EOF and validating the payload, so a provider
+     * that then throws from {@code close()} has not invalidated
+     * anything: the trip stands and the caller may save it. A read
+     * failure still propagates as-is (the close error, if any, never
+     * masks it), and nothing is saved.
+     */
+    static Trip readAndClose(InputStream input) throws IOException {
+        Trip trip;
+        try {
+            trip = read(input);
+        } catch (IOException | RuntimeException readFailure) {
+            if (input != null) {
+                try {
+                    input.close();
+                } catch (IOException | RuntimeException cleanup) {
+                    readFailure.addSuppressed(cleanup);
+                }
+            }
+            throw readFailure;
+        }
+        try {
+            input.close();
+        } catch (IOException | RuntimeException cleanupAfterCompleteRead) {
+            // Fully read and validated; closing is cleanup only and
+            // must not turn a good import into a reported failure.
+        }
+        return trip;
+    }
+
     static Trip read(InputStream input) throws IOException {
         if (input == null) throw new BadFile(Problem.INVALID);
         ByteArrayOutputStream data = new ByteArrayOutputStream();
