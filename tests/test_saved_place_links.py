@@ -49,10 +49,13 @@ class SavedPlaceLinks(unittest.TestCase):
         self.assertIn('int end = 120;', LINKS)
         self.assertIn('Character.isHighSurrogate', LINKS)
 
-    def test_pin_cap_aligned_at_100(self):
-        self.assertIn('pins.size() >= 100', LINKS)
-        self.assertIn('ids.size() >= 100', NOTES)
-        self.assertIn('up to 100 pins', DOCS)
+    def test_no_pin_cap_hides_saved_places(self):
+        # Issue #263: the 101st saved place silently vanished from the
+        # notebook chooser. No stage may cap the candidate list at 100.
+        self.assertNotIn('pins.size() >= 100', LINKS)
+        self.assertNotIn('ids.size() >= 100', NOTES)
+        self.assertNotIn('Math.min(100', NOTES)
+        self.assertNotIn('up to 100 pins', DOCS)
 
     def test_profile_saved_count_not_capped_by_notebook_candidates(self):
         refresh = re.search(r'private void refreshCounts\(\).*?\n    }', PROFILE, re.S).group(0)
