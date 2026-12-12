@@ -23,8 +23,14 @@ enum PlacePhotoOutcome {
     static final int MAX_BYTES = 2_000_000;
 
     static PlacePhotoOutcome ofResponse(int statusCode, String contentType) {
+        // Media type/subtype are case-insensitive (RFC 9110
+        // section 8.3.1, #455): "Image/JPEG" is the same image
+        // response as "image/jpeg" and must reach the same size
+        // and decode checks below; non-images stay unavailable.
         if (statusCode != 200 || contentType == null
-                || !contentType.startsWith("image/")) return UNAVAILABLE;
+                || !contentType.regionMatches(true, 0, "image/", 0, 6)) {
+            return UNAVAILABLE;
+        }
         return LOADABLE;
     }
 

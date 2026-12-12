@@ -757,12 +757,14 @@ public final class ItineraryActivity extends Activity {
      * a changed leg's fresh road query resolves on the map page, and
      * returning here must show its mode and real duration (or the
      * explicit unavailable) instead of leaving the leg unlabelled
-     * forever (#162). A preview that is not this route syncs nothing.
+     * forever (#162). A preview that is not this route — or not this
+     * session's draft revision (#422) — syncs nothing: another draft
+     * over the same stops must not relabel this session on restore.
      */
     private void syncRoadRows() {
         if (plannedRoute == null || rows == null) return;
         ArrayList<PlanRow> synced = PlanRow.withRoadResults(
-                plannedRoute, rows, TripMapPreview.retained());
+                plannedRoute, rows, TripMapPreview.retained(), draftRevision);
         if (synced != null) rows = synced;
     }
 

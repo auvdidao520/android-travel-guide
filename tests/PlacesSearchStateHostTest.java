@@ -193,11 +193,11 @@ public final class PlacesSearchStateHostTest {
         equal(false, loading.plannerEntryEnabled());
         // A superseded query settling does not settle the current one.
         int current = loading.beginQuery();
-        loading.finishQuery(pending);
+        loading.finishQuery(pending, true);
         equal(false, loading.plannerEntryEnabled());
         // Settling the current query (even with zero results, which is
         // the only case that may say 没有可选地点) re-enables the entry.
-        loading.finishQuery(current);
+        loading.finishQuery(current, true);
         equal(true, loading.plannerEntryEnabled());
         cases++;
 
@@ -207,8 +207,48 @@ public final class PlacesSearchStateHostTest {
         PlacesSearchState terminal = PlacesSearchState.initial("SIGHT", false);
         int blocked = terminal.beginQuery();
         equal(false, terminal.plannerEntryEnabled());
-        terminal.finishQuery(blocked);
+        terminal.finishQuery(blocked, true);
         equal(true, terminal.plannerEntryEnabled());
+        cases++;
+
+        // Issue #487: a search that explicitly failed is not a
+        // successful empty result. The planner entry stays disabled
+        // after the failure settles, so it cannot open the picker on
+        // the cleared list and claim there are no places to pick.
+        PlacesSearchState failed = PlacesSearchState.initial("SIGHT", false);
+        int failedQuery = failed.beginQuery();
+        equal(false, failed.plannerEntryEnabled());
+        failed.finishQuery(failedQuery, false);
+        equal(true, failed.queryFailed());
+        equal(false, failed.plannerEntryEnabled());
+        cases++;
+
+        // Retrying clears the failure while loading, and a successful
+        // settle (even with zero results, the only case that may say
+        // 没有可选地点) re-enables the entry.
+        int retry = failed.beginQuery();
+        equal(false, failed.queryFailed());
+        equal(false, failed.plannerEntryEnabled());
+        failed.finishQuery(retry, true);
+        equal(false, failed.queryFailed());
+        equal(true, failed.plannerEntryEnabled());
+        cases++;
+
+        // A superseded query failing late must not disable the entry
+        // for the current query, nor mark it failed.
+        PlacesSearchState superseded = PlacesSearchState.initial("SIGHT", false);
+        int stale = superseded.beginQuery();
+        int live = superseded.beginQuery();
+        superseded.finishQuery(stale, false);
+        equal(false, superseded.queryFailed());
+        equal(false, superseded.plannerEntryEnabled()); // live still loading
+        superseded.finishQuery(live, true);
+        equal(true, superseded.plannerEntryEnabled());
+        cases++;
+
+        // A fresh page has not failed: the entry starts enabled, as
+        // before, until a query actually settles as a failure.
+        equal(false, PlacesSearchState.initial("SIGHT", false).queryFailed());
         cases++;
 
         System.out.println("PASS_PLACES_SEARCH_STATE (" + cases + " cases)");
