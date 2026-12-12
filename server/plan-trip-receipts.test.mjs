@@ -944,3 +944,28 @@ test('Prefer list carrying respond-async alongside other preferences is still as
     await expect(s.status(authorization), 404, { error: 'trip_receipt_unknown' });
   }
 });
+
+test('quoted Prefer extension values are not list separators (#363)', async (t) => {
+  // RFC 7240 §2: a preference value may be a quoted-string, so commas
+  // (and escaped quotes) inside it do not split the preference list.
+  // respond-async only counts as a standalone preference name.
+  const sync = await scenario(t, { timeoutMs: 2_000 });
+  const pending = sync.start(undefined, request, undefined, undefined,
+    'client-note="alpha,respond-async,beta"');
+  for (let i = 0; i < 200 && !sync.events.length; i++) await sleep(5);
+  assert.equal(sync.events.length, 1, 'quoted respond-async still dispatches synchronously');
+  const { received, draft } = await sync.complete(sync.events[0]);
+  assert.equal(received.ok, true, received.error);
+  await expect(pending, 200, { draft });
+
+  for (const prefer of [
+    'client-note="a\\",respond-async", respond-async',
+    'respond-async; note="x,y", wait=10',
+  ]) {
+    const s = await scenario(t);
+    const authorization = key();
+    await expect(s.start(authorization, request, undefined, undefined, prefer), 202, waiting);
+    assert.equal(s.events.length, 1, prefer);
+    await expect(s.status(authorization), 202, waiting);
+  }
+});
