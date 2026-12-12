@@ -233,12 +233,19 @@ public final class AccountActivity extends Activity {
         // instead of the raw input. A newer edit typed after
         // rotation is not the submitted draft and survives; on
         // failure the draft stays so the user can fix it.
+        // Clearing moves the draft baseline to the submitted
+        // input and keeps the field attached (#655): if the
+        // re-read fails, the still-visible field stays editable,
+        // and text typed after the failure differs from the new
+        // baseline, so the recovered render keeps it as an
+        // unsaved edit instead of overwriting it. Unchanged text
+        // equals the baseline and gives way to the stored value.
         String currentDraft = nicknameField == null ? nicknameDraftText
                 : nicknameField.getText().toString();
         if (pending.succeeded() && nicknameAccountId == pending.accountId
                 && pending.submittedInput.equals(currentDraft)) {
-            nicknameField = null;
-            nicknameDraftText = null;
+            nicknameSaved = currentDraft;
+            nicknameDraftText = currentDraft;
         }
         // The instance that submitted re-renders from its own
         // callback; a recreated page may have read the old record
