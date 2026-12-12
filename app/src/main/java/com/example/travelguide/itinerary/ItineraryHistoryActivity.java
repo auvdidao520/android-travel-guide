@@ -372,11 +372,13 @@ public final class ItineraryHistoryActivity extends Activity {
                 if (item != null && item.route == null) {
                     data = ItineraryExchange.encode(item.forExchange());
                 } else if (item != null) {
-                    // Read route, layout and visit marks as one state (#35):
+                    // Read route, layout and visit marks as one state (#35)
+                    // from a single SQLite snapshot (#234), so a concurrent
+                    // edit cannot splice old layout with new visit marks:
                     // a saved layout travels in the version-3 file instead of
                     // refusing the export. An unparseable layout loads as
                     // null and the export is refused rather than dropping it.
-                    ItineraryDayStore.State state = ItineraryDayStore.load(store, id);
+                    ItineraryDayStore.State state = ItineraryDayStore.loadSnapshot(store, id);
                     if (state != null) {
                         data = ItineraryExchange.encode(state.entry.forExchange(state.visited,
                             state.stored == null ? null : state.days));
