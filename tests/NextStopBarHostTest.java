@@ -6,9 +6,10 @@ import java.util.List;
  * Regression for issue #45: the travel map home drew the draft route but
  * offered no next-stop bar, so the next stop and its verifiable leg time
  * were invisible until opening the chat. The bar decision is pure: it
- * summarises the next stop (the second stop when the route has one,
- * else the only stop) with the queried road duration, and never
- * invents a time that was not verified.
+ * summarises the next stop with the queried road duration, and never
+ * invents a time that was not verified. Issue #269: a fresh draft has
+ * visited nothing, so the next stop is the first stop; the verifiable
+ * first leg must not mark it visited.
  */
 public final class NextStopBarHostTest {
     private static int cases;
@@ -18,16 +19,16 @@ public final class NextStopBarHostTest {
         check("null hidden", false, NextStopBar.of(List.of(), List.of()).visible);
         check("null stops hidden", false, NextStopBar.of(null, null).visible);
 
-        // Two stops with a verified walking leg: next is the second stop.
+        // Fresh three-stop draft: next is the first stop, time unknown,
+        // even though the first leg's road time is verified (#269).
         NextStopBar bar = NextStopBar.of(
             List.of("西湖", "雷峰塔", "灵隐寺"),
             List.of(new NextStopBar.Leg(Boolean.TRUE, 1500),
                     new NextStopBar.Leg(Boolean.FALSE, 0)));
         check("visible", true, bar.visible);
-        check("next stop", "雷峰塔", bar.nextStop);
-        check("next index", 1, bar.nextIndex);
-        if (!bar.summary.contains("雷峰塔") || !bar.summary.contains("25 分钟")
-                || !bar.summary.contains("步行"))
+        check("next stop", "西湖", bar.nextStop);
+        check("next index", 0, bar.nextIndex);
+        if (!bar.summary.contains("西湖") || !bar.summary.contains("用时未知"))
             throw new AssertionError("summary: " + bar.summary);
         cases++;
         check("stop count", 3, bar.stopCount);
@@ -49,12 +50,13 @@ public final class NextStopBarHostTest {
             throw new AssertionError("no-road summary: " + noRoad.summary);
         cases++;
 
-        // Driving leg label and hour formatting.
+        // Driving leg label and hour formatting stay in expanded rows.
         NextStopBar drive = NextStopBar.of(
             List.of("西湖", "机场"),
             List.of(new NextStopBar.Leg(Boolean.FALSE, 3900)));
-        if (!drive.summary.contains("驾车") || !drive.summary.contains("1 小时 5 分钟"))
-            throw new AssertionError("drive summary: " + drive.summary);
+        if (!drive.expandedRows().get(1).contains("驾车")
+                || !drive.expandedRows().get(1).contains("1 小时 5 分钟"))
+            throw new AssertionError("drive row: " + drive.expandedRows());
         cases++;
 
         // Single stop: it is the next stop, with no leg time to claim.

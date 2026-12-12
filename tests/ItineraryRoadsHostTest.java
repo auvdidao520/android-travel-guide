@@ -65,13 +65,30 @@ final class ItineraryRoadsHostTest {
         check(roads.reset(ab, DRIVE) && roads.visible(DRIVE).isEmpty()
             && roads.visible(WALK).equals(List.of(walkedBC)), "refresh clears queried leg only");
 
+        // #221: querying a second leg while the first is still in flight
+        // must not discard the first leg's valid result. Both overlapping
+        // queries finish independently and both polylines stay drawn;
+        // only a superseded retry of the same leg is rejected.
+        roads.clear();
         var estimates = new RouteEstimate();
-        var stale = estimates.begin(bc);
-        var active = estimates.begin(ab);
-        if (estimates.finish(stale, DRIVE, droveAB)) roads.receive(bc, DRIVE, droveAB);
-        if (estimates.finish(active, DRIVE, droveAB)) roads.receive(ab, DRIVE, droveAB);
-        check(roads.visible(DRIVE).equals(List.of(droveAB)),
-            "late callback after request switch never adds geometry to other leg");
+        var firstLeg = estimates.begin(ab);
+        var secondLeg = estimates.begin(bc);
+        check(estimates.begin(ab) == null, "issue 221: same leg still cannot double-query");
+        check(estimates.finish(firstLeg, WALK, walkedAB)
+                && estimates.finish(secondLeg, WALK, walkedBC),
+            "issue 221: overlapping legs both accept their results");
+        roads.receive(ab, WALK, walkedAB);
+        roads.receive(bc, WALK, walkedBC);
+        check(roads.visible(WALK).equals(List.of(walkedAB, walkedBC)),
+            "issue 221: both legs stay drawn after overlapping queries");
+        check(estimates.pending(), "issue 221: drive modes still pending");
+        check(estimates.finish(secondLeg, DRIVE, droveAB)
+                && estimates.finish(firstLeg, DRIVE, droveAB)
+                && !estimates.pending(),
+            "issue 221: out-of-order completion settles every leg");
+        var retryLeg = estimates.begin(ab);
+        check(retryLeg != null && !estimates.finish(firstLeg, WALK, walkedAB),
+            "issue 221: superseded same-leg callback still discarded");
         roads.clear();
         check(roads.legCount() == 2 && roads.visible(WALK).isEmpty() && roads.visible(DRIVE).isEmpty(),
             "departure invalidation clears every leg and mode but keeps the route");
