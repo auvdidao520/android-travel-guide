@@ -198,6 +198,7 @@ final class PlanTripClientHostTest {
         truncated202WaitingBodyRecoversOnOriginalReceipt(false);
         truncated202WaitingBodyRecoversOnOriginalReceipt(true);
         accepted202WithNonconformingBodyPollsOriginalReceipt();
+        startedProgressSurvivesNonconforming202Body();
         truncated200DraftBodyIsTerminal();
         latin1Terminal200IsInvalidReplyNotTransient();
         terminalStatusIsNotRetried(410);
@@ -784,6 +785,70 @@ final class PlanTripClientHostTest {
                 check(draft.route().stops().size() == 2
                         && draft.legs().get(0).road() != null,
                     "issue 661: draft recovered after a nonconforming 202 body " + body);
+            } finally {
+                server.stop(0);
+            }
+        }
+    }
+
+    /** Issue #682: a status GET answers 202 with a valid
+     *  "t42 started" progress header but a waiting body carrying an
+     *  extra queue-note field. The body grace (#168/#661) kept
+     *  polling, yet the started stage never reached the page --
+     *  progress was read only after the strict body check passed,
+     *  so the chat sat on "created" until the draft landed. A
+     *  valid progress header on a 202 must be delivered (with its
+     *  Retry-After pacing) even when the waiting body cannot be
+     *  interpreted; a malformed header is still not trusted, and
+     *  the POST is never resent. */
+    private static void startedProgressSurvivesNonconforming202Body()
+            throws Exception {
+        for (String startedHeader : List.of("t42 started", "t42 bogus")) {
+            AtomicInteger posts = new AtomicInteger();
+            AtomicInteger gets = new AtomicInteger();
+            List<Long> getTimes = new CopyOnWriteArrayList<>();
+            HttpServer server = server(exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                if ("POST".equals(exchange.getRequestMethod())) {
+                    posts.incrementAndGet();
+                    exchange.getResponseHeaders()
+                        .set("X-Travel-Native-Task", "t42 created");
+                    reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+                } else if (gets.incrementAndGet() == 1) {
+                    getTimes.add(System.nanoTime());
+                    exchange.getResponseHeaders()
+                        .set("X-Travel-Native-Task", startedHeader);
+                    exchange.getResponseHeaders().set("Retry-After", "3");
+                    reply(exchange, 202,
+                        "{\"state\":\"awaiting_reply\",\"queue\":\"排队中\"}");
+                } else {
+                    getTimes.add(System.nanoTime());
+                    reply(exchange, 200, roadDraft());
+                }
+            });
+            try {
+                List<String> progress = new CopyOnWriteArrayList<>();
+                var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                    .await(new PlanTripClient(endpoint(server), true),
+                        () -> true, progress::add);
+                check(posts.get() == 1 && gets.get() == 2,
+                    "issue 682: one POST, two GETs on the original "
+                        + "receipt, got POST " + posts.get()
+                        + " GET " + gets.get());
+                List<String> expected = "t42 started".equals(startedHeader)
+                    ? List.of("t42 created", "t42 started")
+                    : List.of("t42 created");
+                check(progress.equals(expected),
+                    "issue 682: progress header " + startedHeader
+                        + " with a nonconforming 202 body delivers "
+                        + expected + ", got " + progress);
+                long gapMs = (getTimes.get(1) - getTimes.get(0)) / 1_000_000;
+                check(gapMs >= 2_800,
+                    "issue 682: the 202 Retry-After pacing is kept "
+                        + "with the progress, gap was " + gapMs + " ms");
+                check(draft.route().stops().size() == 2,
+                    "issue 682: draft still delivered after the "
+                        + "nonconforming 202");
             } finally {
                 server.stop(0);
             }

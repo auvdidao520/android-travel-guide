@@ -281,6 +281,18 @@ final class PlanTripClient {
             // (#168) keeps the pacing. The value is capped like the
             // gateway form (#364).
             int retryAfterMs=code==202 ? retryAfterMs(c) : 0;
+            // Likewise the progress header on a 202 (#682): read and
+            // validate it on its own, before the waiting body, so a
+            // body that cannot be interpreted (extra wrapper field,
+            // unknown state wording) still delivers this valid
+            // stage with its pacing instead of leaving the page on
+            // "created" until the draft lands. A malformed header
+            // is not trusted, and AsyncPlanTrip's monotone guard
+            // (#175) keeps a late stage from regressing progress.
+            if(code==202) {
+                String stage=c.getHeaderField("X-Travel-Native-Task");
+                if(stage!=null && stage.matches("t[0-9]{1,6} (created|started)")) progress.accept(stage);
+            }
             try {
                 String type=c.getContentType();
                 if(type==null || !"application/json".equals(type.split(";",2)[0].trim().toLowerCase(Locale.ROOT))
@@ -292,8 +304,6 @@ final class PlanTripClient {
                     if(code==200) return new Reply(json,0);
                     OvsaClient.fields(json,"state");
                     if(!"awaiting_reply".equals(json.opt("state"))) throw new JSONException("Unknown waiting state");
-                    String stage=c.getHeaderField("X-Travel-Native-Task");
-                    if(stage!=null && stage.matches("t[0-9]{1,6} (created|started)")) progress.accept(stage);
                     return new Reply(null,retryAfterMs);
                 }
             } catch (JSONException | CharacterCodingException | StackOverflowError unreadable) {
