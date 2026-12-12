@@ -92,6 +92,42 @@ public final class CustomPinSourceHostTest {
         equal(false, MapPinCodec.sameMarker(preUpgrade, amap));
         cases++;
 
+        // #445: a name of only full-width spaces (U+3000) is blank to
+        // the planner backend (Unicode trim) but Java trim/\\s missed
+        // it, so the pin entered candidates and sank the whole trip.
+        // Creation and import must reject it up front.
+        try {
+            MapPinCodec.point("\u3000", "", 30.2407, 120.1488);
+            throw new AssertionError("full-width-space-only pin name must be rejected");
+        } catch (IllegalArgumentException expected) { cases++; }
+        String blankJson = "{\"format\":\"travel-pins-v1\",\"coordinateSystem\":\"GCJ-02\","
+            + "\"pins\":[{\"name\":\"\\u3000\",\"note\":\"\","
+            + "\"latitude\":30.2407,\"longitude\":120.1488}]}";
+        try {
+            MapPinCodec.read(new ByteArrayInputStream(blankJson.getBytes(StandardCharsets.UTF_8)));
+            throw new AssertionError("full-width-space-only imported name must be rejected");
+        } catch (MapPinCodec.InvalidFile expected) { cases++; }
+        // Full-width space inside/around a real name collapses like
+        // other whitespace; the stop stays plannable.
+        Place wide = MapPinCodec.point("\u3000西湖\u3000北门\u3000", "", 30.2407, 120.1488);
+        equal("西湖 北门", wide.name);
+        equal("西湖 北门", wide.routeStop().name);
+        cases++;
+        // A pin stored before the fix with a blank-only name must not
+        // become a candidate stop; a stored real name is rescued.
+        Place storedBlank = new Place("pin:blank", MapPinCodec.CATEGORY,
+            "\u3000", "", "", "地图标记", "", "", "", "", 120.1488, 30.2407, false);
+        equal(null, storedBlank.routeStop());
+        Place storedWide = new Place("pin:wide", MapPinCodec.CATEGORY,
+            "西湖\u3000", "", "", "地图标记", "", "", "", "", 120.1488, 30.2407, false);
+        equal("西湖", storedWide.routeStop().name);
+        cases++;
+        // The planner-side POI rule mirrors the backend trim too.
+        try {
+            new com.example.travelguide.itinerary.OvsaClient.Poi("A", "\u3000");
+            throw new AssertionError("full-width-space-only POI name must be rejected");
+        } catch (IllegalArgumentException expected) { cases++; }
+
         System.out.println("PASS_CUSTOM_PIN_SOURCE (" + cases + " cases)");
     }
 

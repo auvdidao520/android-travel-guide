@@ -136,6 +136,17 @@ public final class PlannablePlacesHostTest {
         equal(List.of(),
             PlaceSelection.restoredChosen(List.of("A", "B", "C"), null));
 
+        // Issue #445: a candidate whose name is only full-width
+        // spaces (U+3000) is blank under the planner's Unicode trim;
+        // even with a coordinate stop it must not be offered, or the
+        // whole trip is rejected at submit.
+        var wideBlank = PlannablePlaces.filter(
+            List.of("甲地", "\u3000", "乙地", "丙地"),
+            List.of("A", "W", "B", "C"),
+            Set.of("A", "W", "B", "C"));
+        equal(List.of("甲地", "乙地", "丙地"), wideBlank.names());
+        equal(List.of("A", "B", "C"), wideBlank.ids());
+
         System.out.println("PASS_PLANNABLE_PLACES " + assertions + " assertions");
     }
 
