@@ -404,6 +404,13 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingNoteOpen.java \
             tests/PendingNoteOpenHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingNoteOpenHostTest
+      - name: Check note import outcome survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/PendingNoteImport.java \
+            tests/PendingNoteImportHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.PendingNoteImportHostTest
       - name: Check send and category actions carry icons
         run: python3 tests/test_action_icons.py
       - name: Check next-stop bar summarises verifiable leg time

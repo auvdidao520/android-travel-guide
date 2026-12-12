@@ -1,0 +1,73 @@
+package com.example.travelguide.notes;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Regression for issue #400: a note-file import started from the list,
+ * then rotation recreated TravelNotesActivity before the background
+ * read/parse finished. The failure callback went only to the destroyed
+ * instance, so the new page showed the old list with no result and no
+ * error. The import outcome must be retained in-process and delivered
+ * exactly once to whichever instance is alive when it lands -- without
+ * re-running the import (a second run could duplicate a note that
+ * actually saved).
+ */
+public final class PendingNoteImportHostTest {
+    private static int cases;
+
+    public static void main(String[] args) {
+        // Failure lands after recreation: the destroyed instance is
+        // detached, the recreated one is woken and consumes once.
+        PendingNoteImport failed = new PendingNoteImport();
+        List<String> firstPage = new ArrayList<>();
+        Runnable firstWakeup = () -> firstPage.add("woken");
+        failed.attach(firstWakeup);
+        failed.detach(firstWakeup); // rotation destroys the first page
+        List<String> recreatedPage = new ArrayList<>();
+        failed.attach(() -> recreatedPage.add("woken"));
+        check("no outcome before completion", null, failed.outcome());
+        failed.complete(false);
+        check("recreated page woken on failure", List.of("woken"), recreatedPage);
+        check("destroyed page not woken", List.of(), firstPage);
+        check("failure outcome retained", PendingNoteImport.Outcome.FAILURE,
+            failed.outcome());
+        check("outcome consumed once", true, failed.tryConsume());
+        check("outcome not consumed twice", false, failed.tryConsume());
+
+        // Outcome lands before recreation (no listener attached): the
+        // recreated page is woken immediately on attach.
+        PendingNoteImport succeeded = new PendingNoteImport();
+        succeeded.complete(true);
+        List<String> latePage = new ArrayList<>();
+        succeeded.attach(() -> latePage.add("woken"));
+        check("late attach woken for finished import", List.of("woken"), latePage);
+        check("success outcome retained", PendingNoteImport.Outcome.SUCCESS,
+            succeeded.outcome());
+        check("success consumed once", true, succeeded.tryConsume());
+
+        // A second completion never overwrites the first outcome: the
+        // import ran exactly once.
+        PendingNoteImport once = new PendingNoteImport();
+        once.complete(true);
+        once.complete(false);
+        check("first outcome stands", PendingNoteImport.Outcome.SUCCESS,
+            once.outcome());
+
+        // Still running: attach does not wake, nothing to consume yet.
+        PendingNoteImport running = new PendingNoteImport();
+        List<String> waitingPage = new ArrayList<>();
+        running.attach(() -> waitingPage.add("woken"));
+        check("running import does not wake", List.of(), waitingPage);
+        check("running import not consumable", false, running.tryConsume());
+        check("running import not consumed", false, running.isConsumed());
+
+        System.out.println("PendingNoteImportHostTest: " + cases + " cases passed");
+    }
+
+    private static void check(String name, Object expected, Object actual) {
+        cases++;
+        if (expected == null ? actual != null : !expected.equals(actual))
+            throw new AssertionError(name + ": expected <" + expected + "> but was <" + actual + ">");
+    }
+}
