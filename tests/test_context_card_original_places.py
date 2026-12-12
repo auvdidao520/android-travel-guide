@@ -20,6 +20,12 @@ class ContextCardOriginalPlaces(unittest.TestCase):
         self.assertIn('places', body)
         self.assertNotIn('plannedRoute', body)
 
+    def test_edited_draft_is_labelled_current_draft_not_original(self):
+        # The edited route stays visible, but under its own label so
+        # it is never mistaken for the submitted input.
+        self.assertIn('label("当前草案"', ACTIVITY)
+        self.assertIn('plannedTitle()', ACTIVITY)
+
 
 if __name__ == '__main__':
     unittest.main()
