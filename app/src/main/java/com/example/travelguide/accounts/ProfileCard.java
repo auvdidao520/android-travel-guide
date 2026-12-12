@@ -41,4 +41,32 @@ public final class ProfileCard {
         String glyph = name.substring(0, name.offsetByCodePoints(0, 1));
         return new ProfileCard(true, name, "账号：" + user, "资料", glyph, hasAvatar);
     }
+
+    /**
+     * Message for one account operation plus the profile refresh that
+     * redraws the page after it (issue #236). The write result and the
+     * refresh result are reported separately: a save that already landed
+     * stays a success even when the avatar re-read (or the whole profile
+     * refresh) fails, so the user is not told to retry a save that
+     * already happened. A failed write still reports only the write
+     * failure; a refresh failure with no write result asks for a retry.
+     *
+     * @param workFailure failure of the operation itself, or null
+     * @param successMessage success text for the operation, or null
+     * @param avatarFailed the avatar bitmap could not be re-read
+     * @param refreshFailed the active account could not be re-read
+     * @return the message to show, or null when there is nothing to say
+     */
+    public static String resultMessage(String workFailure, String successMessage,
+                                       boolean avatarFailed, boolean refreshFailed) {
+        if (workFailure != null) return workFailure;
+        if (successMessage != null) {
+            if (avatarFailed) return successMessage + "头像暂时无法读取，已显示默认头像。";
+            if (refreshFailed) return successMessage + "个人资料刷新失败，重新打开页面可查看。";
+            return successMessage;
+        }
+        if (refreshFailed) return "暂时无法读取个人资料，请重试。";
+        if (avatarFailed) return "头像暂时无法读取，已显示默认头像。";
+        return null;
+    }
 }

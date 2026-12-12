@@ -126,7 +126,8 @@ public final class AccountActivity extends Activity {
         enterPage(registration ? "register" : "login");
     }
 
-    private void showProfile(AccountStore.Account account, Bitmap avatar) {
+    private void showProfile(AccountStore.Account account, Bitmap avatar,
+                             boolean avatarFailed) {
         showingGuest = false;
         page.removeAllViews();
         hero("我的");
@@ -151,7 +152,9 @@ public final class AccountActivity extends Activity {
             image.setClipToOutline(true);
             form.addView(image, new LinearLayout.LayoutParams(dp(96), dp(96)));
         } else {
-            addText("尚未设置头像", 15);
+            // A failed re-read is not "no avatar set" (#236): the saved
+            // avatar may exist, it just could not be loaded for this draw.
+            addText(avatarFailed ? "头像暂时无法读取，已显示默认头像" : "尚未设置头像", 15);
         }
         addButton("选择头像", false, v -> pickAvatar(account.id));
         addText("账号：" + account.username, 15);
@@ -216,6 +219,8 @@ public final class AccountActivity extends Activity {
             String failure = null;
             AccountStore.Account account = null;
             Bitmap avatar = null;
+            boolean avatarFailed = false;
+            boolean refreshFailed = false;
             try {
                 work.run();
             } catch (AccountStore.AccountException e) {
@@ -226,14 +231,29 @@ public final class AccountActivity extends Activity {
             }
             try {
                 account = store.getActiveAccount();
-                if (account != null) avatar = store.loadAvatar(account.id);
-            } catch (IOException | AccountStore.AccountException | RuntimeException e) {
+            } catch (AccountStore.AccountException | RuntimeException e) {
                 Log.w(TAG, "Could not refresh local profile", e);
-                if (failure == null) failure = "暂时无法读取个人资料，请重试。";
+                refreshFailed = true;
+            }
+            if (account != null) {
+                // The avatar is optional decoration for the redraw: its
+                // re-read failing must not mask a save that already
+                // landed, nor hide the profile itself (#236).
+                try {
+                    avatar = store.loadAvatar(account.id);
+                } catch (IOException | AccountStore.AccountException | RuntimeException e) {
+                    Log.w(TAG, "Could not reload avatar", e);
+                    avatarFailed = true;
+                }
             }
             AccountStore.Account current = account;
             Bitmap currentAvatar = avatar;
-            String error = failure;
+            boolean currentAvatarFailed = avatarFailed;
+            boolean workFailed = failure != null;
+            boolean profileRefreshFailed = refreshFailed;
+            // Write result and refresh result stay separate (#236).
+            String error = ProfileCard.resultMessage(
+                    failure, successMessage, avatarFailed, refreshFailed);
             runOnUiThread(() -> {
                 pending--;
                 if (isDestroyed() || isFinishing()) {
@@ -241,15 +261,14 @@ public final class AccountActivity extends Activity {
                     return;
                 }
                 if (current != null) {
-                    showProfile(current, currentAvatar);
-                } else if (error == null || !showingGuest) {
+                    showProfile(current, currentAvatar, currentAvatarFailed);
+                } else if (!workFailed && !profileRefreshFailed || !showingGuest) {
                     // Keep registration fields when a validation error occurs.
                     showGuest(false);
                 }
                 busy = pending > 0;
                 setControlsEnabled(!busy);
                 if (error != null) showToast(error);
-                else if (successMessage != null) showToast(successMessage);
             });
         });
     }
