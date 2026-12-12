@@ -797,5 +797,7 @@ jobs:
         run: python3 tests/test_nickname_save_refresh_failure_draft.py
       - name: Check notes browsing position survives rotation
         run: python3 tests/test_note_list_browsing_anchor_rotation.py
+      - name: Check pending notes restore survives second rotation
+        run: python3 tests/test_note_list_anchor_pending_restore.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
