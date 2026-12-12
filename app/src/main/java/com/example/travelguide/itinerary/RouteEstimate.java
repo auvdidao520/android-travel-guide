@@ -21,6 +21,29 @@ final class RouteEstimate {
         return new Segment(route.stops().get(index), route.stops().get(index + 1));
     }
 
+    /**
+     * Legs the road query may offer. With a saved day layout only
+     * same-day neighbours pair up — never a leg bridging two days
+     * (#195); without one, the route's own adjacent pairs apply.
+     */
+    static List<Segment> segments(ItineraryRoute route, ItineraryDays days) {
+        List<Segment> legs = new ArrayList<>();
+        if (days == null) {
+            for (int i = 0; i + 1 < route.stops().size(); i++) legs.add(segment(route, i));
+            return Collections.unmodifiableList(legs);
+        }
+        java.util.Map<String, ItineraryRoute.Stop> byId = new java.util.HashMap<>();
+        for (ItineraryRoute.Stop stop : route.stops()) byId.put(stop.id, stop);
+        for (ItineraryDays.Day day : days.days) {
+            for (int i = 0; i + 1 < day.stopIds.size(); i++) {
+                ItineraryRoute.Stop from = byId.get(day.stopIds.get(i));
+                ItineraryRoute.Stop to = byId.get(day.stopIds.get(i + 1));
+                if (from != null && to != null) legs.add(new Segment(from, to));
+            }
+        }
+        return Collections.unmodifiableList(legs);
+    }
+
     record Point(double latitude, double longitude) { }
 
     // Preserved per provider step: not flattened into one synthetic connecting line.

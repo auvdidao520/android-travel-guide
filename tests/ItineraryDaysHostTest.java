@@ -130,6 +130,28 @@ public final class ItineraryDaysHostTest {
             ItineraryDays.initial(trip).orderedStops(trip), Set.of("west"));
         check(unscheduled.next == lingyin,
             "issue 164: unscheduled trip keeps original next stop");
+        // Issue #195: the read-only map's road query must offer only
+        // same-day adjacent legs. With 灵隐寺 on day 2, day 1's leg is
+        // 西湖 -> 龙井村; neither cross-day original leg may be offered,
+        // and the single-stop day 2 generates no leg.
+        var sameDay = RouteEstimate.segments(trip, scheduled);
+        check(sameDay.size() == 1 && sameDay.get(0).from() == west
+            && sameDay.get(0).to() == longjing
+            && sameDay.get(0).label().equals("西湖 → 龙井村"),
+            "issue 195: only the same-day adjacent leg is offered");
+        // A saved single-day layout keeps the original adjacent legs.
+        var oneDay = RouteEstimate.segments(trip, ItineraryDays.initial(trip));
+        check(oneDay.size() == 2 && oneDay.get(0).from() == west
+            && oneDay.get(0).to() == lingyin && oneDay.get(1).from() == lingyin
+            && oneDay.get(1).to() == longjing,
+            "issue 195: single-day layout keeps original legs");
+        // No layout at all: plain adjacent legs in route order.
+        var plain = RouteEstimate.segments(trip, null);
+        check(plain.equals(oneDay), "issue 195: unscheduled trip keeps original legs");
+        // Every day single-stop: no leg may bridge two days.
+        var eachAlone = scheduled.add("第 3 天", null, trip).move("longjing", 2, trip);
+        check(RouteEstimate.segments(trip, eachAlone).isEmpty(),
+            "issue 195: single-stop days generate no cross-day leg");
         System.out.println("PASS_ITINERARY_DAYS " + checks + " assertions");
     }
 }
