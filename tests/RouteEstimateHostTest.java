@@ -232,6 +232,39 @@ final class RouteEstimateHostTest {
                 .equals(List.of(bcAgain)),
             "issue 568: moved endpoint drops the query");
 
+        // Issue #620: saving an unrelated stop change re-reads the
+        // route from storage, so the unchanged first leg arrives
+        // under fresh Stop objects. Its query is still in flight
+        // (retainLegs kept it by endpoint identity), so beginning
+        // the same directed leg again must be refused -- otherwise
+        // two queries race and the older failure can erase the
+        // newer query's road line while its duration stays shown.
+        var reread = new RouteEstimate();
+        var firstLeg = reread.begin(ab);
+        var freshA = new ItineraryRoute.Stop("A", "甲", a.longitude, a.latitude);
+        var freshB = new ItineraryRoute.Stop("B", "乙", b.longitude, b.latitude);
+        var freshAb = new RouteEstimate.Segment(freshA, freshB);
+        check(reread.retainLegs(List.of(freshAb)).isEmpty(),
+            "issue 620: unchanged leg query survives the storage re-read");
+        check(reread.begin(freshAb) == null,
+            "issue 620: same directed endpoints cannot be queried twice in flight");
+        check(reread.finish(firstLeg, WALK, seconds(420)) && reread.pending(),
+            "issue 620: the retained query still lands its walk result");
+        check(reread.begin(freshAb) == null,
+            "issue 620: a half-settled leg still bars a duplicate query");
+        check(reread.finish(firstLeg, DRIVE, RouteEstimate.UNAVAILABLE)
+                && !reread.pending(),
+            "issue 620: retained query settles both modes");
+        var freshRetry = reread.begin(freshAb);
+        check(freshRetry != null && freshRetry != firstLeg,
+            "issue 620: a settled leg can be queried again under fresh stops");
+        check(!reread.finish(firstLeg, WALK, seconds(60)),
+            "issue 620: superseded query cannot overwrite the retry");
+        // Direction still matters: B->A is a different leg.
+        var freshBa = new RouteEstimate.Segment(freshB, freshA);
+        check(reread.begin(freshBa) != null,
+            "issue 620: the reverse leg is its own query");
+
         System.out.println("PASS_ROUTE_ESTIMATE " + assertions + " assertions");
     }
 
