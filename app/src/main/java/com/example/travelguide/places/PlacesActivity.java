@@ -41,7 +41,9 @@ import com.example.travelguide.ui.TravelUi;
 public final class PlacesActivity extends Activity {
     public static final String EXTRA_ACCOUNT_ID = "account_id";
     public static final String EXTRA_START_CATEGORY = "start_category";
-    private final ExecutorService network = Executors.newSingleThreadExecutor();
+    // Search and detail photos run on separate queues so a slow photo
+    // from a closed detail cannot block the next search (#170).
+    private final PlacesWorkQueues work = new PlacesWorkQueues();
     private final ExecutorService database = Executors.newSingleThreadExecutor();
     private PoiSearch.Category category = PoiSearch.Category.SIGHT;
     private final List<Place> displayed = new ArrayList<>();
@@ -54,6 +56,7 @@ public final class PlacesActivity extends Activity {
     private static final String STATE_COMMITTED_CATEGORY = "places_committed_category";
     private static final String STATE_SAVED = "places_saved";
     private Future<?> query;
+    private Future<?> photoQuery;
     private boolean saved;
     private PlaceStore store;
     private LinearLayout controls, results;
@@ -334,7 +337,7 @@ public final class PlacesActivity extends Activity {
         status.setText("正在搜索高德地点…");
         results.addView(GlassDetails.skeletonCard(this, "正在搜索高德地点…"), cardParams());
         results.addView(GlassDetails.skeletonCard(this, "正在搜索高德地点…"), cardParams());
-        query = network.submit(() -> {
+        query = work.submitSearch(() -> {
             try {
                 List<Place> places = PoiSearch.live(getApplicationContext(), wantedCategory, wantedCity, words);
                 deliver(token, () -> render(places, "高德搜索：" + wantedCity + " · " + wantedCategory.label));
@@ -434,6 +437,7 @@ public final class PlacesActivity extends Activity {
     }
 
     private void details(Place place) {
+        photoQuery = null;
         LinearLayout detail = column();
         detail.setPadding(dp(20), dp(10), dp(20), dp(12));
         TextView source = text(MapPinCodec.sourceLabel(place), 13, true);
@@ -447,7 +451,7 @@ public final class PlacesActivity extends Activity {
             TextView photoSource = text("照片来源：高德", 13, false);
             photoSource.setTextColor(TravelUi.SECONDARY);
             detail.addView(photoSource);
-            loadPhoto(place.photo, image);
+            photoQuery = loadPhoto(place.photo, image);
         }
         detail.addView(detailLine("简介：" + field(place.description, "未提供")));
         detail.addView(detailLine("地址：" + field(place.address, "未提供")));
@@ -469,6 +473,12 @@ public final class PlacesActivity extends Activity {
                 .setNegativeButton("关闭", null)
                 .setNeutralButton("地图定位", null)
                 .setPositiveButton("保存标记点", null).create();
+        // Closing the detail abandons its photo: cancel a still-queued
+        // download instead of letting it run for a dialog nobody sees.
+        Future<?> openedPhoto = photoQuery;
+        alert.setOnDismissListener(d -> {
+            if (openedPhoto != null) openedPhoto.cancel(true);
+        });
         alert.setOnShowListener(d -> {
             Button locate = alert.getButton(AlertDialog.BUTTON_NEUTRAL);
             locate.setEnabled(place.hasCoordinates());
@@ -500,8 +510,9 @@ public final class PlacesActivity extends Activity {
         alert.show();
     }
 
-    private void loadPhoto(String source, ImageView view) {
-        network.submit(() -> {
+    private Future<?> loadPhoto(String source, ImageView view) {
+        if (isFinishing() || isDestroyed()) return null;
+        return work.submitPhoto(() -> {
             HttpsURLConnection connection = null;
             try {
                 connection = (HttpsURLConnection) new URL(source).openConnection();
@@ -530,7 +541,9 @@ public final class PlacesActivity extends Activity {
                 Bitmap bitmap = BitmapFactory.decodeByteArray(photo, 0, photo.length, opts);
                 runOnUiThread(() -> { if (!isDestroyed() && !isFinishing()) view.setImageBitmap(bitmap); });
             } catch (Exception ignored) {
-                runOnUiThread(() -> view.setContentDescription("照片暂不可用"));
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && !isFinishing()) view.setContentDescription("照片暂不可用");
+                });
             } finally {
                 if (connection != null) connection.disconnect();
             }
@@ -736,7 +749,8 @@ public final class PlacesActivity extends Activity {
         // over the recreated page after a fast rotation.
         if (pageState != null) pageState.invalidate();
         if (query != null) query.cancel(true);
-        network.shutdownNow();
+        if (photoQuery != null) photoQuery.cancel(true);
+        work.shutdownNow();
         if (store != null) database.submit(store::close);
         database.shutdown();
     }

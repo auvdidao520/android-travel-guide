@@ -180,6 +180,13 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacesSearchState.java \
             tests/PlacesSearchStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacesSearchStateHostTest
+      - name: Check closed-detail photos do not block place search
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/PlacesWorkQueues.java \
+            tests/PlacesWorkQueuesHostTest.java
+          java -cp "$classes" com.example.travelguide.places.PlacesWorkQueuesHostTest
       - name: Check failed re-location removes the stale location dot
         run: |
           classes="$(mktemp -d)"
