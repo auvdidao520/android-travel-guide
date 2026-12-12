@@ -1,0 +1,43 @@
+package com.example.travelguide.places;
+
+/**
+ * Regression for issue #174: rotating the places map preview rebuilt
+ * {@link PlacesMapActivity} and its map-loaded callback always ran the
+ * cold-start camera move again — back to the single marker at zoom 15,
+ * or re-framing every marker — overwriting the centre/zoom the user had
+ * just adjusted, even though the MapView had restored it from saved
+ * state. The initial-move decision now keeps a restored camera and only
+ * positions the camera on a cold start; markers are redrawn either way
+ * by the activity. This tests the decision only, not the AMap SDK or a
+ * real device rotation.
+ */
+public final class PlacesMapCameraHostTest {
+    private static int cases;
+
+    public static void main(String[] args) {
+        // Restored after rotation/process recreation (same places):
+        // never move the camera, one distinct point or several (#174).
+        // KEEP is the branch where the activity calls no moveCamera.
+        equal(PlacesMapCamera.InitialMove.KEEP,
+            PlacesMapCamera.initialMove(true, false));
+        equal(PlacesMapCamera.InitialMove.KEEP,
+            PlacesMapCamera.initialMove(true, true));
+
+        // Cold start still positions the camera on the markers: a
+        // single distinct point centres at the preview zoom, several
+        // distinct points are framed together.
+        equal(PlacesMapCamera.InitialMove.SINGLE_POINT,
+            PlacesMapCamera.initialMove(false, false));
+        equal(PlacesMapCamera.InitialMove.ALL_POINTS,
+            PlacesMapCamera.initialMove(false, true));
+
+        System.out.println("PlacesMapCameraHostTest PASS " + cases + " cases");
+    }
+
+    private static void equal(Object expected, Object actual) {
+        cases++;
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError("expected <" + expected + "> but was <" + actual + ">");
+        }
+    }
+}

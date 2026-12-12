@@ -196,6 +196,13 @@ jobs:
             app/src/main/java/com/example/travelguide/places/LocationMarkerState.java \
             tests/LocationMarkerStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.LocationMarkerStateHostTest
+      - name: Check places map preview keeps restored camera on rotation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/PlacesMapCamera.java \
+            tests/PlacesMapCameraHostTest.java
+          java -cp "$classes" com.example.travelguide.places.PlacesMapCameraHostTest
       - name: Check custom pins are not labelled as Amap search results
         run: |
           # MapPinCodec/Place pull in org.json; reuse the pinned,
