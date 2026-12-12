@@ -206,7 +206,8 @@ public final class PlacesMapActivity extends Activity {
         ArrayList<ItineraryRoute.Stop> own = routeCandidates();
         if (own.size() >= 3) {
             // labels already carries each place's address (marker snippet).
-            ItineraryActivity.chooseFrom(this, names, ids, labels, own, pickerSelection);
+            ItineraryActivity.chooseFrom(this, names, ids, labels, routeCandidates(),
+                    pickerSelection);
             return;
         }
         if (trigger != null) trigger.setEnabled(false);
