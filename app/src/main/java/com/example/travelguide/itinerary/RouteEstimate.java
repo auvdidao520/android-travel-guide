@@ -2,7 +2,9 @@ package com.example.travelguide.itinerary;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 import java.util.function.ToLongFunction;
 
@@ -44,6 +46,23 @@ final class RouteEstimate {
         return Collections.unmodifiableList(legs);
     }
 
+    /**
+     * Timeline leg under each stop, keyed by the stop's id: exactly the
+     * offered legs, so with a day layout a stop shows only its same-day
+     * successor and no cross-day distance or duration appears (#222).
+     * The queried duration for that leg is looked up by the same
+     * from->to pair, so a same-day result lands under its stop.
+     */
+    static java.util.Map<String, Segment> timelineLegs(List<Segment> legs) {
+        java.util.Map<String, Segment> byFrom = new java.util.HashMap<>();
+        if (legs != null) {
+            for (Segment leg : legs) {
+                if (leg != null) byFrom.putIfAbsent(leg.from().id, leg);
+            }
+        }
+        return byFrom;
+    }
+
     record Point(double latitude, double longitude) { }
 
     // Preserved per provider step: not flattened into one synthetic connecting line.
@@ -55,27 +74,44 @@ final class RouteEstimate {
         Query(Segment segment) { this.segment = segment; }
     }
 
-    private Query current;
+    // Latest query per segment: different legs may be in flight at once
+    // and each keeps its own result (#221); only a retry of the same leg
+    // supersedes its predecessor. `latest` is the segment the status
+    // line describes.
+    private final Map<Segment, Query> queries = new HashMap<>();
+    private Query latest;
 
     Query begin(Segment segment) {
-        if (current != null && pending() && current.segment.equals(segment)) return null;
-        return current = new Query(segment);
+        Query existing = queries.get(segment);
+        if (existing != null && pending(existing)) return null;
+        Query query = new Query(segment);
+        queries.put(segment, query);
+        latest = query;
+        return query;
     }
 
-    void clear() { current = null; }
-    boolean pending() { return current != null && (current.walk == null || current.drive == null); }
+    void clear() { queries.clear(); latest = null; }
+
+    boolean pending() {
+        for (Query query : queries.values()) if (pending(query)) return true;
+        return false;
+    }
+
+    static boolean pending(Query query) {
+        return query != null && (query.walk == null || query.drive == null);
+    }
 
     boolean finish(Query token, Mode mode, Result result) {
-        if (token == null || token != current) return false;
-        if (mode == Mode.WALK && current.walk == null) current.walk = result;
-        else if (mode == Mode.DRIVE && current.drive == null) current.drive = result;
+        if (token == null || queries.get(token.segment) != token) return false;
+        if (mode == Mode.WALK && token.walk == null) token.walk = result;
+        else if (mode == Mode.DRIVE && token.drive == null) token.drive = result;
         else return false;
         return true;
     }
 
     String display() {
-        if (current == null) return "";
-        return current.segment.label() + "\n步行：" + duration(current.walk) + " · 驾车：" + duration(current.drive);
+        if (latest == null) return "";
+        return latest.segment.label() + "\n步行：" + duration(latest.walk) + " · 驾车：" + duration(latest.drive);
     }
 
     static <T> Result providerResult(boolean success, List<T> paths, ToLongFunction<T> duration,
