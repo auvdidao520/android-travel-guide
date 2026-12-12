@@ -954,6 +954,12 @@ public final class TravelNotesActivity extends Activity {
             try {
                 new NoteTransfer(getApplicationContext()).importFrom(selection);
                 outcome = PendingNoteImport.Outcome.SUCCESS;
+            } catch (NoteExchange.ReadFailed e) {
+                // The provider could not open or finish reading the
+                // file (#467); it was never judged invalid, so advise
+                // retrying the same file, retained across recreation
+                // like every other outcome (#400).
+                outcome = PendingNoteImport.Outcome.READ_FAILURE;
             } catch (NoteTransfer.SaveFailed e) {
                 // The file was valid; only the local write failed, so
                 // do not send the user to pick another file (#361).
@@ -981,6 +987,9 @@ public final class TravelNotesActivity extends Activity {
         } else if (outcome == PendingNoteImport.Outcome.SAVE_FAILURE) {
             setBusy(false);
             toast("游记文件有效，但未能保存到本机。请检查存储空间后重试。");
+        } else if (outcome == PendingNoteImport.Outcome.READ_FAILURE) {
+            setBusy(false);
+            toast("未能读取所选文件，文件提供器可能暂时中断。请稍后用同一个文件重试。");
         } else {
             setBusy(false);
             toast("未能导入。请选择有效的旅行游记 JSON（不超过 4 MB）。");
