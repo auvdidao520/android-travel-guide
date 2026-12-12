@@ -23,10 +23,31 @@ final class HistoryTransferMailbox {
     private String heldStatus;
     private boolean heldReload;
     private boolean inFlight;
+    private long nextTransfer;
+    private long activeTransfer;
 
-    /** A document read/write started; the restored page must not start another. */
-    synchronized void begin() {
+    /**
+     * A document read/write started; the restored page must not
+     * start another. Returns the token that owns the shared busy
+     * flag: only settling that token releases it, so a transfer
+     * that finishes late cannot clear a newer transfer's flag.
+     */
+    synchronized long begin() {
         inFlight = true;
+        activeTransfer = ++nextTransfer;
+        return activeTransfer;
+    }
+
+    /**
+     * The transfer settled and its outcome travels elsewhere
+     * (a history import reports through HistoryPendingImport):
+     * release that token's shared busy flag without publishing a
+     * second outcome here. Without this, a finished import left
+     * the flag set forever and a reopened history page could
+     * neither import nor export again (issue #616).
+     */
+    synchronized void settle(long token) {
+        if (token == activeTransfer) inFlight = false;
     }
 
     synchronized boolean inFlight() {
@@ -52,11 +73,15 @@ final class HistoryTransferMailbox {
         if (listener == leaving) listener = null;
     }
 
-    /** The transfer settled: deliver now, or hold for the restored page. */
-    void publish(String status, boolean reload) {
+    /**
+     * The transfer settled: deliver now, or hold for the restored
+     * page. Only the owning token releases the busy flag; a stale
+     * outcome is still delivered exactly once.
+     */
+    void publish(long token, String status, boolean reload) {
         Listener target;
         synchronized (this) {
-            inFlight = false;
+            if (token == activeTransfer) inFlight = false;
             target = listener;
             if (target == null) {
                 heldStatus = status;
