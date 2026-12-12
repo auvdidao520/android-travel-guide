@@ -13,6 +13,13 @@ import java.util.Set;
 
 /** One ordered partition of existing, immutable route stop IDs. No per-day arrival estimates. */
 final class ItineraryDays {
+    /** Picker result and day title share this label; the year always
+     *  shows so same month/day in different years never look alike (#265). */
+    static String dateLabel(LocalDate date) {
+        return date.getYear() + "年" + date.getMonthValue() + "月"
+            + date.getDayOfMonth() + "日";
+    }
+
     static final int MAX_DAYS = 7;
     static final int MAX_NAME = 40;
     private static final int MAX_BYTES = 8192;
