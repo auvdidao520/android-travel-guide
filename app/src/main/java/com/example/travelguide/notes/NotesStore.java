@@ -344,17 +344,31 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
     }
 
     private Bitmap decode(Uri uri) throws IOException {
+        // Neither read uses try-with-resources (#670): a provider
+        // stream that throws only from close() must not discard
+        // bounds or pixels already decoded -- the photo is usable,
+        // PNG included. Opening still propagates, and the bounds /
+        // null-bitmap checks below still reject a real decode
+        // failure, close behaviour notwithstanding.
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
-        try (InputStream stream = open(uri)) {
+        InputStream stream = open(uri);
+        try {
             BitmapFactory.decodeStream(stream, null, bounds);
+        } finally {
+            try { stream.close(); }
+            catch (IOException ignoredClose) { /* Bounds stand. */ }
         }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new IOException("无法读取选中的图片。");
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inSampleSize = sampleSize(Math.max(bounds.outWidth, bounds.outHeight), MAX_IMAGE);
         Bitmap bitmap;
-        try (InputStream stream = open(uri)) {
+        stream = open(uri);
+        try {
             bitmap = BitmapFactory.decodeStream(stream, null, options);
+        } finally {
+            try { stream.close(); }
+            catch (IOException ignoredClose) { /* Decoded bitmap stands. */ }
         }
         if (bitmap == null) throw new IOException("无法读取选中的图片。");
         int edge = Math.max(bitmap.getWidth(), bitmap.getHeight());

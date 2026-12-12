@@ -515,6 +515,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.ImageOrientationHostTest
       - name: Check EXIF stream close failure keeps corrected bitmap
         run: python3 tests/test_exif_stream_close_keeps_bitmap.py
+      - name: Check note photo decode survives close-only failure
+        run: python3 tests/test_note_photo_decode_close_failure.py
       - name: Check profile card shows the real account
         run: |
           classes="$(mktemp -d)"
