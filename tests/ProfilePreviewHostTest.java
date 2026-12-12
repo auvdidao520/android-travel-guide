@@ -61,7 +61,11 @@ public final class ProfilePreviewHostTest {
         if (!note.summary.contains("西湖"))
             throw new AssertionError("note summary: " + note.summary);
         cases++;
-        check("note detail", "湖边风大。", note.detail);
+        // Issue #262: the expanded preview must show the saved place too,
+        // not only the summary line (received notes carry it as text).
+        if (!note.detail.contains("西湖") || !note.detail.contains("湖边风大。"))
+            throw new AssertionError("note detail place: " + note.detail);
+        cases++;
         check("note empty body", "（没有正文）",
             ProfilePreview.note("n2", "题", " ", null, "12月3日", false).detail);
         if (!ProfilePreview.note("n3", "题", "文", null, "12月3日", true)
@@ -74,6 +78,22 @@ public final class ProfilePreviewHostTest {
         check("expand first", "a", ProfilePreview.toggle(null, "a"));
         check("expand switch", "b", ProfilePreview.toggle("a", "b"));
         check("expand collapse", null, ProfilePreview.toggle("a", "a"));
+
+        // Expanded rows survive recreation (#261): saved ids restore
+        // per kind, blanks and overflow are dropped, missing kinds
+        // stay collapsed, and a stale id simply matches no row.
+        String[] restored = ProfilePreview.restoreExpanded(
+            new String[]{"h1", "  ", "n1", "extra"});
+        check("restore length", ProfilePreview.Kind.values().length, restored.length);
+        check("restore history", "h1", restored[ProfilePreview.Kind.HISTORY.ordinal()]);
+        check("restore blank collapsed", null, restored[ProfilePreview.Kind.SAVED.ordinal()]);
+        check("restore note", "n1", restored[ProfilePreview.Kind.NOTE.ordinal()]);
+        String[] none = ProfilePreview.restoreExpanded(null);
+        check("restore null length", ProfilePreview.Kind.values().length, none.length);
+        check("restore null collapsed", null, none[0]);
+        String[] shortSaved = ProfilePreview.restoreExpanded(new String[]{"h1"});
+        check("restore short keeps first", "h1", shortSaved[0]);
+        check("restore short pads null", null, shortSaved[2]);
 
         // Every category carries a left icon glyph and an accessible name
         // (#66), and the right side only hints expansion.
