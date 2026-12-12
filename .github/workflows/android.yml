@@ -158,6 +158,14 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/ItineraryDaysLoad.java \
             tests/ItineraryDaysLoadHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.ItineraryDaysLoadHostTest
+      - name: Check day save outcome survives rotation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryDaysSaveMailbox.java \
+            tests/ItineraryDaysSaveMailboxHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.ItineraryDaysSaveMailboxHostTest
+          python3 tests/test_days_save_outcome_rotation.py
       - name: Check day editor restores the viewed day on recreation
         run: python3 tests/test_days_selected_day_restore.py
       - name: Check day draft survives a transient load failure page
