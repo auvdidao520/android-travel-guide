@@ -107,6 +107,12 @@ final class MapDraftWire {
 
     static Step step(String raw, int status, String retryAfter, String taskHeader, ItineraryRoute selected)
             throws JSONException, OvsaClient.Failure {
+        return step(raw, status, retryAfter, taskHeader, 0, selected);
+    }
+
+    static Step step(String raw, int status, String retryAfter, String taskHeader,
+                     long responseDateMs, ItineraryRoute selected)
+            throws JSONException, OvsaClient.Failure {
         if (status == 200) return new Step(parse(raw, selected), 0, null);
         if (status != 202) throw badPlan();
         try {
@@ -123,7 +129,14 @@ final class MapDraftWire {
             // arrive as non-202 statuses, and a damaged final 200
             // draft above stays terminal.
         }
-        int waitMs = OvsaClient.retryAfterMs(retryAfter, 0, System.currentTimeMillis());
+        // A date-form Retry-After is measured from this response's
+        // own Date (#633): with the phone clock ahead of the
+        // gateway the advertised date looked already past and the
+        // still-processing ticket was re-polled after the 2 s
+        // default instead of the advertised wait. No Date header
+        // (0) keeps the phone-clock fallback, and the 15 s cap in
+        // retryAfterMs still applies.
+        int waitMs = OvsaClient.retryAfterMs(retryAfter, responseDateMs, System.currentTimeMillis());
         return new Step(null, waitMs > 0 ? waitMs : 2_000, NativeTask.parse(taskHeader));
     }
 
