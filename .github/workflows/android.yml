@@ -33,6 +33,8 @@ jobs:
         run: python3 tests/test_single_saved_map_planner.py
       - name: Check history pages order by original trip date
         run: python3 tests/test_history_order.py
+      - name: Check history card distance follows saved day layout
+        run: python3 tests/test_history_card_day_distance.py
       - name: Check history map camera survives rotation
         run: python3 tests/test_history_map_camera_restore.py
       - name: Check history map walk/drive mode survives rotation
