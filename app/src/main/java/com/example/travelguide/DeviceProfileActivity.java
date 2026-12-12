@@ -67,19 +67,15 @@ public final class DeviceProfileActivity extends Activity {
     // the same entry must not queue a second read whose deferred
     // delivery reopens the map after the user presses back.
     private final ProfileLaunchGate savedMapGate = new ProfileLaunchGate();
-    // Saved-map read finished while this page was paused (user already
-    // switched tab): held until onResume instead of covering the page
-    // now in front (#354). Latest tap wins; UI-thread confined. The
-    // release runs if a newer deferred outcome supersedes this one,
-    // so its place is never gated forever.
+    // A saved-map (#354) or notebook (#443) read that finishes while
+    // this page is paused (user already switched tab) is held until
+    // onResume instead of covering the page now in front. Across
+    // both entries there is one pending launch (#627): each
+    // accepted tap claims the launch order, only the last tap's
+    // outcome is restored on resume, and a superseded outcome
+    // releases its gate/trigger instead of stacking a second page.
     private boolean resumed;
-    private Runnable pendingSavedMap;
-    private Runnable pendingSavedMapRelease;
-    // Same rule for the notebook launch (#443): the saved-pins read
-    // may finish after the user switched tab, so a paused page holds
-    // the launch until onResume instead of covering the front page.
-    // The launch gate stays held while pending, so it fires once.
-    private Runnable pendingNotes;
+    private final ProfileLaunchGate pendingLaunches = new ProfileLaunchGate();
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -116,13 +112,8 @@ public final class DeviceProfileActivity extends Activity {
         resumed = true;
         refreshCounts();
         refreshProfile();
-        Runnable pending = pendingSavedMap;
-        pendingSavedMap = null;
-        pendingSavedMapRelease = null;
+        Runnable pending = pendingLaunches.takePendingLaunch();
         if (pending != null) pending.run();
-        Runnable notes = pendingNotes;
-        pendingNotes = null;
-        if (notes != null) notes.run();
     }
 
     @Override protected void onPause() {
@@ -531,6 +522,9 @@ public final class DeviceProfileActivity extends Activity {
         // (#481). The gate is released when the outcome is delivered,
         // dropped, or superseded by a newer deferred outcome.
         if (!savedMapGate.tryBegin(id)) return;
+        // This accepted tap is the latest launch claim (#627): an
+        // earlier entry's deferred page is released, not stacked.
+        long claim = pendingLaunches.claimLaunch();
         try {
             links.execute(() -> {
                 Intent map = null;
@@ -552,12 +546,17 @@ public final class DeviceProfileActivity extends Activity {
                     };
                     switch (ProfilePreview.savedMapDelivery(
                             isFinishing() || isDestroyed(), resumed)) {
-                        case DELIVER: deliver.run(); break;
+                        case DELIVER:
+                            // A later tap on another entry already
+                            // claimed the launch (#627): this earlier
+                            // outcome releases its gate, never stacks
+                            // its page over the newer tap's target.
+                            if (pendingLaunches.isLatestLaunch(claim)) deliver.run();
+                            else savedMapGate.finish(id);
+                            break;
                         case DEFER:
-                            if (pendingSavedMapRelease != null)
-                                pendingSavedMapRelease.run();
-                            pendingSavedMap = deliver;
-                            pendingSavedMapRelease = () -> savedMapGate.finish(id);
+                            pendingLaunches.deferLaunch(claim, deliver,
+                                () -> savedMapGate.finish(id));
                             break;
                         default: savedMapGate.finish(id); break; // DROP: page is gone.
                     }
@@ -592,6 +591,8 @@ public final class DeviceProfileActivity extends Activity {
         // the launch itself: a double tap while pins load must not
         // stack two notebook pages (issue #258).
         if (!notesLaunch.tryBegin()) return;
+        // Same shared launch order as the saved-map entry (#627).
+        long claim = pendingLaunches.claimLaunch();
         if (trigger != null) trigger.setEnabled(false);
         links.execute(() -> {
             Intent notes = new Intent(this, TravelNotesActivity.class);
@@ -615,14 +616,20 @@ public final class DeviceProfileActivity extends Activity {
                     if (!isFinishing() && !isDestroyed())
                         startActivityForResult(notes, NOTE_SCREEN);
                 };
+                Runnable release = () -> {
+                    notesLaunch.finish();
+                    if (trigger != null) trigger.setEnabled(true);
+                };
                 switch (ProfilePreview.savedMapDelivery(
                         isFinishing() || isDestroyed(), resumed)) {
-                    case DELIVER: deliver.run(); break;
-                    case DEFER: pendingNotes = deliver; break;
-                    default: // DROP: page is gone.
-                        notesLaunch.finish();
-                        if (trigger != null) trigger.setEnabled(true);
+                    case DELIVER:
+                        if (pendingLaunches.isLatestLaunch(claim)) deliver.run();
+                        else release.run();
                         break;
+                    case DEFER:
+                        pendingLaunches.deferLaunch(claim, deliver, release);
+                        break;
+                    default: release.run(); break; // DROP: page is gone.
                 }
             });
         });
@@ -689,9 +696,7 @@ public final class DeviceProfileActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        pendingSavedMap = null;
-        pendingSavedMapRelease = null;
-        pendingNotes = null;
+        pendingLaunches.dropPendingLaunch();
         links.shutdownNow();
         if (shownAvatar != null) shownAvatar.recycle();
         super.onDestroy();
