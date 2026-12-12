@@ -24,9 +24,9 @@ class DetailStaleOnReloadFailure(unittest.TestCase):
         # Loading is only shown when nothing readable is on screen yet.
         body = re.search(r'private void loadDeviceTrip\(\) \{.*?\n    }',
                          DETAIL, re.S).group(0)
-        self.assertNotIn(
-            'render(null, HistoryDetail.LoadState.LOADING);\n        io.execute',
-            body)
+        self.assertNotRegex(
+            body, r'(?m)^        render\(null, HistoryDetail\.LoadState\.LOADING\);')
+        self.assertIn('if (lastEntry == null) render(null,', body)
 
 
 if __name__ == '__main__':
