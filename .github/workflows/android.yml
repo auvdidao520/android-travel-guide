@@ -342,6 +342,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.places.TravelPinStatusHostTest
       - name: Check submitted pin save outcome survives rotation
         run: python3 tests/test_pin_save_rotation.py
+      - name: Check pin import keeps the user panel state
+        run: python3 tests/test_pin_import_panel_state.py
       - name: Check undrawn saved pins stay visible and redraw
         run: python3 tests/test_travel_pin_draw_partial.py
       - name: Check late road result keeps the user camera
