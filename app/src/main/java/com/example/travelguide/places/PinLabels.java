@@ -5,7 +5,8 @@ package com.example.travelguide.places;
  * tests. A unique name stays plain; a duplicate name gains its
  * address (coordinates when no address is saved) so two branches
  * never render identically (#264). The pin id is untouched, so
- * selection still saves the chosen place itself.
+ * selection still saves the chosen place itself. The travel map's
+ * pin drawer shares the rule via {@link #drawer} (#663).
  */
 final class PinLabels {
     private PinLabels() {}
@@ -42,6 +43,75 @@ final class PinLabels {
             name = name.substring(0, end).trim();
         }
         return pin(name + suffix);
+    }
+
+    /** One pin-drawer row's label inputs (#663). */
+    record Row(String name, String note, String address,
+               double latitude, double longitude, boolean demo) {}
+
+    /**
+     * Travel-map pin drawer labels (#663): rows were name-only, so
+     * two same-name custom markers rendered identically and the
+     * note telling them apart appeared only after tapping one --
+     * which already jumps to that marker's coordinates. A unique
+     * shown name (demo suffix included) stays plain; a duplicate
+     * gains its differing note, else its differing address, else
+     * its coordinates, reusing {@link #candidate}'s capping so a
+     * long note keeps its distinguishing tail. Row order and the
+     * tap target (the place itself) are untouched.
+     */
+    static java.util.List<String> drawer(java.util.List<Row> rows) {
+        java.util.Map<String, Integer> nameCounts = new java.util.HashMap<>();
+        java.util.Map<String, Integer> detailCounts = new java.util.HashMap<>();
+        for (Row row : rows) {
+            nameCounts.merge(shownName(row), 1, Integer::sum);
+            detailCounts.merge(shownName(row) + "\0" + detail(row),
+                1, Integer::sum);
+        }
+        java.util.List<String> labels = new java.util.ArrayList<>();
+        for (Row row : rows) {
+            String shown = shownName(row);
+            String detail = detail(row);
+            if (nameCounts.getOrDefault(shown, 0) <= 1) {
+                labels.add(shown);
+            } else if (!detail.isEmpty()
+                    && detailCounts.getOrDefault(
+                        shown + "\0" + detail, 0) <= 1) {
+                labels.add(candidate(shown, detail,
+                    row.latitude(), row.longitude(), true));
+            } else if (Double.isFinite(row.latitude())
+                    && Double.isFinite(row.longitude())
+                    && Math.abs(row.latitude()) <= 90
+                    && Math.abs(row.longitude()) <= 180) {
+                labels.add(candidate(shown, "",
+                    row.latitude(), row.longitude(), true));
+            } else if (!detail.isEmpty()) {
+                labels.add(candidate(shown, detail,
+                    row.latitude(), row.longitude(), true));
+            } else {
+                labels.add(shown);
+            }
+        }
+        return labels;
+    }
+
+    private static String shownName(Row row) {
+        String name = oneLine(row.name());
+        return row.demo() ? name + "（示例）" : name;
+    }
+
+    /** Note first (custom markers), else the saved address. */
+    private static String detail(Row row) {
+        String note = oneLine(row.note());
+        return note.isEmpty() ? oneLine(row.address()) : note;
+    }
+
+    // One row line: whitespace/control runs (a note may keep its
+    // line breaks) collapse to single spaces, as marker names do.
+    private static String oneLine(String value) {
+        return value == null ? "" : value.replaceAll(
+            "[\\s\\p{Cc}\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029"
+                + "\\u202F\\u205F\\u3000\\uFEFF]+", " ").strip();
     }
 
     /** Pin labels are capped at 120 chars; a longer POI name is truncated, not dropped. */
