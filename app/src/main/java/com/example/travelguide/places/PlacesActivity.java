@@ -24,6 +24,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.InputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.URL;
 import java.util.ArrayList;
@@ -33,6 +34,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import javax.net.ssl.HttpsURLConnection;
 
+import com.example.travelguide.OrientedBitmap;
 import com.example.travelguide.itinerary.ItineraryActivity;
 import com.example.travelguide.itinerary.ItineraryRoute;
 import com.example.travelguide.ui.GlassDetails;
@@ -769,16 +771,23 @@ public final class PlacesActivity extends Activity {
                     while (Math.max(opts.outWidth, opts.outHeight) / opts.inSampleSize > 800) opts.inSampleSize *= 2;
                     Bitmap bitmap = BitmapFactory.decodeByteArray(photo, 0, photo.length, opts);
                     if (bitmap == null) continue;
+                    // Respect the JPEG orientation tag (#690): a
+                    // portrait shot stored as landscape pixels
+                    // with Orientation=6 showed sideways. The
+                    // shared helper leaves untagged/unreadable
+                    // images as decoded.
+                    Bitmap oriented = OrientedBitmap.fromJpeg(bitmap,
+                        new ByteArrayInputStream(photo));
                     if (Thread.currentThread().isInterrupted()) {
-                        bitmap.recycle();
+                        oriented.recycle();
                         return;
                     }
                     runOnUiThread(() -> {
                         if (isDestroyed() || isFinishing()) {
-                            bitmap.recycle();
+                            oriented.recycle();
                             return;
                         }
-                        view.setImageBitmap(bitmap);
+                        view.setImageBitmap(oriented);
                         view.setContentDescription(place.name + "照片");
                         photoSource.setText("照片来源：高德");
                     });
