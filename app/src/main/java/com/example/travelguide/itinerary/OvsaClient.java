@@ -102,7 +102,11 @@ public final class OvsaClient {
         /** The worker explicitly could not plan this trip. */
         PLAN_UNAVAILABLE,
         /** The phone abandoned this receipt (410); waiting was cancelled. */
-        CANCELLED
+        CANCELLED,
+        /** The service has no such planning endpoint (404 on submit, #252). */
+        ENDPOINT_NOT_FOUND,
+        /** Accepted, but the receipt is unknown when polled (#252). */
+        RECEIPT_UNKNOWN
     }
 
     public enum Transport {
@@ -358,6 +362,8 @@ public final class OvsaClient {
                 case "invalid_map_draft_reply":
                 case "ovsa_reply_too_large": return Problem.INVALID_REPLY;
                 case "trip_receipt_cancelled": return Problem.CANCELLED;
+                case "trip_receipt_unknown": return Problem.RECEIPT_UNKNOWN;
+                case "not_found": return Problem.ENDPOINT_NOT_FOUND;
                 default: break;
             }
         }

@@ -17,6 +17,17 @@ enum PlannerEntry {
      *  which the composer rejects before a request is made. */
     TEXT;
 
+    /**
+     * Longest preference this entry accepts, in characters. The draft
+     * entries take a 240-character goal (plan-trip contract and the map
+     * draft client agree); only the legacy text entry is capped at 120.
+     * The composer must not silently truncate at the smaller limit when
+     * a draft entry will receive the text (#213).
+     */
+    int preferenceLimit() {
+        return this == TEXT ? 120 : 240;
+    }
+
     static PlannerEntry decide(String planTripUrl, String mapDraftUrl, boolean asyncMapDraft) {
         boolean planTrip = configured(planTripUrl);
         boolean mapDraft = configured(mapDraftUrl);

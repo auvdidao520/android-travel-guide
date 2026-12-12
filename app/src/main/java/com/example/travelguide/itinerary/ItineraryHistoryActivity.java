@@ -200,8 +200,16 @@ public final class ItineraryHistoryActivity extends Activity {
             card.addView(content);
             LinearLayout headline = new LinearLayout(this);
             headline.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            // Stored titles join stops with " · "; show them as a stop chain.
-            headline.addView(TravelUi.text(this, item.title.replace(" · ", " → "),
+            // Arrows go between structured stops only (#240): a stop
+            // name containing " · " keeps it, and a title without stop
+            // data is shown as stored.
+            java.util.List<String> stopNames = null;
+            if (item.route != null) {
+                stopNames = new ArrayList<>();
+                for (ItineraryRoute.Stop stop : item.route.stops()) stopNames.add(stop.name);
+            }
+            headline.addView(TravelUi.text(this,
+                HistoryDetail.headline(item.title, stopNames),
                 17, TravelUi.INK, true), new LinearLayout.LayoutParams(0, -2, 1));
             android.widget.TextView chevron = TravelUi.text(this, "›", 22, TravelUi.SECONDARY, false);
             chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -358,11 +366,13 @@ public final class ItineraryHistoryActivity extends Activity {
                 if (item != null && item.route == null) {
                     data = ItineraryExchange.encode(item.forExchange());
                 } else if (item != null) {
-                    // Read route, layout and visit marks as one state (#35):
+                    // Read route, layout and visit marks as one state (#35)
+                    // from a single SQLite snapshot (#234), so a concurrent
+                    // edit cannot splice old layout with new visit marks:
                     // a saved layout travels in the version-3 file instead of
                     // refusing the export. An unparseable layout loads as
                     // null and the export is refused rather than dropping it.
-                    ItineraryDayStore.State state = ItineraryDayStore.load(store, id);
+                    ItineraryDayStore.State state = ItineraryDayStore.loadSnapshot(store, id);
                     if (state != null) {
                         data = ItineraryExchange.encode(state.entry.forExchange(state.visited,
                             state.stored == null ? null : state.days));

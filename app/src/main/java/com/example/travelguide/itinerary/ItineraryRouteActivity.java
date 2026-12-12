@@ -53,7 +53,7 @@ public final class ItineraryRouteActivity extends Activity {
     // ItineraryEstimatePanel queries; absent legs show "—", never an estimate.
     private final Map<String, RouteEstimate.Result> legWalk = new HashMap<>();
     private final Map<String, RouteEstimate.Result> legDrive = new HashMap<>();
-    private String queryingLeg;
+    private final Set<String> queryingLegs = new java.util.HashSet<>();
     private long id;
     private boolean saving;
     // A saved day layout freezes route_json (DB trigger); the page must enter
@@ -154,9 +154,10 @@ public final class ItineraryRouteActivity extends Activity {
         estimate = new ItineraryEstimatePanel(this, body, new ItineraryEstimatePanel.RoadListener() {
             @Override public void onRouteQuery(RouteEstimate.Segment segment) {
                 map.onRouteQuery(segment);
-                queryingLeg = legKey(segment.from(), segment.to());
-                legWalk.remove(queryingLeg);
-                legDrive.remove(queryingLeg);
+                String key = legKey(segment.from(), segment.to());
+                queryingLegs.add(key);
+                legWalk.remove(key);
+                legDrive.remove(key);
                 if (route != null && entry != null) render();
             }
             @Override public void onRoadResult(RouteEstimate.Segment segment,
@@ -164,14 +165,14 @@ public final class ItineraryRouteActivity extends Activity {
                 map.onRoadResult(segment, mode, result);
                 String key = legKey(segment.from(), segment.to());
                 (mode == RouteEstimate.Mode.WALK ? legWalk : legDrive).put(key, result);
-                if (legWalk.containsKey(key) && legDrive.containsKey(key)) queryingLeg = null;
+                if (legWalk.containsKey(key) && legDrive.containsKey(key)) queryingLegs.remove(key);
                 if (route != null && entry != null) render();
             }
             @Override public void onInvalidate() {
                 map.onInvalidate();
                 legWalk.clear();
                 legDrive.clear();
-                queryingLeg = null;
+                queryingLegs.clear();
             }
         });
         rows = TravelUi.column(this);
@@ -308,6 +309,14 @@ public final class ItineraryRouteActivity extends Activity {
             : new ItineraryVisitProgress(progressOrder(), visited);
         if (originalDraft == null) renderProgress(progress, dirty);
         rows.removeAllViews();
+        // One leg list for the timeline, the query panel and the map:
+        // same-day neighbours with a saved layout, and no leg at all when
+        // the layout is unreadable instead of falling back to cross-day
+        // original pairs (#195, #210, #222).
+        java.util.List<RouteEstimate.Segment> roadLegs = readOnly && scheduleDays == null
+            ? java.util.List.of() : RouteEstimate.segments(route, scheduleDays);
+        java.util.Map<String, RouteEstimate.Segment> timelineLegs =
+            RouteEstimate.timelineLegs(roadLegs);
         // Vertical stop timeline inside the sheet: node + connector per stop.
         for (int i = 0; i < route.stops().size(); i++) {
             int index = i;
@@ -373,10 +382,13 @@ public final class ItineraryRouteActivity extends Activity {
             LinearLayout.LayoutParams controlsSpace = new LinearLayout.LayoutParams(-1, -2);
             controlsSpace.topMargin = dp(8);
             content.addView(controls, controlsSpace);
-            if (i < route.stops().size() - 1) {
+            RouteEstimate.Segment timelineLeg = timelineLegs.get(stop.id);
+            if (timelineLeg != null) {
                 // Distance from saved coordinates (straight line, labelled);
                 // durations only from the provider query, otherwise "—".
-                ItineraryRoute.Stop next = route.stops().get(i + 1);
+                // The successor is the same-day next stop, never the
+                // original route neighbour across a day boundary (#222).
+                ItineraryRoute.Stop next = timelineLeg.to();
                 String key = legKey(stop, next);
                 TextView leg = TravelUi.text(this,
                     "↓ 直线约 " + RouteEstimate.formatDistance(
@@ -398,12 +410,6 @@ public final class ItineraryRouteActivity extends Activity {
             itemSpace.topMargin = dp(i == 0 ? 16 : 0);
             rows.addView(item, itemSpace);
         }
-        // One leg list for both the query panel and the map: same-day
-        // neighbours with a saved layout, and no leg at all when the
-        // layout is unreadable instead of falling back to cross-day
-        // original pairs (#195, #210).
-        java.util.List<RouteEstimate.Segment> roadLegs = readOnly && scheduleDays == null
-            ? java.util.List.of() : RouteEstimate.segments(route, scheduleDays);
         map.show(route, roadLegs);
         estimate.show(route, roadLegs, !saving);
         if (!rowsEntered) {
@@ -419,7 +425,7 @@ public final class ItineraryRouteActivity extends Activity {
     private String legDuration(Map<String, RouteEstimate.Result> legs, String key) {
         RouteEstimate.Result result = legs.get(key);
         if (result != null) return RouteEstimate.duration(result);
-        return key.equals(queryingLeg) ? RouteEstimate.duration(null) : "—";
+        return queryingLegs.contains(key) ? RouteEstimate.duration(null) : "—";
     }
 
     private void renderProgress(ItineraryVisitProgress progress, boolean dirty) {

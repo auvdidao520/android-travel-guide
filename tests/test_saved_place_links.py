@@ -6,7 +6,10 @@ are truncated to 120 and invalid entries are skipped one by one. The pin cap
 must not cap the candidate list (issue #263),
 and the preview workflow must trigger on both notebook entry files.
 
-The profile's saved-places total must not reuse that capped candidate list:
+The profile's saved-places total and recent previews come from one
+snapshot read (issue #260: two reads could straddle a concurrent save
+and show a total of 2 above 3 previews), and that total must not reuse
+the capped candidate list:
 with 101 or 104 saved places it reported 100 while the saved list showed
 101/104 (issue #172). The count must come from the same uncapped
 PlaceStore.list() the saved list renders, coordinates filter included in
@@ -42,7 +45,7 @@ class SavedPlaceLinks(unittest.TestCase):
     def test_invalid_place_is_skipped_individually(self):
         body = re.search(r'List<NotesStore\.Pin> forNotebook\(.*?\n    }', LINKS, re.S).group(0)
         self.assertIn('catch (IllegalArgumentException ignored)', body)
-        self.assertIn('new NotesStore.Pin(place.id, pinLabel(place.name))', body)
+        self.assertIn('new NotesStore.Pin(place.id,', body)
 
     def test_long_name_truncated_to_pin_limit(self):
         self.assertIn('label.length() <= 120', LINKS)
@@ -57,16 +60,27 @@ class SavedPlaceLinks(unittest.TestCase):
         self.assertNotIn('Math.min(100', NOTES)
         self.assertNotIn('up to 100 pins', DOCS)
 
+    def test_same_name_candidates_carry_address(self):
+        # Issue #264: two branches sharing a name rendered identically in
+        # the chooser, so the wrong address could be linked. Duplicate
+        # names must carry their address (coordinate fallback), while the
+        # saved pin keeps its own id.
+        body = re.search(r'List<NotesStore\.Pin> forNotebook\(.*?\n    }', LINKS, re.S).group(0)
+        self.assertIn('candidateLabel(place,', body)
+        self.assertIn('place.address', LINKS)
+        self.assertIn('place.latitude', LINKS)
+
     def test_profile_saved_count_not_capped_by_notebook_candidates(self):
         refresh = re.search(r'private void refreshCounts\(\).*?\n    }', PROFILE, re.S).group(0)
-        self.assertIn('SavedPlaceLinks.savedCount(this)', refresh)
+        self.assertIn('SavedPlaceLinks.savedSnapshot(this, ProfilePreview.RECENT_LIMIT)', refresh)
         self.assertNotIn('forNotebook(this).size()', refresh)
         # Same uncapped source the saved list renders (store.list()), so
         # 101/104 saved places count as 101/104, not the 100-pin cap; and
         # no coordinates filter, which the saved list does not apply either.
         self.assertIn('List<Place> marks = store.list();', PLACES)
-        body = re.search(r'int savedCount\(.*?\n    }', LINKS, re.S).group(0)
-        self.assertIn('return db.list().size();', body)
+        body = re.search(r'SavedSnapshot savedSnapshot\(.*?\n    }', LINKS, re.S).group(0)
+        self.assertIn('List<Place> all = db.list();', body)
+        self.assertIn('all.size()', body)
         self.assertNotIn('100', body)
         self.assertNotIn('hasCoordinates', body)
 
@@ -117,6 +131,20 @@ class SavedPlaceLinks(unittest.TestCase):
         self.assertIn('.putStringArrayListExtra("labels", labels)', body)
         self.assertIn('.putExtra("coordinates", points)', body)
         self.assertIn('.putExtra("configured", AmapGate.hasConfiguredKey(context))', body)
+
+    def test_profile_saved_total_and_recent_share_one_snapshot(self):
+        # Issue #260: the total and the recent previews were two
+        # separate reads, so a save landing between them showed a
+        # total of 2 above 3 previews. One snapshot call must derive
+        # both from a single store list.
+        refresh = re.search(r'private void refreshCounts\(\).*?\n    }', PROFILE, re.S).group(0)
+        self.assertIn('SavedPlaceLinks.savedSnapshot(this, ProfilePreview.RECENT_LIMIT)', refresh)
+        self.assertNotIn('SavedPlaceLinks.savedCount(this)', refresh)
+        self.assertNotIn('SavedPlaceLinks.recentSaved(this', refresh)
+        body = re.search(r'SavedSnapshot savedSnapshot\(.*?\n    }', LINKS, re.S).group(0)
+        self.assertEqual(1, body.count('new PlaceStore('))
+        self.assertEqual(1, body.count('db.list()'))
+        self.assertIn('all.size()', body)
 
 
 if __name__ == '__main__':
