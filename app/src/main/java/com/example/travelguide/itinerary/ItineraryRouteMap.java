@@ -40,6 +40,10 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     private TextureMapView mapView;
     private ItineraryRoute route;
     private List<RouteEstimate.Segment> shownSegments = List.of();
+    // Pin label per stop id (#356): day-within-day under a saved
+    // layout, plain sequence otherwise; supplied by the activity,
+    // which owns the layout, so pins never renumber by route order.
+    private java.util.Map<String, String> labels = java.util.Map.of();
     private boolean resumed, ready, closed;
     private final Runnable timeout = () -> {
         if (!ready && !closed) stateText("地图尚未加载，可先编辑下方站点。");
@@ -134,11 +138,14 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
      * be discarded on arrival (#210). Re-rendering the same route and
      * legs is a no-op so results never refit the camera.
      */
-    void show(ItineraryRoute next, List<RouteEstimate.Segment> segments) {
+    void show(ItineraryRoute next, List<RouteEstimate.Segment> segments,
+            java.util.Map<String, String> stopLabels) {
         if (closed || next == null) return;
-        if (route == next && shownSegments.equals(segments)) return;
+        if (route == next && shownSegments.equals(segments)
+                && labels.equals(stopLabels)) return;
         route = next;
         shownSegments = List.copyOf(segments);
+        labels = java.util.Map.copyOf(stopLabels);
         roads.show(segments);
         modeControls.setVisibility(roads.legCount() > 0 ? View.VISIBLE : View.GONE);
         roadStatus.setVisibility(modeControls.getVisibility());
@@ -230,15 +237,15 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
             map.clear();
             List<LatLng> points = new ArrayList<>();
             LatLngBounds.Builder bounds = LatLngBounds.builder();
-            int number = 0;
             for (ItineraryRoute.Stop stop : route.stops()) {
                 LatLng point = new LatLng(stop.latitude, stop.longitude);
                 points.add(point);
                 if (fit) bounds.include(point);
-                // Glass pin with the stop number in its white core; title/tap unchanged.
-                map.addMarker(new MarkerOptions().position(point).title((++number) + ". " + stop.name)
+                String label = labels.getOrDefault(stop.id, "?");
+                // Glass pin with the stop label in its white core; title/tap unchanged.
+                map.addMarker(new MarkerOptions().position(point).title(label + ". " + stop.name)
                     .anchor(0.5f, 1f).icon(BitmapDescriptorFactory.fromBitmap(
-                        GlassDetails.glassPin(host, Integer.toString(number), false))));
+                        GlassDetails.glassPin(host, label, false))));
             }
             int color = mode == RouteEstimate.Mode.WALK ? Color.rgb(0, 124, 111) : TravelUi.BLUE;
             List<RouteEstimate.Result> visible = roads.visible(mode);
