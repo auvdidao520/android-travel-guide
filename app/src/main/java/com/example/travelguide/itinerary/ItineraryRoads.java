@@ -59,11 +59,31 @@ final class ItineraryRoads {
 
     /** Road status separating "route found" from "road drawn" (#255). */
     static String drawStatus(int drawn, int found, int total, String transport) {
-        if (found <= 0) return "未绘制" + transport + "路线，地图只显示站点。";
-        if (drawn >= found)
-            return "已绘制 " + found + " / " + total + " 段高德" + transport + "路线。";
-        return "已查到 " + found + " / " + total + " 段高德" + transport + "路线，其中 "
-            + drawn + " 段已绘制，" + (found - drawn) + " 段未能画到地图上。";
+        return drawStatus(drawn, found, total, transport, 0);
+    }
+
+    /**
+     * Road and stop status checked separately (#604): a null
+     * {@code addMarker} leaves a stop unnumbered even when every
+     * road drew, so the missing stops are named alongside the road
+     * count -- never folded into a complete-success line -- with
+     * the redraw affordance the status chip offers.
+     */
+    static String drawStatus(int drawn, int found, int total, String transport,
+                             int missingStops) {
+        String roads;
+        if (found <= 0) {
+            roads = missingStops > 0
+                ? "未绘制" + transport + "路线。"
+                : "未绘制" + transport + "路线，地图只显示站点。";
+        } else if (drawn >= found) {
+            roads = "已绘制 " + found + " / " + total + " 段高德" + transport + "路线。";
+        } else {
+            roads = "已查到 " + found + " / " + total + " 段高德" + transport + "路线，其中 "
+                + drawn + " 段已绘制，" + (found - drawn) + " 段未能画到地图上。";
+        }
+        if (missingStops <= 0) return roads;
+        return roads + "有 " + missingStops + " 个站点未能画到地图上，点此重绘。";
     }
 
     /** Drop every queried road; the route itself stays so a new explicit query can redraw. */

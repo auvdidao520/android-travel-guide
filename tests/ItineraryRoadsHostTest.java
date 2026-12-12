@@ -160,6 +160,25 @@ final class ItineraryRoadsHostTest {
         check(!ItineraryRoads.fitOnFirstRoad(false, false),
             "issue 425: later road results never refit");
 
+        // Issue #604: roads and stops are checked separately. A
+        // null addMarker (second stop missing) must not leave the
+        // status reading as a complete success: the drawn road
+        // still counts, and the missing stop is named with a
+        // redraw affordance.
+        check(ItineraryRoads.drawStatus(1, 1, 1, "步行", 1)
+                .equals("已绘制 1 / 1 段高德步行路线。有 1 个站点未能画到地图上，点此重绘。"),
+            "issue 604: drawn road plus missing stop both reported");
+        check(ItineraryRoads.drawStatus(1, 1, 1, "步行", 0)
+                .equals("已绘制 1 / 1 段高德步行路线。"),
+            "issue 604: complete draw status unchanged");
+        check(ItineraryRoads.drawStatus(0, 0, 1, "步行", 2)
+                .equals("未绘制步行路线。有 2 个站点未能画到地图上，点此重绘。"),
+            "issue 604: no road and missing stops both reported");
+        check(ItineraryRoads.drawStatus(0, 1, 1, "驾车", 1)
+                .equals("已查到 1 / 1 段高德驾车路线，其中 0 段已绘制，1 段未能画到地图上。"
+                    + "有 1 个站点未能画到地图上，点此重绘。"),
+            "issue 604: undrawn leg and missing stop both reported");
+
         System.out.println("PASS_ITINERARY_ROADS " + assertions + " assertions");
     }
 
