@@ -292,6 +292,28 @@ public final class TravelMapPanel extends FrameLayout {
             map.setOnMapLongClickListener(point -> host.runOnUiThread(() -> {
                 if (active() && ready && mapView == current) addPin(point);
             }));
+            // Finger drag/pinch on the map itself claims the camera,
+            // like 我的位置 and pin focus already did: a late road
+            // result for the same draft must not re-frame the trip
+            // over the area the user dragged to (#244). Plain taps
+            // and long-press pin drops do not claim it.
+            map.setOnMapTouchListener(event -> {
+                if (mapView == current)
+                    tripCamera.touchAction(event.getActionMasked());
+            });
+            map.setAMapGestureListener(new com.amap.api.maps.model.AMapGestureListener() {
+                @Override public void onDoubleTap(float x, float y) {
+                    // Double-tap zooms: same camera claim as a drag.
+                    if (mapView == current) tripCamera.doubleTapZoom();
+                }
+                @Override public void onSingleTap(float x, float y) { }
+                @Override public void onFling(float velocityX, float velocityY) { }
+                @Override public void onScroll(float distanceX, float distanceY) { }
+                @Override public void onLongPress(float x, float y) { }
+                @Override public void onDown(float x, float y) { }
+                @Override public void onUp(float x, float y) { }
+                @Override public void onMapStable() { }
+            });
             map.setOnMapLoadedListener(() -> host.runOnUiThread(() -> {
                 if (!destroyed && mapView == current) {
                     ready = true;
