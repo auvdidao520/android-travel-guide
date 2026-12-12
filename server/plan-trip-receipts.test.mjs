@@ -387,6 +387,24 @@ test('no trusted started notice by the deadline degrades legs to unavailable, ne
   await expect(s.status(authorization), 200, degraded);
 });
 
+test('a validated single-stop draft with no legs settles without the started notice (#464)', async (t) => {
+  let calls = 0;
+  const s = await scenario(t, { roadLookup() { calls++; return null; } });
+  const authorization = key(), other = key();
+  // Road evidence opted in and a provider configured, but the draft
+  // has one stop and no leg to query: waiting for the trusted
+  // started notice would hold the receipt and block the next order.
+  await expect(s.start(authorization, request, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  const done = await s.complete(event);
+  assert.equal(done.received.ok, true, done.received.error);
+  assert.equal(done.draft.legs.length, 0);
+  await expect(s.status(authorization), 200, { draft: done.draft });
+  assert.equal(calls, 0);
+  // The dispatch slot is free for the next normal request.
+  await expect(s.start(other), 202, waiting);
+});
+
 test('a started notice for a different task than the artifact degrades without road calls (#362)', async (t) => {
   let calls = 0;
   const s = await scenario(t, { roadLookup() { calls++; return null; } });
