@@ -145,10 +145,26 @@ public final class TravelNotesActivity extends Activity {
 
         pendingExport = savedState == null ? null : savedState.getString("pendingExport");
         final String retainedExport = pendingExport;
+        // Photos the restored draft / pending save still reference are
+        // not orphans even past 24h (#226): collect their ids before
+        // queueing the prune that runs alongside the restore below.
+        Bundle draftBundle = savedState == null ? null : savedState.getBundle("editor");
+        Bundle saveBundle = savedState == null ? null : savedState.getBundle("pendingSave");
+        java.util.Set<String> draftPhotoIds = new java.util.HashSet<>();
+        if (draftBundle != null) {
+            java.util.ArrayList<String> current = draftBundle.getStringArrayList("photos");
+            java.util.ArrayList<String> originals = draftBundle.getStringArrayList("originalPhotos");
+            if (current != null) draftPhotoIds.addAll(current);
+            if (originals != null) draftPhotoIds.addAll(originals);
+        }
+        if (saveBundle != null) {
+            java.util.ArrayList<String> saving = saveBundle.getStringArrayList("photos");
+            if (saving != null) draftPhotoIds.addAll(saving);
+        }
         IO.execute(() -> {
             new NoteTransfer(getApplicationContext()).prune(retainedExport);
             try (NotesStore store = new NotesStore(getApplicationContext())) {
-                store.pruneAbandonedPhotos();
+                store.pruneAbandonedPhotos(draftPhotoIds);
             } catch (RuntimeException ignored) {
                 // Old unreferenced copies are maintenance only; saved notes stay accessible.
             }

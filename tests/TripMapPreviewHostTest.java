@@ -298,6 +298,37 @@ final class TripMapPreviewHostTest {
             && TripMapPreview.take() == null && TripMapPreview.retained() == null,
             "issue 123: edit without a drawn preview publishes nothing");
 
+        // Issue #238: a confirmed draft restored from saved state after
+        // the process was reclaimed has no in-process preview left, yet
+        // applying an edit must still hand the edited order to the map.
+        // The old road geometry is gone with the process, so no lines are
+        // invented and no leg pretends a mode/duration is known; the
+        // stops themselves (the markers) are the restored truth.
+        TripMapPreview.clear();
+        check(TripMapPreview.publishEdited(swapped, true),
+            "issue 238: restored confirmed draft edit published to the map");
+        var restoredTrip = TripMapPreview.take();
+        check(restoredTrip != null && ids(restoredTrip).equals(List.of("b", "a", "c")),
+            "issue 238: map markers follow the edited order after process death");
+        check(TripMapPreview.retained() == restoredTrip,
+            "issue 238: restored edit becomes the retained trip");
+        check(restoredTrip.lines().isEmpty() && restoredTrip.pendingRoads().isEmpty(),
+            "issue 238: no fake road lines for geometry lost with the process");
+        check(restoredTrip.legs().equals(List.of(
+                new TripMapPreview.Leg("b", "a", null, false),
+                new TripMapPreview.Leg("a", "c", null, false))),
+            "issue 238: legs carry no invented mode or duration");
+        // Editing the restored trip again keeps publishing from it.
+        check(TripMapPreview.publishEdited(swapped.move(2, 0), true)
+            && ids(TripMapPreview.take()).equals(List.of("c", "b", "a")),
+            "issue 238: second edit of the restored draft still reaches the map");
+        // Without the confirmed-restored marker, no preview still means
+        // no invented map trip (#123 stands).
+        TripMapPreview.clear();
+        check(!TripMapPreview.publishEdited(swapped, false)
+            && TripMapPreview.take() == null && TripMapPreview.retained() == null,
+            "issue 238: unconfirmed edit without a preview publishes nothing");
+
         // With the map page foreground, the edit is delivered immediately.
         TripMapPreview.publish(draft(abc));
         List<TripMapPreview> foreground = new ArrayList<>();
@@ -513,6 +544,24 @@ final class TripMapPreviewHostTest {
         check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
                 .contains(PlanRow.transport("建议步行 · 暂无高德路线")),
             "issue 162: failed query is labelled unavailable without a fabricated duration");
+        // Issue #227: provider confirms a duration but returns no
+        // geometry. The session must keep the 7 minutes; the map simply
+        // has no line to draw (never a fabricated road).
+        TripMapPreview.clear();
+        TripMapPreview.publish(taxiDraft);
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(replacedFirst), "issue 227: edit republished");
+        var noGeometryPreview = TripMapPreview.take();
+        check(TripMapPreview.publishRoadResult(noGeometryPreview,
+                noGeometryPreview.pendingRoads().get(0), List.of(), 420),
+            "issue 227: duration without geometry accepted");
+        TripMapPreview.take();
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
+                .contains(PlanRow.transport("建议步行 · 高德约 7 分钟")),
+            "issue 227: confirmed duration shown despite empty geometry");
+        check(TripMapPreview.retained().lines().stream()
+                .noneMatch(line -> line.fromId().equals("garden")),
+            "issue 227: no geometry means no drawn line for the leg");
         TripMapPreview.clear();
 
         // Rows that do not align with the pre-edit route (or are absent) are
