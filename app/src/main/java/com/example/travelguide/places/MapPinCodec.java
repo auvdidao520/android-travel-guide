@@ -115,6 +115,13 @@ final class MapPinCodec {
         if (data == null || data.length() > max || (!empty && data.trim().isEmpty()))
             throw new IllegalArgumentException(fieldName + "须使用 " + (empty ? "0" : "1") + "–" + max + " 字以内");
         String trimmed = data.trim();
+        // A marker name is one line everywhere downstream: the planner's
+        // POI name rule rejects control characters, so a name imported
+        // with an ordinary newline used to keep its real coordinates yet
+        // be reported as coordinate-less (#219). Collapse whitespace and
+        // control runs in the name to single spaces at import; the note
+        // keeps its line breaks.
+        if (!empty) trimmed = trimmed.replaceAll("[\\s\\p{Cc}]+", " ").trim();
         for (int i = 0; i < trimmed.length(); i++) {
             char ch = trimmed.charAt(i);
             if (ch == '\0' || (Character.isHighSurrogate(ch) && (i + 1 >= trimmed.length()
