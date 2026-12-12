@@ -52,6 +52,31 @@ public final class PlacesMapCameraHostTest {
         equal("高德地图标记 · 已显示 0/1 个点，1 个未能画出",
             PlacesMapCamera.markerStatus(0, 1));
 
+        // #565: base map loaded, first marker drew, second marker's
+        // icon drawing threw. The exception must not escape the
+        // loaded callback (which had already cancelled the timeout
+        // and retry, leaving "正在加载" forever): the drawn marker
+        // stays, later markers still draw, and the shortfall is
+        // reported instead of a loading state.
+        java.util.List<Integer> attempted = new java.util.ArrayList<>();
+        int drawn = PlacesMapCamera.drawMarkers(3, index -> {
+            attempted.add(index);
+            if (index == 1) throw new RuntimeException("icon draw failed");
+            return true;
+        });
+        equal(2, drawn);
+        equal(java.util.List.of(0, 1, 2), attempted);
+        equal("高德地图标记 · 已显示 2/3 个点，1 个未能画出",
+            PlacesMapCamera.markerStatus(drawn, 3));
+        // A null-marker result (SDK swallowed failure, #347) and a
+        // linkage error are shortfalls too, never callback escapes.
+        equal(1, PlacesMapCamera.drawMarkers(3, index -> {
+            if (index == 0) return false;
+            if (index == 1) throw new LinkageError("sdk missing");
+            return true;
+        }));
+        equal(0, PlacesMapCamera.drawMarkers(0, index -> true));
+
         System.out.println("PlacesMapCameraHostTest PASS " + cases + " cases");
     }
 
