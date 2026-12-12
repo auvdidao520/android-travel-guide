@@ -29,6 +29,7 @@ public final class ItineraryDaysActivity extends Activity {
     private static final String TRIP = "day_trip";
     private static final String BEFORE = "previous_days", DRAFT = "draft_days", ROUTE = "previous_route";
     private static final String EDIT = "day_edit_draft";
+    private static final String PICKER_DATE = "day_edit_picker_date";
     private static final String STATE_SELECTED_DAY = "selected_day";
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private long id;
@@ -43,6 +44,11 @@ public final class ItineraryDaysActivity extends Activity {
     // saved state so recreation reopens the same form; cleared only
     // by confirm or explicit cancel, never applied implicitly.
     private ItineraryDays.DayEditDraft pendingEdit;
+    // The inner calendar while it is showing (#452): its tentative
+    // selection is read into saved state on recreation, so the
+    // picker reopens where the user left it instead of dropping
+    // back to the outer form's old date.
+    private DatePickerDialog openDatePicker;
     private boolean chipsEntered;
     private int enteredDay = -1;
 
@@ -140,8 +146,21 @@ public final class ItineraryDaysActivity extends Activity {
                     ? ItineraryDays.DayEditDraft.decode(restored.getString(EDIT)) : null;
                 if (edit != null && edit.index >= draft.days.size()) edit = null;
                 if (edit != null && edit.index >= 0) selectedDay = edit.index;
+                // The inner calendar was still open at recreation
+                // (#452): reopen it on the tentative selection. It
+                // is not applied to the form until its confirm.
+                LocalDate pickerDate = null;
+                if (edit != null && restored.containsKey(PICKER_DATE)) {
+                    try {
+                        LocalDate tentative =
+                            LocalDate.ofEpochDay(restored.getLong(PICKER_DATE));
+                        if (tentative.getYear() >= 1900
+                                && tentative.getYear() <= 2200)
+                            pickerDate = tentative;
+                    } catch (RuntimeException corrupt) { /* reopen form only */ }
+                }
                 render();
-                if (edit != null) editDay(edit.index, edit);
+                if (edit != null) editDay(edit.index, edit, pickerDate);
             });
         });
     }
@@ -260,9 +279,10 @@ public final class ItineraryDaysActivity extends Activity {
         content.addView(card, params);
     }
 
-    private void editDay(int index) { editDay(index, null); }
+    private void editDay(int index) { editDay(index, null, null); }
 
-    private void editDay(int index, ItineraryDays.DayEditDraft restoredEdit) {
+    private void editDay(int index, ItineraryDays.DayEditDraft restoredEdit,
+                         LocalDate restoredPickerDate) {
         ItineraryDays.Day old = index < 0 ? null : draft.days.get(index);
         boolean frozen = old != null && old.stopIds.stream().anyMatch(original.visited::contains);
         LinearLayout editor = TravelUi.column(this);
@@ -306,12 +326,7 @@ public final class ItineraryDaysActivity extends Activity {
                     current = LocalDate.now();
                 }
             }
-            new DatePickerDialog(this, (picker, year, month, day) -> {
-                date[0] = LocalDate.of(year, month + 1, day);
-                pendingEdit = new ItineraryDays.DayEditDraft(
-                    index, name.getText().toString(), date[0]);
-                choose.setText(ItineraryDays.dateLabel(date[0]));
-            }, current.getYear(), current.getMonthValue() - 1, current.getDayOfMonth()).show();
+            showDatePicker(current, index, name, date, choose);
         });
         editor.addView(choose);
         Button clear = button("清除日期", v -> {
@@ -345,6 +360,34 @@ public final class ItineraryDaysActivity extends Activity {
                 error.setText("请填写名称，日期按天先后排且不能重复（1900–2200 年）。");
             }
         });
+        // Recreation with the calendar still open (#452): reopen it
+        // over the restored form on the tentative selection. The
+        // outer date stays the old one until the picker confirms;
+        // cancelling the picker keeps it too.
+        if (restoredPickerDate != null && !frozen)
+            showDatePicker(restoredPickerDate, index, name, date, choose);
+    }
+
+    /**
+     * Show the inner calendar seeded with {@code initial}. Only its
+     * confirm writes into the outer form; the showing dialog is
+     * tracked so recreation can save its tentative selection (#452).
+     */
+    private void showDatePicker(LocalDate initial, int index, EditText name,
+                                LocalDate[] date, Button choose) {
+        DatePickerDialog picker = new DatePickerDialog(this,
+            (view, year, month, day) -> {
+                date[0] = LocalDate.of(year, month + 1, day);
+                pendingEdit = new ItineraryDays.DayEditDraft(
+                    index, name.getText().toString(), date[0]);
+                choose.setText(ItineraryDays.dateLabel(date[0]));
+            }, initial.getYear(), initial.getMonthValue() - 1,
+            initial.getDayOfMonth());
+        openDatePicker = picker;
+        picker.setOnDismissListener(d -> {
+            if (openDatePicker == picker) openDatePicker = null;
+        });
+        picker.show();
     }
 
     private void chooseDay(ItineraryRoute.Stop stop, int source) {
@@ -432,6 +475,16 @@ public final class ItineraryDaysActivity extends Activity {
             out.putString(ROUTE, original.entry.routeJson);
             if (dirty()) out.putString(DRAFT, draft.json());
             if (pendingEdit != null) out.putString(EDIT, pendingEdit.encode());
+            // Calendar still open (#452): save its tentative
+            // selection as-is; it is not the form's date yet.
+            if (pendingEdit != null && openDatePicker != null
+                    && openDatePicker.isShowing()) {
+                android.widget.DatePicker widget = openDatePicker.getDatePicker();
+                try {
+                    out.putLong(PICKER_DATE, LocalDate.of(widget.getYear(),
+                        widget.getMonth() + 1, widget.getDayOfMonth()).toEpochDay());
+                } catch (RuntimeException invalid) { /* form alone restores */ }
+            }
         }
         super.onSaveInstanceState(out);
     }
