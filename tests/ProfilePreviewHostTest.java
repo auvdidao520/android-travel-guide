@@ -75,6 +75,22 @@ public final class ProfilePreviewHostTest {
         check("expand switch", "b", ProfilePreview.toggle("a", "b"));
         check("expand collapse", null, ProfilePreview.toggle("a", "a"));
 
+        // Expanded rows survive recreation (#261): saved ids restore
+        // per kind, blanks and overflow are dropped, missing kinds
+        // stay collapsed, and a stale id simply matches no row.
+        String[] restored = ProfilePreview.restoreExpanded(
+            new String[]{"h1", "  ", "n1", "extra"});
+        check("restore length", ProfilePreview.Kind.values().length, restored.length);
+        check("restore history", "h1", restored[ProfilePreview.Kind.HISTORY.ordinal()]);
+        check("restore blank collapsed", null, restored[ProfilePreview.Kind.SAVED.ordinal()]);
+        check("restore note", "n1", restored[ProfilePreview.Kind.NOTE.ordinal()]);
+        String[] none = ProfilePreview.restoreExpanded(null);
+        check("restore null length", ProfilePreview.Kind.values().length, none.length);
+        check("restore null collapsed", null, none[0]);
+        String[] shortSaved = ProfilePreview.restoreExpanded(new String[]{"h1"});
+        check("restore short keeps first", "h1", shortSaved[0]);
+        check("restore short pads null", null, shortSaved[2]);
+
         // Every category carries a left icon glyph and an accessible name
         // (#66), and the right side only hints expansion.
         for (ProfilePreview.Kind kind : ProfilePreview.Kind.values()) {
