@@ -26,6 +26,7 @@ import java.util.concurrent.Executors;
 public final class ItineraryDaysActivity extends Activity {
     private static final String TRIP = "day_trip";
     private static final String BEFORE = "previous_days", DRAFT = "draft_days", ROUTE = "previous_route";
+    private static final String STATE_SELECTED_DAY = "selected_day";
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private long id;
     private ItineraryDayStore.State original;
@@ -46,6 +47,10 @@ public final class ItineraryDaysActivity extends Activity {
         super.onCreate(state);
         id = getIntent().getLongExtra(TRIP, 0);
         if (id <= 0) { finish(); return; }
+        // The viewed day survives recreation (#335); render() clamps it
+        // to the restored layout, landing on a neighbour if that day is
+        // gone. Restoring it changes no stops, dates, or visited marks.
+        if (state != null) selectedDay = state.getInt(STATE_SELECTED_DAY, 0);
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         LinearLayout header = TravelUi.column(this);
@@ -364,6 +369,7 @@ public final class ItineraryDaysActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
+        out.putInt(STATE_SELECTED_DAY, selectedDay);
         if (dirty()) {
             out.putString(BEFORE, original.stored);
             out.putString(ROUTE, original.entry.routeJson);
