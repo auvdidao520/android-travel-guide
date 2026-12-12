@@ -962,6 +962,7 @@ public final class TravelMapPanel extends FrameLayout {
         editor.setOnCancelListener(d -> clearPinDraft());
         editor.setOnShowListener(d -> {
             Button save = editor.getButton(AlertDialog.BUTTON_POSITIVE);
+            Button cancel = editor.getButton(AlertDialog.BUTTON_NEGATIVE);
             save.setOnClickListener(v -> {
                 Place point;
                 try {
@@ -971,7 +972,14 @@ public final class TravelMapPanel extends FrameLayout {
                     name.setError(error.getMessage());
                     return;
                 }
+                // The queued write cannot be recalled once submitted,
+                // so stop offering 取消 as if it could abandon it:
+                // disable both buttons and back/outside dismissal, and
+                // say the save is in flight (#338).
                 save.setEnabled(false);
+                save.setText("正在保存…");
+                cancel.setEnabled(false);
+                editor.setCancelable(false);
                 // Submitted, no longer a draft: rotation during the
                 // write must not reopen the editor for a second save.
                 clearPinDraft();
@@ -993,6 +1001,9 @@ public final class TravelMapPanel extends FrameLayout {
                             pinDraftName = name.getText().toString();
                             pinDraftNote = note.getText().toString();
                             save.setEnabled(true);
+                            save.setText("保存");
+                            cancel.setEnabled(true);
+                            editor.setCancelable(true);
                             toast("保存失败，请重试");
                         });
                     }
