@@ -80,6 +80,7 @@ public final class TravelNotesActivity extends Activity {
     private PendingPhotoImport pendingPhotos;
     private PendingNoteDelete pendingDelete;
     private PendingNoteSave pendingSave;
+    private PendingNoteOpen pendingOpen;
     private String pendingExport;
     private PendingExport preparingExport;
     private boolean busy;
@@ -164,9 +165,15 @@ public final class TravelNotesActivity extends Activity {
             showList();
             // Direct entry from the 「我的」 preview (#64): open that one
             // note; a deleted id falls back to the list with a notice.
+            // After recreation the Intent target alone is not resumed
+            // (the editor may already have been closed); only an open
+            // that was still pending when state was saved resumes
+            // (issue #257).
             String openNote = savedState == null
-                ? getIntent().getStringExtra(EXTRA_OPEN_NOTE) : null;
-            if (openNote != null && !openNote.isEmpty()) openNote(openNote);
+                ? getIntent().getStringExtra(EXTRA_OPEN_NOTE)
+                : savedState.getString("pendingOpen");
+            PendingNoteOpen resumed = PendingNoteOpen.restore(openNote, draft != null);
+            if (resumed != null) openNote(resumed.noteId);
         }
         // A deletion confirmed just before recreation (e.g. rotation
         // while the background delete runs) is finished by this
@@ -258,6 +265,8 @@ public final class TravelNotesActivity extends Activity {
             pending.putStringArrayList("photos", new ArrayList<>(pendingSave.photos));
             out.putBundle("pendingSave", pending);
         }
+        if (pendingOpen != null && draft == null)
+            out.putString("pendingOpen", pendingOpen.noteId);
         out.putString("pendingExport", pendingExport);
         if (preparingExport != null) out.putString("preparingExport", preparingExport.noteId);
         super.onSaveInstanceState(out);
@@ -406,6 +415,7 @@ public final class TravelNotesActivity extends Activity {
 
     private void openNote(String id) {
         if (busy) return;
+        pendingOpen = PendingNoteOpen.begin(id);
         setBusy(true);
         final int request = ++generation;
         IO.execute(() -> {
@@ -413,6 +423,7 @@ public final class TravelNotesActivity extends Activity {
                 NotesStore.Note note = store.find(id);
                 runOnUiThread(() -> {
                     if (!alive() || generation != request) return;
+                    pendingOpen = null;
                     setBusy(false);
                     if (note == null) {
                         showList();
@@ -428,6 +439,7 @@ public final class TravelNotesActivity extends Activity {
             } catch (RuntimeException e) {
                 runOnUiThread(() -> {
                     if (!alive() || generation != request) return;
+                    pendingOpen = null;
                     setBusy(false);
                     // Direct entry rejected the list read, so only the
                     // skeleton is showing; reload the list instead of
