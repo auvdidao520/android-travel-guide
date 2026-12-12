@@ -7,8 +7,6 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Matrix;
-import android.media.ExifInterface;
 import android.net.Uri;
 import android.util.AtomicFile;
 
@@ -21,6 +19,8 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
+
+import com.example.travelguide.OrientedBitmap;
 
 /** A device-local journal shared by the app's guest screens. Never call from the UI thread. */
 public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable {
@@ -315,35 +315,12 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
     }
 
     private Bitmap orientJpeg(Uri uri, Bitmap source) {
-        int orientation;
         try (InputStream stream = open(uri)) {
-            orientation = new ExifInterface(stream).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
-        } catch (IOException | RuntimeException e) {
+            return OrientedBitmap.fromJpeg(source, stream);
+        } catch (IOException e) {
             return source; // The decoded image is usable even without EXIF.
         }
-        Matrix matrix = new Matrix();
-        switch (orientation) {
-            case ExifInterface.ORIENTATION_FLIP_HORIZONTAL: matrix.setScale(-1, 1); break;
-            case ExifInterface.ORIENTATION_ROTATE_180: matrix.setRotate(180); break;
-            case ExifInterface.ORIENTATION_FLIP_VERTICAL: matrix.setScale(1, -1); break;
-            case ExifInterface.ORIENTATION_TRANSPOSE:
-                matrix.setRotate(90);
-                matrix.postScale(-1, 1);
-                break;
-            case ExifInterface.ORIENTATION_ROTATE_90: matrix.setRotate(90); break;
-            case ExifInterface.ORIENTATION_TRANSVERSE:
-                matrix.setRotate(-90);
-                matrix.postScale(-1, 1);
-                break;
-            case ExifInterface.ORIENTATION_ROTATE_270: matrix.setRotate(-90); break;
-            default: return source;
-        }
-        Bitmap corrected = Bitmap.createBitmap(source, 0, 0, source.getWidth(), source.getHeight(), matrix, true);
-        if (corrected != source) source.recycle();
-        return corrected;
     }
-
     private InputStream open(Uri uri) throws IOException {
         InputStream stream = context.getContentResolver().openInputStream(uri);
         if (stream == null) throw new IOException("无法读取选中的图片。");

@@ -245,5 +245,12 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/ItinerarySaveIdentity.java \
             tests/ItinerarySaveIdentityHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.ItinerarySaveIdentityHostTest
+      - name: Check EXIF orientation correction mapping
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/ImageOrientation.java \
+            tests/ImageOrientationHostTest.java
+          java -cp "$classes" com.example.travelguide.ImageOrientationHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
