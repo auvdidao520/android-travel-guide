@@ -33,6 +33,8 @@ jobs:
         run: python3 tests/test_edit_trip_reuse.py
       - name: Check Amap consent granted elsewhere applies on resume
         run: python3 tests/test_amap_consent_resume.py
+      - name: Check profile direct opens selected route-less trip
+        run: python3 tests/test_profile_history_direct.py
       - name: Check Amap route URI contract
         run: |
           classes="$(mktemp -d)"
@@ -336,6 +338,13 @@ jobs:
             app/src/main/java/com/example/travelguide/accounts/ProfileCard.java \
             tests/ProfileCardHostTest.java
           java -cp "$classes" com.example.travelguide.accounts.ProfileCardHostTest
+      - name: Check guest form draft survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/accounts/GuestDraft.java \
+            tests/GuestDraftHostTest.java
+          java -cp "$classes" com.example.travelguide.accounts.GuestDraftHostTest
       - name: Check profile notebook launch cannot double-fire
         run: |
           classes="$(mktemp -d)"
@@ -357,6 +366,13 @@ jobs:
             app/src/main/java/com/example/travelguide/accounts/NicknameDraft.java \
             tests/NicknameDraftHostTest.java
           java -cp "$classes" com.example.travelguide.accounts.NicknameDraftHostTest
+      - name: Check pending note open survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/PendingNoteOpen.java \
+            tests/PendingNoteOpenHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.PendingNoteOpenHostTest
       - name: Check send and category actions carry icons
         run: python3 tests/test_action_icons.py
       - name: Check next-stop bar summarises verifiable leg time
@@ -375,6 +391,13 @@ jobs:
           java -cp "$classes" com.example.travelguide.itinerary.HistoryDetailHostTest
       - name: Check failed trip draw retries on resume
         run: python3 tests/test_trip_draw_retry.py
+      - name: Check replacement picker distinguishes same-name places
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/ReplacementLabels.java \
+            tests/ReplacementLabelsHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.ReplacementLabelsHostTest
       - name: Check orphan photo prune keeps restored draft photos
         run: |
           classes="$(mktemp -d)"

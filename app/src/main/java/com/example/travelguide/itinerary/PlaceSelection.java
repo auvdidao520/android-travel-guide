@@ -87,6 +87,26 @@ final class PlaceSelection {
         return new Options(kept.names(), kept.ids(), labels);
     }
 
+    /**
+     * Picker rows to pre-check when the dialog reopens after recreation
+     * (issue #241): the unsubmitted selection survives as place IDs in
+     * the host's saved state, and rows are matched back by ID, in the
+     * order the user checked them. IDs no longer offered drop out,
+     * duplicates collapse, and at most 3 rows come back checked.
+     */
+    static ArrayList<Integer> restoredChosen(List<String> offeredIds,
+                                             List<String> selectedIds) {
+        ArrayList<Integer> chosen = new ArrayList<>();
+        if (offeredIds == null || selectedIds == null) return chosen;
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (String id : selectedIds) {
+            if (id == null || !seen.add(id)) continue;
+            int index = offeredIds.indexOf(id);
+            if (index >= 0 && chosen.size() < 3) chosen.add(index);
+        }
+        return chosen;
+    }
+
     private static Kept select(List<String> names, List<String> ids, List<String> addresses,
             int max, boolean clean) {
         boolean paired = ids != null && names != null && ids.size() == names.size();

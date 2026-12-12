@@ -14,6 +14,20 @@ final class ItineraryVisitProgress {
     final ItineraryRoute.Stop next;
     private final Set<String> ids;
 
+    /**
+     * Order progress is judged in, or null when it is unknown. Once a
+     * day layout is known to exist, an unreadable layout (no schedule
+     * order) must not fall back to route order: that would name a
+     * later day's stop as next (#224). Only a trip with no layout at
+     * all follows route order.
+     */
+    static List<ItineraryRoute.Stop> order(boolean scheduled,
+            List<ItineraryRoute.Stop> scheduleOrder,
+            List<ItineraryRoute.Stop> routeStops) {
+        if (scheduleOrder != null) return scheduleOrder;
+        return scheduled ? null : routeStops;
+    }
+
     ItineraryVisitProgress(ItineraryRoute route, Set<String> saved) {
         this(route.stops(), saved);
     }

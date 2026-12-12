@@ -96,6 +96,20 @@ class SavedPlaceLinks(unittest.TestCase):
         self.assertIn('"重试读取"', failed)
         self.assertIn('v -> loadSaved()', failed)
 
+    def test_picker_selection_survives_recreation(self):
+        # Issue #241: the picker's checked IDs live in the host activity
+        # (saved/restored in its Bundle), not only in the dialog closure,
+        # for both picker hosts: the places list and the places map.
+        for source in (PLACES, MAP):
+            self.assertIn('pickerSelection', source)
+            self.assertIn('STATE_PICKER_SELECTION', source)
+            self.assertIn('getStringArrayList(STATE_PICKER_SELECTION)', source)
+            self.assertIn('putStringArrayList(STATE_PICKER_SELECTION', source)
+        self.assertIn('chooseFrom(this, names, ids, addresses, stops, pickerSelection)',
+                      PLACES)
+        self.assertIn('chooseFrom(this, names, ids, labels, routeCandidates(),',
+                      MAP)
+
     def test_preview_workflow_covers_notebook_entry_files(self):
         self.assertIn('places/SavedPlaceLinks.java', WORKFLOW)
         self.assertIn('DeviceProfileActivity.java', WORKFLOW)

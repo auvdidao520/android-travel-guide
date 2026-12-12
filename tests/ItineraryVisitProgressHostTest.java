@@ -28,6 +28,18 @@ public final class ItineraryVisitProgressHostTest {
         var snapshot = new ItineraryVisitProgress(route, marked);
         marked.clear();
         require(snapshot.hasVisited("B") && !snapshot.hasVisited("A"), "snapshot must not alias input state");
+        // #224: a day layout exists (A, C today; B tomorrow) but reading
+        // it back throws, so no schedule order is available. Progress
+        // order must be unknown (null) — falling back to route order
+        // would name tomorrow's B as the next stop after A is visited.
+        require(ItineraryVisitProgress.order(true, List.of(a, c, b), route.stops())
+                .equals(List.of(a, c, b)),
+            "issue 224: readable layout order wins");
+        require(ItineraryVisitProgress.order(true, null, route.stops()) == null,
+            "issue 224: unreadable layout means unknown progress, not route order");
+        require(ItineraryVisitProgress.order(false, null, route.stops())
+                .equals(route.stops()),
+            "issue 224: unscheduled trip keeps route order");
         System.out.println("PASS_ITINERARY_VISIT_PROGRESS (" + checks + " checks)");
     }
 
