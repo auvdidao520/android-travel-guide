@@ -981,11 +981,14 @@ public final class ItineraryActivity extends Activity {
         return plannedRoute != null ? plannedRoute.title() : String.join(" · ", places);
     }
 
+    /**
+     * The 「从地图带入」 card records the places actually sent with the
+     * request (#470). Editing the draft on the map changes the current
+     * plan below, never this original input, so a swapped-in stop is
+     * never presented as one the user originally selected.
+     */
     private String contextTitle() {
-        if (plannedRoute == null) return String.join("  ·  ", places);
-        List<String> names = new ArrayList<>();
-        for (ItineraryRoute.Stop stop : plannedRoute.stops()) names.add(stop.name);
-        return String.join("  ·  ", names);
+        return String.join("  ·  ", places);
     }
 
     private String currentFingerprint() {
