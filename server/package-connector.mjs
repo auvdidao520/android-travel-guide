@@ -11,6 +11,7 @@ const PACKAGE_FILES = [
   'amap-road-lookup.test.mjs', 'bridge.test.mjs', 'bridge-output.test.mjs',
   'check-ovsa-interop.mjs', 'check-ovsa-task.mjs',
   'plan-trip-contract.test.mjs', 'plan-trip-executor.test.mjs',
+  'plan-trip-native.test.mjs',
   'plan-trip-receipts.test.mjs', 'plan-trip-reply.test.mjs',
   'plan-trip-stop.test.mjs', 'plan-trip-worker.test.mjs',
 ];
