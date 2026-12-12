@@ -238,6 +238,14 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingNoteDelete.java \
             tests/PendingNoteDeleteHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingNoteDeleteHostTest
+      - name: Check submitted note save survives editor recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/NoteRules.java \
+            app/src/main/java/com/example/travelguide/notes/PendingNoteSave.java \
+            tests/PendingNoteSaveHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.PendingNoteSaveHostTest
       - name: Check save operation identity includes the route
         run: |
           classes="$(mktemp -d)"
