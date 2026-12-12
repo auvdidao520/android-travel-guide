@@ -143,6 +143,24 @@ public final class ProfilePreviewHostTest {
         check("open has no message", null,
             ProfilePreview.savedMapMessage(ProfilePreview.SavedMapOutcome.OPEN));
 
+        // Saved-map delivery (#354): the async read may finish after
+        // the user already left 「我的」 for another tab. A paused page
+        // must not launch the map over the page now in front; the
+        // outcome waits until this page resumes. A finishing or
+        // destroyed page drops it outright.
+        check("saved map opens while resumed",
+            ProfilePreview.SavedMapDelivery.DELIVER,
+            ProfilePreview.savedMapDelivery(false, true));
+        check("saved map defers while paused",
+            ProfilePreview.SavedMapDelivery.DEFER,
+            ProfilePreview.savedMapDelivery(false, false));
+        check("saved map dropped when gone",
+            ProfilePreview.SavedMapDelivery.DROP,
+            ProfilePreview.savedMapDelivery(true, false));
+        check("saved map dropped even if resumed flag stale",
+            ProfilePreview.SavedMapDelivery.DROP,
+            ProfilePreview.savedMapDelivery(true, true));
+
         System.out.println("ProfilePreviewHostTest: " + cases + " cases passed");
     }
 

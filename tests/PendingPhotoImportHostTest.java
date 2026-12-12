@@ -132,27 +132,31 @@ public final class PendingPhotoImportHostTest {
 
         // #220: re-picking the same source file in a later picker round
         // copies it again under a fresh internal id, so id de-duplication
-        // alone saved it twice and charged two slots. Content fingerprints
-        // of the private copies decide instead: a copy whose content is
-        // already in the draft (or earlier in this batch) is dropped for
-        // cleanup, never attached; unknown fingerprints are kept.
-        PendingPhotoImport.ContentDedup repicked = PendingPhotoImport.dropAlreadyInDraft(
-                Arrays.asList("fp-a", "fp-b"),
-                Arrays.asList("copy-of-a", "copy-of-c", "another-copy-of-c", "unknown"),
-                Arrays.asList("fp-a", "fp-c", "fp-c", null));
-        equal(Arrays.asList("copy-of-c", "unknown"), repicked.kept);
-        equal(Arrays.asList("copy-of-a", "another-copy-of-c"), repicked.duplicates);
+        // alone saved it twice. The copy's content fingerprint decides:
+        // already in the draft, or kept earlier in this batch, means the
+        // copy is dropped for cleanup; unknown fingerprints are kept.
+        java.util.HashSet<String> inDraft = new java.util.HashSet<>(
+                Arrays.asList("fp-a", "fp-b"));
+        equal(true, PendingPhotoImport.alreadyPresent(inDraft, "fp-a"));
+        equal(false, PendingPhotoImport.alreadyPresent(inDraft, "fp-c"));
+        inDraft.add("fp-c"); // kept earlier in this batch
+        equal(true, PendingPhotoImport.alreadyPresent(inDraft, "fp-c"));
+        equal(false, PendingPhotoImport.alreadyPresent(inDraft, null));
         cases++;
 
-        // #220 control: a genuinely new photo is kept, and empty inputs
-        // stay empty.
-        PendingPhotoImport.ContentDedup fresh = PendingPhotoImport.dropAlreadyInDraft(
-                Arrays.asList("fp-a"), Arrays.asList("copy-of-z"),
-                Arrays.asList("fp-z"));
-        equal(Arrays.asList("copy-of-z"), fresh.kept);
-        equal(Collections.emptyList(), fresh.duplicates);
-        equal(Collections.emptyList(), PendingPhotoImport.dropAlreadyInDraft(
-                null, null, null).kept);
+        // #352: one free slot, picks are [already-in-draft A, new B].
+        // A copy whose content is already present must not spend the
+        // slot: the import loop checks each copy as it lands and keeps
+        // trying later candidates, so B is still attempted and fills
+        // the last slot. Unknown fingerprints keep their slot claim
+        // (missing evidence must not discard a picked photo, #220).
+        java.util.HashSet<String> present = new java.util.HashSet<>(
+                Arrays.asList("fp-a", "fp-old"));
+        equal(true, PendingPhotoImport.alreadyPresent(present, "fp-a"));
+        equal(false, PendingPhotoImport.alreadyPresent(present, "fp-b"));
+        equal(false, PendingPhotoImport.alreadyPresent(present, null));
+        equal(false, PendingPhotoImport.alreadyPresent(present, "  "));
+        equal(false, PendingPhotoImport.alreadyPresent(null, "fp-a"));
         cases++;
 
         System.out.println("PendingPhotoImportHostTest: " + cases + " cases passed");

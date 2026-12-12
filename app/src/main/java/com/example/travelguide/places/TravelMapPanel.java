@@ -59,6 +59,7 @@ public final class TravelMapPanel extends FrameLayout {
     private static final long LOAD_WAIT_MS = 12_000L;
     private static final String PIN_OPEN = "home_travel_pins_open";
     private static final String TRIP_CAMERA_USER_MOVED = "home_trip_camera_user_moved";
+    private static final String LOCATE_PENDING = "home_locate_pending";
     private static final String DEVICE_OWNER = "device-local";
     private static final int OPEN_PIN_FILE = 7712;
     private static final int LOCATE_PERMISSION = 7713;
@@ -81,7 +82,9 @@ public final class TravelMapPanel extends FrameLayout {
     private final HomeLocation locator;
     private final LocationMarkerState<Marker> locationMarker =
         new LocationMarkerState<>(Marker::remove);
-    private boolean locateOnResume;
+    // One requested fix across pause/recreation (#343); saved as a
+    // boolean only, never a coordinate.
+    private final PendingLocate pendingLocate = new PendingLocate();
     private final Button importButton;
     private final TextView pinStatus;
     // Pin-load state apart from base-map readiness, so the map
@@ -98,6 +101,10 @@ public final class TravelMapPanel extends FrameLayout {
     private View header;
     private AlertDialog dialog;
     private boolean resumed, destroyed, ready;
+    // The panel now on screen, so an import finishing on a panel
+    // destroyed by rotation can hand its outcome to its successor
+    // instead of dropping it (#350). Weak: never keeps a panel alive.
+    private static java.lang.ref.WeakReference<TravelMapPanel> currentPanel;
 
     public TravelMapPanel(Activity host, Bundle savedState) {
         super(host);
@@ -109,7 +116,9 @@ public final class TravelMapPanel extends FrameLayout {
         tripPending = trip != null;
         tripCamera = new TripCameraState(trip == null ? null : trip.route(),
             savedState != null && savedState.getBoolean(TRIP_CAMERA_USER_MOVED));
+        pendingLocate.restore(savedState != null && savedState.getBoolean(LOCATE_PENDING));
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
+        currentPanel = new java.lang.ref.WeakReference<>(this);
         locator = new HomeLocation(host);
         mapSurface = new FrameLayout(host);
         mapSurface.setBackground(TravelUi.mapBackdrop());
@@ -365,6 +374,7 @@ public final class TravelMapPanel extends FrameLayout {
 
     public void resumeMap() {
         resumed = true;
+        currentPanel = new java.lang.ref.WeakReference<>(this);
         // A new plan/selection clear()ed the retained trip while this
         // panel was away: drop the old draft's numbered markers and lines
         // instead of presenting them as the current draft (#199). Only the
@@ -375,8 +385,19 @@ public final class TravelMapPanel extends FrameLayout {
             trip = null;
             tripPending = false;
             removeTripOverlays();
+            // The next-stop bar belongs to the same superseded draft:
+            // leaving it up showed the old place with a navigation
+            // button that no-ops on trip == null (#326). Re-rendering
+            // with no current trip hides it; collapse it so the next
+            // draft starts closed.
+            tripBarExpanded = false;
+            renderTripBar();
         }
         refreshPins();
+        // An import that finished on the pre-rotation panel left its
+        // outcome here; show it and refresh once, without re-importing
+        // or making the user leave and return (#350).
+        consumeImportOutcome();
         // A recreated panel picks up the retained edited trip; its changed
         // legs still need their fresh roads queried (#123).
         queryPendingRoads(trip);
@@ -399,6 +420,10 @@ public final class TravelMapPanel extends FrameLayout {
 
     public void pauseMap() {
         resumed = false;
+        // Cancelling the locator must not silently drop a fix the user
+        // asked for: it becomes pending and resumes on return, in this
+        // panel or the recreated one after rotation (#343).
+        pendingLocate.interrupted();
         locator.cancel();
         locateButton.setEnabled(true);
         removeCallbacks(loadTimeout);
@@ -408,6 +433,7 @@ public final class TravelMapPanel extends FrameLayout {
     public void saveMap(Bundle state) {
         state.putBoolean(PIN_OPEN, !pinPanelIsClosed());
         state.putBoolean(TRIP_CAMERA_USER_MOVED, tripCamera.userMoved());
+        state.putBoolean(LOCATE_PENDING, pendingLocate.savedPending());
         if (mapView == null) return;
         Bundle saved = new Bundle();
         mapView.onSaveInstanceState(saved);
@@ -420,6 +446,7 @@ public final class TravelMapPanel extends FrameLayout {
 
     public void destroyMap() {
         destroyed = true;
+        if (currentPanel != null && currentPanel.get() == this) currentPanel = null;
         locator.cancel();
         dismissDialog();
         pinIo.execute(pinStore::close);
@@ -432,6 +459,7 @@ public final class TravelMapPanel extends FrameLayout {
 
     private void release(TextureMapView view) {
         if (view == null) return;
+        pendingLocate.interrupted();
         locator.cancel();
         locationMarker.forget();
         markers.clear();
@@ -450,7 +478,7 @@ public final class TravelMapPanel extends FrameLayout {
                 Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATE_PERMISSION);
             return;
         }
-        locateOnResume = true;
+        pendingLocate.request();
         startLocationIfReady();
     }
 
@@ -462,17 +490,18 @@ public final class TravelMapPanel extends FrameLayout {
             locationNotice("未开启定位，仍可正常浏览地图。");
             return;
         }
-        locateOnResume = true;
+        pendingLocate.request();
         startLocationIfReady();
     }
 
     private void startLocationIfReady() {
-        if (!locateOnResume || !active() || !resumed || !ready || mapView == null) return;
-        locateOnResume = false;
+        if (!active() || !resumed || mapView == null) return;
+        if (!pendingLocate.tryStart(ready)) return;
         TextureMapView target = mapView;
         locateButton.setEnabled(false);
         locator.request(new HomeLocation.Callback() {
             @Override public void found(Location location, boolean precise) {
+                pendingLocate.finished();
                 locateButton.setEnabled(true);
                 if (!active() || !resumed || mapView != target) return;
                 try {
@@ -501,6 +530,7 @@ public final class TravelMapPanel extends FrameLayout {
             }
 
             @Override public void unavailable(String message) {
+                pendingLocate.finished();
                 locateButton.setEnabled(true);
                 if (mapView != target) return;
                 // Explicit failure: remove the previous dot so it cannot pose
@@ -731,7 +761,8 @@ public final class TravelMapPanel extends FrameLayout {
                 Marker marker = map.addMarker(new MarkerOptions().position(p).title(stop.name)
                     .anchor(0.5f,1f).icon(BitmapDescriptorFactory.fromBitmap(
                         GlassDetails.glassPin(host,Integer.toString(++number),false))));
-                if (marker != null) tripMarkers.add(marker);
+                if (marker == null) throw new IllegalStateException("No stop marker");
+                tripMarkers.add(marker);
             }
             for (var line : route.lines()) {
                 var points = new java.util.ArrayList<LatLng>(line.points().size());
@@ -750,6 +781,12 @@ public final class TravelMapPanel extends FrameLayout {
             }
         } catch (RuntimeException | LinkageError error) {
             removeTripOverlays();
+            // One failed draw is not a completed draw (#230): the
+            // retained draft stays pending so the next resume/size/
+            // show trigger retries it once the SDK recovers. Retry is
+            // bounded by those existing triggers, never a loop, and
+            // no partial overlays are left behind.
+            tripPending = trip != null;
             Toast.makeText(host,"路线暂时未能画在地图上，行程仍可在会话查看。",Toast.LENGTH_SHORT).show();
         }
     }
@@ -926,36 +963,51 @@ public final class TravelMapPanel extends FrameLayout {
                 incoming = MapPinCodec.read(in);
             }
         } catch (MapPinCodec.InvalidFile error) {
-            host.runOnUiThread(() -> {
-                if (!active()) return;
-                importButton.setEnabled(true);
-                toast("未导入：" + error.getMessage());
-            });
+            deliverImportOutcome(false, "未导入：" + error.getMessage());
             return;
         } catch (IOException | RuntimeException error) {
-            host.runOnUiThread(() -> {
-                if (!active()) return;
-                importButton.setEnabled(true);
-                toast("未导入：无法访问文件");
-            });
+            deliverImportOutcome(false, "未导入：无法访问文件");
             return;
         }
         try {
             int count = pinStore.saveAll(incoming);
-            host.runOnUiThread(() -> {
-                if (!active()) return;
-                importButton.setEnabled(true);
-                togglePins(true);
-                toast("新增 " + count + " 个，已存在 " + (incoming.size() - count) + " 个");
-                refreshPins();
-            });
+            deliverImportOutcome(true,
+                    "新增 " + count + " 个，已存在 " + (incoming.size() - count) + " 个");
         } catch (Exception error) {
-            host.runOnUiThread(() -> {
-                if (!active()) return;
-                importButton.setEnabled(true);
-                toast("未导入：保存标记失败");
-            });
+            deliverImportOutcome(false, "未导入：保存标记失败");
         }
+    }
+
+    /**
+     * Shows an import outcome on this panel if it is still the live
+     * one; if rotation destroyed it mid-import, hands the outcome to
+     * the successor panel (or leaves it for that panel's resume)
+     * instead of dropping it with the old callback (#350).
+     */
+    private void deliverImportOutcome(boolean success, String message) {
+        host.runOnUiThread(() -> {
+            if (active()) {
+                applyImportOutcome(success, message);
+                return;
+            }
+            TravelPinStatus.postImportOutcome(success, message);
+            TravelMapPanel current = currentPanel == null ? null : currentPanel.get();
+            if (current != null && current != this)
+                current.host.runOnUiThread(current::consumeImportOutcome);
+        });
+    }
+
+    private void consumeImportOutcome() {
+        if (!active()) return;
+        TravelPinStatus.ImportOutcome outcome = TravelPinStatus.consumeImportOutcome();
+        if (outcome != null) applyImportOutcome(outcome.success, outcome.message);
+    }
+
+    private void applyImportOutcome(boolean success, String message) {
+        importButton.setEnabled(true);
+        if (success) togglePins(true);
+        toast(message);
+        if (success) refreshPins();
     }
 
     /** Translucent glass pill with specular edge; ripple kept over the material. */
