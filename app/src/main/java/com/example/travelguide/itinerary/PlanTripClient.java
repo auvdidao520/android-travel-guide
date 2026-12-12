@@ -235,6 +235,11 @@ final class PlanTripClient {
             // keeps #124's rule: an unreadable acceptance body is
             // uncertain there, so it is never swallowed here.
             boolean waitingPoll=code==202 && body==null;
+            // A still-processing 202 may advertise when to ask again
+            // (#456); read the hint before the body so even an
+            // unreadable waiting body (#168) keeps the pacing. The
+            // value is capped like the gateway form (#364).
+            int retryAfterMs=waitingPoll ? retryAfterMs(c) : 0;
             try {
                 String type=c.getContentType();
                 if(type==null || !"application/json".equals(type.split(";",2)[0].trim().toLowerCase(Locale.ROOT))
