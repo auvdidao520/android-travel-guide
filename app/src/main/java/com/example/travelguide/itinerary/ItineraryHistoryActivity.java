@@ -37,6 +37,7 @@ public final class ItineraryHistoryActivity extends Activity {
     private static final String LOADED_OLDEST_CREATED_AT = "history_loaded_oldest_created_at";
     private static final String HELD_EXPORT = "history_held_export";
     private static final String HELD_EXPORT_FAILED = "history_held_export_failed";
+    private static final String PENDING_HISTORY_IMPORT = "history_pending_import";
     private static final String ANCHOR_ID = "history_anchor_id";
     private static final String ANCHOR_INDEX = "history_anchor_index";
     private static final String ANCHOR_OFFSET = "history_anchor_offset";
@@ -63,11 +64,25 @@ public final class ItineraryHistoryActivity extends Activity {
     private ScrollView scrollView;
     /** Day-scheduled trip ids; null when that lookup failed (#225). */
     private Set<Long> scheduled = Collections.emptySet();
+    /**
+     * Saved day layouts by trip id for the card distance (#463). A
+     * scheduled trip absent here had an unreadable layout: its card
+     * must not fall back to the original-order total.
+     */
+    private java.util.Map<Long, ItineraryDays> dayLayouts = Collections.emptyMap();
     // Oldest-loaded boundary restored from saved state (#239): the new
     // instance has loaded nothing yet, but its first refresh must re-read
     // the whole interval the old instance had expanded, not page one.
     private long restoredOldestId = -1;
     private long restoredOldestCreatedAt;
+    // A history import still running (or finished but not yet shown)
+    // across recreation (#450): retained in-process so the recreated
+    // page receives the one run's outcome instead of silence. The
+    // import is never re-run, so a saved trip cannot duplicate.
+    private static HistoryPendingImport retainedHistoryImport;
+    private HistoryPendingImport attachedHistoryImport;
+    private final Runnable historyImportWakeup =
+        () -> runOnUiThread(this::deliverHistoryImportOutcome);
     // Visible-record anchor restored from saved state (#488): the
     // first render with entries scrolls back to that record (or its
     // nearest surviving neighbour), then the anchor is consumed.
@@ -121,6 +136,29 @@ public final class ItineraryHistoryActivity extends Activity {
         // A write started by the destroyed instance is still running:
         // this page must not start a second transfer over it (#424).
         if (!legacy) importingOrExporting = TRANSFER.inFlight();
+        // An import was running when recreation hit (#450): receive
+        // that one run's outcome here instead of dropping it. Never
+        // re-import: the first run may already have saved the trip.
+        // If the process died first, nothing is retained and the
+        // outcome is honestly unconfirmed.
+        if (state != null && !legacy && state.getBoolean(PENDING_HISTORY_IMPORT)) {
+            if (retainedHistoryImport != null && !retainedHistoryImport.isConsumed()) {
+                attachedHistoryImport = retainedHistoryImport;
+                importingOrExporting = true;
+                attachedHistoryImport.attach(historyImportWakeup);
+            } else {
+                retainedHistoryImport = null;
+                notifyUser("导入结果未能确认，请先查看列表，避免重复导入。");
+            }
+        }
+    }
+
+    @Override protected void onDestroy() {
+        // Stop receiving the import outcome; it stays retained for
+        // the recreated instance (#450).
+        if (attachedHistoryImport != null)
+            attachedHistoryImport.detach(historyImportWakeup);
+        super.onDestroy();
     }
 
     @Override protected void onResume() {
@@ -165,6 +203,7 @@ public final class ItineraryHistoryActivity extends Activity {
             List<DeviceItineraryStore.Entry> values = null;
             int older = -1;
             Set<Long> layouts = Collections.emptySet();
+            java.util.Map<Long, ItineraryDays> layoutsById = Collections.emptyMap();
             String message = "暂时无法读取本机行程。";
             try {
                 if (legacy) {
@@ -208,6 +247,7 @@ public final class ItineraryHistoryActivity extends Activity {
                         // Null marks the state unknown (#225).
                         try {
                             layouts = ItineraryDayStore.savedIds(store);
+                            layoutsById = readDayLayouts(store, layouts, values);
                         } catch (RuntimeException unreadable) {
                             layouts = null;
                         }
@@ -221,9 +261,11 @@ public final class ItineraryHistoryActivity extends Activity {
             String empty = message;
             int displayOlder = older;
             Set<Long> knownSchedules = layouts;
+            java.util.Map<Long, ItineraryDays> knownLayouts = layoutsById;
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
                     scheduled = knownSchedules;
+                    dayLayouts = knownLayouts;
                     render(display, empty, displayOlder);
                 }
             });
@@ -398,15 +440,21 @@ public final class ItineraryHistoryActivity extends Activity {
             captionSpace.topMargin = dp(4);
             content.addView(caption, captionSpace);
             if (item.route != null && item.route.stops().size() > 1) {
-                // Only saved coordinates: straight-line sum, provider durations not stored here.
-                double straight = 0;
-                for (int leg = 0; leg + 1 < item.route.stops().size(); leg++)
-                    straight += RouteEstimate.straightMeters(
-                        item.route.stops().get(leg), item.route.stops().get(leg + 1));
-                android.widget.TextView legs = TravelUi.text(this,
-                    "共 " + item.route.stops().size() + " 站 · 站间直线合计约 "
-                        + RouteEstimate.formatDistance(straight)
-                        + " · 步行/驾车用时 —（打开地图行程可查）",
+                // Only saved coordinates: straight-line sum over the
+                // legs the saved day layout actually has (#463), never
+                // cross-day original neighbours. An unreadable layout
+                // is labelled unknown, not defaulted to the original
+                // order. Provider durations are not stored here.
+                boolean layoutUnknown = scheduled == null
+                    || (scheduled.contains(item.id) && !dayLayouts.containsKey(item.id));
+                String legsText = layoutUnknown
+                    ? "共 " + item.route.stops().size()
+                        + " 站 · 站间直线合计 —（分天状态未知，打开地图行程可查）"
+                    : "共 " + item.route.stops().size() + " 站 · 站间直线合计约 "
+                        + RouteEstimate.formatDistance(RouteEstimate.straightTotal(
+                            item.route, dayLayouts.get(item.id)))
+                        + " · 步行/驾车用时 —（打开地图行程可查）";
+                android.widget.TextView legs = TravelUi.text(this, legsText,
                     13, TravelUi.SECONDARY, false);
                 LinearLayout.LayoutParams legsSpace = new LinearLayout.LayoutParams(-1, -2);
                 legsSpace.topMargin = dp(4);
@@ -475,6 +523,28 @@ public final class ItineraryHistoryActivity extends Activity {
         TravelUi.enterStagger(list);
     }
 
+    /**
+     * Day layouts for the scheduled trips among {@code entries} (#463).
+     * A trip whose layout cannot be read stays absent, which the card
+     * renders as unknown rather than the original-order total.
+     */
+    private static java.util.Map<Long, ItineraryDays> readDayLayouts(
+            DeviceItineraryStore store, Set<Long> scheduledIds,
+            List<DeviceItineraryStore.Entry> entries) {
+        java.util.Map<Long, ItineraryDays> layouts = new java.util.HashMap<>();
+        if (scheduledIds == null || entries == null) return layouts;
+        for (DeviceItineraryStore.Entry entry : entries) {
+            if (!scheduledIds.contains(entry.id)) continue;
+            try {
+                ItineraryDayStore.State state = ItineraryDayStore.load(store, entry.id);
+                if (state != null && state.days != null) layouts.put(entry.id, state.days);
+            } catch (RuntimeException unreadable) {
+                // Absent from the map: the card says unknown (#463).
+            }
+        }
+        return layouts;
+    }
+
     /** Appends the next older page; cursor paging keeps rows stable (issue #98). */
     private void loadOlder() {
         if (loadingOlder || shown == null || shown.isEmpty()) return;
@@ -488,6 +558,7 @@ public final class ItineraryHistoryActivity extends Activity {
             // must not pose as the remainder (#432).
             int olderRemaining = -1;
             Set<Long> layouts = scheduled;
+            java.util.Map<Long, ItineraryDays> olderLayouts = null;
             if (legacy) {
                 // Legacy paging stays inside the active account and
                 // never touches the guest database (#351).
@@ -504,6 +575,7 @@ public final class ItineraryHistoryActivity extends Activity {
                     : store.countOlderThan(page.get(page.size() - 1));
                 try {
                     layouts = ItineraryDayStore.savedIds(store);
+                    olderLayouts = readDayLayouts(store, layouts, page);
                 } catch (RuntimeException unreadable) {
                     layouts = null;
                 }
@@ -511,6 +583,7 @@ public final class ItineraryHistoryActivity extends Activity {
             List<DeviceItineraryStore.Entry> older = page;
             int displayOlder = olderRemaining;
             Set<Long> knownSchedules = layouts;
+            java.util.Map<Long, ItineraryDays> knownOlderLayouts = olderLayouts;
             runOnUiThread(() -> {
                 loadingOlder = false;
                 // A refresh meanwhile replaced the list; it is authoritative and
@@ -521,6 +594,12 @@ public final class ItineraryHistoryActivity extends Activity {
                     return;
                 }
                 scheduled = knownSchedules;
+                if (knownOlderLayouts != null) {
+                    java.util.Map<Long, ItineraryDays> mergedLayouts =
+                        new java.util.HashMap<>(dayLayouts);
+                    mergedLayouts.putAll(knownOlderLayouts);
+                    dayLayouts = mergedLayouts;
+                }
                 List<DeviceItineraryStore.Entry> merged = new ArrayList<>(shown);
                 merged.addAll(older);
                 render(merged, "还没有保存过行程。", displayOlder);
@@ -639,9 +718,15 @@ public final class ItineraryHistoryActivity extends Activity {
     private void importCopy(Uri file) {
         importingOrExporting = true;
         TRANSFER.begin();
+        // The outcome is retained across recreation (#450): rotating
+        // while the file is read no longer swallows the result or
+        // the error, and the import itself runs exactly once.
+        HistoryPendingImport pending = new HistoryPendingImport();
+        retainedHistoryImport = pending;
+        attachedHistoryImport = pending;
+        pending.attach(historyImportWakeup);
         IO.execute(() -> {
-            String status;
-            boolean imported = false;
+            HistoryPendingImport.Outcome outcome;
             try {
                 ItineraryExchange.Trip trip;
                 try (InputStream input = getContentResolver().openInputStream(file)) {
@@ -650,19 +735,55 @@ public final class ItineraryHistoryActivity extends Activity {
                 try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                     store.importCopy(trip);
                 }
-                status = "已导入为新的本机行程，原有记录未更改。";
-                imported = true;
+                outcome = HistoryPendingImport.Outcome.SUCCESS;
             } catch (ItineraryExchange.BadFile bad) {
                 if (bad.problem == ItineraryExchange.Problem.VERSION)
-                    status = "此文件有不支持的格式版本，未导入。";
+                    outcome = HistoryPendingImport.Outcome.VERSION;
                 else if (bad.problem == ItineraryExchange.Problem.TOO_LARGE)
-                    status = "文件超过 96 KB，未导入。";
-                else status = "文件不是有效的行程，未导入。";
+                    outcome = HistoryPendingImport.Outcome.TOO_LARGE;
+                else outcome = HistoryPendingImport.Outcome.BAD_FILE;
             } catch (IOException | RuntimeException failed) {
-                status = "无法读取或保存该文件，未导入。";
+                outcome = HistoryPendingImport.Outcome.FAILED;
             }
-            finishTransfer(status, imported);
+            pending.complete(outcome);
         });
+    }
+
+    /** Show the retained import outcome once, on whichever instance is alive. */
+    private void deliverHistoryImportOutcome() {
+        if (!active() || attachedHistoryImport == null) return;
+        HistoryPendingImport.Outcome outcome = attachedHistoryImport.outcome();
+        if (outcome == null || !attachedHistoryImport.tryConsume()) return;
+        if (retainedHistoryImport == attachedHistoryImport)
+            retainedHistoryImport = null;
+        attachedHistoryImport = null;
+        importingOrExporting = false;
+        switch (outcome) {
+            case SUCCESS:
+                notifyUser("已导入为新的本机行程，原有记录未更改。");
+                // An import keeps its original date (#200): reload
+                // the date-ordered first page instead of refreshing
+                // from the loaded-interval anchor, which would hide
+                // a trip older than everything shown behind
+                // 「加载更早行程」 even when the whole history fits
+                // one page.
+                shown = null;
+                restoredOldestId = -1;
+                refresh();
+                break;
+            case VERSION:
+                notifyUser("此文件有不支持的格式版本，未导入。");
+                break;
+            case TOO_LARGE:
+                notifyUser("文件超过 96 KB，未导入。");
+                break;
+            case BAD_FILE:
+                notifyUser("文件不是有效的行程，未导入。");
+                break;
+            default:
+                notifyUser("无法读取或保存该文件，未导入。");
+                break;
+        }
     }
 
     private void writeExport(Uri file, byte[] payload) {
@@ -712,6 +833,8 @@ public final class ItineraryHistoryActivity extends Activity {
         // showing is not held, its result clears the payload instead.
         state.putBoolean(HELD_EXPORT, exportGate.held());
         state.putBoolean(HELD_EXPORT_FAILED, heldExportFailed);
+        if (attachedHistoryImport != null && !attachedHistoryImport.isConsumed())
+            state.putBoolean(PENDING_HISTORY_IMPORT, true);
         {
             // Keep the expanded range across recreation (#239, legacy
             // #351): save the
