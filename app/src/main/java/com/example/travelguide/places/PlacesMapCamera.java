@@ -34,4 +34,22 @@ final class PlacesMapCamera {
         if (keepRestoredCamera) return InitialMove.KEEP;
         return hasDifferentPoint ? InitialMove.ALL_POINTS : InitialMove.SINGLE_POINT;
     }
+
+    /**
+     * Finite wait for the SDK's map-loaded callback (#348), matching
+     * the home map's load wait: past this the preview says the base
+     * map is unavailable and offers an in-place retry instead of
+     * spinning on the loading text forever.
+     */
+    static final long LOAD_WAIT_MS = 12_000L;
+
+    /**
+     * Whether a map-loaded callback belongs to the load now in
+     * progress. Every (re)load bumps the generation, so a late
+     * callback from a superseded MapView cannot draw markers or
+     * rewrite the status over the reload (#348).
+     */
+    static boolean isCurrentLoad(int callbackGeneration, int currentGeneration) {
+        return callbackGeneration > 0 && callbackGeneration == currentGeneration;
+    }
 }

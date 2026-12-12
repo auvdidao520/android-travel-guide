@@ -31,6 +31,17 @@ public final class PlacesMapCameraHostTest {
         equal(PlacesMapCamera.InitialMove.ALL_POINTS,
             PlacesMapCamera.initialMove(false, true));
 
+        // #348: the places preview had no load timeout: if the SDK
+        // never fired onMapLoaded the page spun on the loading text
+        // with no in-place retry. Each (re)load is a generation; a
+        // late callback from a superseded generation must not draw
+        // over the reload in progress, and the wait is finite.
+        equal(true, PlacesMapCamera.LOAD_WAIT_MS > 0
+            && PlacesMapCamera.LOAD_WAIT_MS <= 30_000L);
+        equal(true, PlacesMapCamera.isCurrentLoad(3, 3));
+        equal(false, PlacesMapCamera.isCurrentLoad(2, 3));
+        equal(false, PlacesMapCamera.isCurrentLoad(0, 0));
+
         System.out.println("PlacesMapCameraHostTest PASS " + cases + " cases");
     }
 
