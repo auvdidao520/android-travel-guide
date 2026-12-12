@@ -37,12 +37,13 @@ public final class ItineraryDetailActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private LinearLayout body;
     private long id;
-    private boolean scheduled;
+    private Boolean scheduled;
 
     public static Intent open(Activity host, DeviceItineraryStore.Entry entry,
-                              boolean legacy, boolean scheduled) {
-        Intent intent = new Intent(host, ItineraryDetailActivity.class)
-            .putExtra(EXTRA_SCHEDULED, scheduled);
+                              boolean legacy, Boolean scheduled) {
+        Intent intent = new Intent(host, ItineraryDetailActivity.class);
+        // Absent extra = schedule state unknown (#225), not unscheduled.
+        if (scheduled != null) intent.putExtra(EXTRA_SCHEDULED, scheduled);
         if (legacy) {
             intent.putExtra(EXTRA_TITLE, entry.title)
                 .putExtra(EXTRA_SNAPSHOT, entry.snapshot)
@@ -58,7 +59,8 @@ public final class ItineraryDetailActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         id = getIntent().getLongExtra(EXTRA_ID, 0);
-        scheduled = getIntent().getBooleanExtra(EXTRA_SCHEDULED, false);
+        scheduled = getIntent().hasExtra(EXTRA_SCHEDULED)
+            ? getIntent().getBooleanExtra(EXTRA_SCHEDULED, false) : null;
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         ScrollView scroll = new ScrollView(this);

@@ -405,6 +405,8 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryRouteLoad.java \
             tests/HistoryRouteLoadHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryRouteLoadHostTest
+      - name: Check failed trip draw retries on resume
+        run: python3 tests/test_trip_draw_retry.py
       - name: Check replacement picker distinguishes same-name places
         run: |
           classes="$(mktemp -d)"
