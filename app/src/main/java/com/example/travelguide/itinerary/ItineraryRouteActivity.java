@@ -31,6 +31,14 @@ public final class ItineraryRouteActivity extends Activity {
     private static final String ORIGINAL = "route_before_edit";
     private static final String DRAFT = "route_unsaved_edit";
     static final String REVISION = "map_draft_revision";
+    private static final String VISIT_STOP = "route_pending_visit_stop";
+    private static final String VISIT_MARK = "route_pending_visit_mark";
+    private static final String VISIT_ROUTE = "route_pending_visit_route";
+    // Visit writes run on one queue shared across recreation (#367):
+    // a restored page's replay stays ordered behind the destroyed
+    // page's original write, and a later opposite mark behind both,
+    // so no stale write can land last and flip the final progress.
+    private static final ExecutorService VISIT_IO = Executors.newSingleThreadExecutor();
     private String revision;
     private ItineraryRoute originalDraft;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -42,6 +50,10 @@ public final class ItineraryRouteActivity extends Activity {
     private DeviceItineraryStore.Entry entry;
     private ItineraryRoute route;
     private Set<String> visited;
+    // Accepted visit write whose result this page has not seen yet;
+    // carried through recreation so the restored page can replay it
+    // instead of trusting a read from before it committed (#367).
+    private ItineraryVisitProgress.PendingVisit pendingVisit;
     // Stops in saved day-schedule order when a layout exists; the next
     // stop follows this order, not the original route order (#164).
     private java.util.List<ItineraryRoute.Stop> scheduleOrder;
@@ -227,6 +239,13 @@ public final class ItineraryRouteActivity extends Activity {
         TravelUi.reveal(barWrap);
         TravelUi.reveal(actionsWrap, TravelUi.STAGGER_STEP_MS);
 
+        if (originalDraft == null && state != null
+                && state.getString(VISIT_STOP) != null
+                && state.getString(VISIT_ROUTE) != null) {
+            pendingVisit = new ItineraryVisitProgress.PendingVisit(
+                state.getString(VISIT_STOP), state.getBoolean(VISIT_MARK),
+                state.getString(VISIT_ROUTE));
+        }
         if (originalDraft == null) load(state);
         else {
             ItineraryRoute edited = state == null ? null : ItineraryRoute.parse(state.getString(DRAFT));
@@ -325,6 +344,7 @@ public final class ItineraryRouteActivity extends Activity {
                 render();
                 if (restoredSaved)
                     status.setText("已保存。原始安排时间不会随手动编辑更新。");
+                replayPendingVisit();
             });
         });
     }
@@ -485,20 +505,47 @@ public final class ItineraryRouteActivity extends Activity {
 
     private void markVisit(ItineraryRoute.Stop stop, boolean mark) {
         if (saving || dirty() || visited == null) return;
+        // Record the write before dispatching it: if the page is
+        // recreated before the result returns, saved state carries
+        // it to the restored page, which replays it (#367).
+        pendingVisit = new ItineraryVisitProgress.PendingVisit(
+            stop.id, mark, entry.routeJson);
+        applyVisit(pendingVisit);
+    }
+
+    /**
+     * The restored page read progress that may predate a visit write
+     * accepted before recreation (#367). Replay that write -- the
+     * store operation is idempotent and VISIT_IO keeps it ordered
+     * behind the original -- unless the read already reflects it.
+     * Only the write's final result refreshes progress; a failure
+     * keeps the restored (original) progress.
+     */
+    private void replayPendingVisit() {
+        if (pendingVisit == null || entry == null) return;
+        if (pendingVisit.reflectedIn(visited)) {
+            pendingVisit = null;
+            return;
+        }
+        applyVisit(pendingVisit);
+    }
+
+    private void applyVisit(ItineraryVisitProgress.PendingVisit pending) {
         saving = true;
-        String expected = entry.routeJson;
         render();
-        io.execute(() -> {
+        VISIT_IO.execute(() -> {
             Set<String> persisted = null;
             boolean failed = false;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                persisted = store.setVisited(id, expected, stop.id, mark);
+                persisted = store.setVisited(id, pending.expectedRoute,
+                    pending.stopId, pending.mark);
             } catch (RuntimeException ignored) { failed = true; }
             Set<String> result = persisted;
             boolean storageFailed = failed;
             runOnUiThread(() -> {
                 if (!active()) return;
                 saving = false;
+                if (pendingVisit == pending) pendingVisit = null;
                 if (!storageFailed) visited = result; // null also disables controls after a stale-route rejection.
                 render();
                 if (storageFailed) progressStatus.setText("未能保存到访进度，请重试。");
@@ -734,6 +781,11 @@ public final class ItineraryRouteActivity extends Activity {
         super.onStop();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
+        if (pendingVisit != null) {
+            state.putString(VISIT_STOP, pendingVisit.stopId);
+            state.putBoolean(VISIT_MARK, pendingVisit.mark);
+            state.putString(VISIT_ROUTE, pendingVisit.expectedRoute);
+        }
         if (map != null) map.saveMap(state);
         if (dirty()) {
             if (entry != null) state.putString(ORIGINAL, entry.routeJson);
