@@ -303,7 +303,9 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         }
     }
 
-    private Entry read(Cursor c) {
+    /** Row reader shared with the one-statement export snapshot (#349);
+     *  the first eight columns must stay in {@link #FIELDS} order. */
+    static Entry read(Cursor c) {
         boolean demo = c.getInt(4) == 1;
         return new Entry(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), demo, c.getLong(5),
             demo ? null : c.getString(6), c.getInt(7) == 1);
