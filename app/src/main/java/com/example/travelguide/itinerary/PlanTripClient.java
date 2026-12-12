@@ -94,7 +94,13 @@ final class PlanTripClient {
             return true;
         } catch (OvsaClient.Failure explicitRejection) {
             // The server answered with a definite HTTP status: report it
-            // at once, never poll a receipt it refused (#124).
+            // at once, never poll a receipt it refused (#124). A 404 here
+            // means the planning endpoint itself is missing -- no ticket
+            // was accepted, so it must not read as a lost receipt (#252).
+            if (explicitRejection.status == 404
+                    && explicitRejection.problem != OvsaClient.Problem.RECEIPT_UNKNOWN)
+                throw new OvsaClient.Failure(OvsaClient.Problem.ENDPOINT_NOT_FOUND, 404,
+                    explicitRejection.explicitError);
             throw explicitRejection;
         } catch (StackOverflowError e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REPLY,200);

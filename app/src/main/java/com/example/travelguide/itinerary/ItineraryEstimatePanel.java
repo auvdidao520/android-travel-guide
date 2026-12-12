@@ -14,7 +14,9 @@ import android.widget.TextView;
 import com.example.travelguide.ui.TravelUi;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 import static com.example.travelguide.itinerary.RouteEstimate.Mode.DRIVE;
@@ -35,14 +37,16 @@ final class ItineraryEstimatePanel {
     private final TextView status;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final RouteEstimate estimate = new RouteEstimate();
-    // AmapRoadSearch weakly references its callbacks; keep the current
-    // query's pair reachable until it is cleared or superseded.
-    private final List<Consumer<RouteEstimate.Result>> roadCallbacks = new ArrayList<>();
+    // AmapRoadSearch weakly references its callbacks; keep every in-flight
+    // query's pair reachable until that query settles or is cleared, so a
+    // second leg's query cannot orphan the first leg's callbacks (#221).
+    private final Map<RouteEstimate.Query, List<Consumer<RouteEstimate.Result>>> roadCallbacks =
+            new HashMap<>();
+    private final Map<RouteEstimate.Query, Runnable> timeouts = new HashMap<>();
     private ItineraryRoute route;
     // Legs on offer: same-day neighbours under a saved day layout,
     // otherwise the route's adjacent pairs (#195).
     private List<RouteEstimate.Segment> segments = List.of();
-    private Runnable timeout;
     private AlertDialog picker;
 
     ItineraryEstimatePanel(Activity host, LinearLayout parent, RoadListener roads) {
@@ -97,7 +101,7 @@ final class ItineraryEstimatePanel {
 
     private void clearEstimate() {
         if (picker != null) picker.dismiss();
-        stopTimer();
+        stopTimers();
         roadCallbacks.clear();
         estimate.clear();
         setStatus("");
@@ -138,33 +142,40 @@ final class ItineraryEstimatePanel {
         }
         RouteEstimate.Query token = estimate.begin(segment);
         if (token == null) return;
-        stopTimer();
+        // A different leg's in-flight query keeps its own timer and
+        // callbacks; starting this one must not cancel it (#221).
         roads.onRouteQuery(segment);
         setStatus(estimate.display());
-        timeout = () -> {
+        Runnable timeout = () -> {
             receive(token, WALK, RouteEstimate.UNAVAILABLE);
             receive(token, DRIVE, RouteEstimate.UNAVAILABLE);
         };
+        timeouts.put(token, timeout);
         main.postDelayed(timeout, TIMEOUT_MS);
-        roadCallbacks.clear();
+        List<Consumer<RouteEstimate.Result>> callbacks = new ArrayList<>();
+        roadCallbacks.put(token, callbacks);
         for (RouteEstimate.Mode mode : List.of(WALK, DRIVE)) {
             Consumer<RouteEstimate.Result> callback =
                 result -> host.runOnUiThread(() -> receive(token, mode, result));
-            roadCallbacks.add(callback);
+            callbacks.add(callback);
             AmapRoadSearch.search(host, segment.from(), segment.to(), mode, callback);
         }
     }
 
     private void receive(RouteEstimate.Query token, RouteEstimate.Mode mode, RouteEstimate.Result result) {
         if (host.isFinishing() || host.isDestroyed() || !estimate.finish(token, mode, result)) return;
-        if (!estimate.pending()) stopTimer();
+        if (!RouteEstimate.pending(token)) {
+            Runnable timeout = timeouts.remove(token);
+            if (timeout != null) main.removeCallbacks(timeout);
+            roadCallbacks.remove(token);
+        }
         setStatus(estimate.display());
         roads.onRoadResult(token.segment, mode, result);
     }
 
-    private void stopTimer() {
-        if (timeout != null) main.removeCallbacks(timeout);
-        timeout = null;
+    private void stopTimers() {
+        for (Runnable timeout : timeouts.values()) main.removeCallbacks(timeout);
+        timeouts.clear();
     }
 
     private void setStatus(String message) {

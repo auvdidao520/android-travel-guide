@@ -28,6 +28,29 @@ import java.util.Objects;
 final class ItinerarySaveIdentity {
     private ItinerarySaveIdentity() { }
 
+    /** Save/edit controls as one render must show them. */
+    record Control(String saveLabel, boolean saveEnabled, boolean editVisible) {}
+
+    /**
+     * Control state for the plan whose fingerprint is {@code current},
+     * derived from the save operation itself rather than from a captured
+     * button instance: render() rebuilds the controls (road rows syncing
+     * on return, #251), so a re-render during the write must still show
+     * 保存中 with editing closed, and a re-render after it must show
+     * 已保存. {@code saving} is the fingerprint this instance is writing
+     * now; a merely pending fingerprint from before recreation only
+     * disables save while {@code reconciling} checks the store.
+     */
+    static Control control(String current, String saved, String saving,
+            boolean reconciling, boolean hasDraftRevision) {
+        boolean alreadySaved = current != null && current.equals(saved);
+        boolean inFlight = current != null && current.equals(saving);
+        return new Control(
+            alreadySaved ? "已保存" : inFlight ? "保存中…" : "保存行程",
+            !alreadySaved && !inFlight && !reconciling,
+            hasDraftRevision && !alreadySaved && !inFlight);
+    }
+
     static boolean matches(String preferences, String snapshot, boolean demo, String routeJson,
             String storedPreferences, String storedSnapshot, boolean storedDemo,
             String storedRouteJson, boolean storedRouteEdited) {
