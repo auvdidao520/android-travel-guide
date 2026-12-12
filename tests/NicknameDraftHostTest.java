@@ -29,6 +29,16 @@ public final class NicknameDraftHostTest {
             "first profile render shows the stored value");
         cases++;
 
+        // Issue #345: the same triple restored from saved state after
+        // rotation (no old field) still restores the unsaved text for
+        // the same account, including an edit cleared to empty, and
+        // never submits it.
+        check("写了一半".equals(NicknameDraft.resolve(7, "旧昵称", 7, "旧昵称", "写了一半")),
+            "restored unsaved nickname survives rotation");
+        check("".equals(NicknameDraft.resolve(7, "旧昵称", 7, "旧昵称", "")),
+            "nickname cleared to empty survives rotation");
+        cases++;
+
         // A draft from another account never leaks into this profile.
         check("乙昵称".equals(NicknameDraft.resolve(8, "乙昵称", 7, "旧昵称", "新昵称")),
             "another account's draft is not restored");
