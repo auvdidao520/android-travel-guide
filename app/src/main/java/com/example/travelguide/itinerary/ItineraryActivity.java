@@ -85,6 +85,10 @@ public final class ItineraryActivity extends Activity {
     // Fingerprint of an accepted save whose completion has not been observed by
     // this instance; survives recreation so the new instance can reconcile.
     private String pendingSaveFingerprint;
+    // Fingerprint this instance is writing right now; render() derives the
+    // save/edit controls from it, so a re-render mid-write (road rows
+    // syncing on return) cannot resurrect enabled controls (#251).
+    private String savingFingerprint;
     private boolean reconcilingSave;
     // Identity of this plan's save: minted per independent plan, restored
     // across recreation so a retry dedupes against itself only (#115).
@@ -315,6 +319,7 @@ public final class ItineraryActivity extends Activity {
         error = null;
         savedFingerprint = null;
         pendingSaveFingerprint = null;
+        savingFingerprint = null;
         saveOperationId = null;
         composer.setText("");
         render();
@@ -363,6 +368,7 @@ public final class ItineraryActivity extends Activity {
         taskStage = null;
         savedFingerprint = null;
         pendingSaveFingerprint = null;
+        savingFingerprint = null;
         saveOperationId = java.util.UUID.randomUUID().toString();
         rows = null;
         plannedRoute = null;
@@ -815,18 +821,17 @@ public final class ItineraryActivity extends Activity {
                 plan.addView(stop, stopSpace);
             }
         }
-        boolean alreadySaved = currentFingerprint().equals(savedFingerprint);
-        Button edit = null;
-        if (draftRevision != null && !alreadySaved) {
-            edit = button("在地图上编辑", true);
+        var control = ItinerarySaveIdentity.control(currentFingerprint(),
+            savedFingerprint, savingFingerprint, reconcilingSave, draftRevision != null);
+        if (control.editVisible()) {
+            Button edit = button("在地图上编辑", true);
             edit.setOnClickListener(v -> startActivityForResult(
                 ItineraryRouteActivity.editDraft(this, plannedRoute, draftRevision), EDIT_DRAFT));
             add(plan, edit, 12);
         }
-        Button save = button(alreadySaved ? "已保存" : "保存行程", true);
-        save.setEnabled(!alreadySaved && !reconcilingSave);
-        Button editControl = edit;
-        save.setOnClickListener(v -> saveCurrent(save, editControl));
+        Button save = button(control.saveLabel(), true);
+        save.setEnabled(control.saveEnabled());
+        save.setOnClickListener(v -> saveCurrent());
         add(plan, save, 8);
         replies.addView(plan, planSpace);
         String planState = "rows:" + lastRequest + ":" + rows.hashCode();
@@ -957,9 +962,7 @@ public final class ItineraryActivity extends Activity {
         });
     }
 
-    private void saveCurrent(Button entry, Button edit) {
-        entry.setEnabled(false);
-        if (edit != null) edit.setEnabled(false);
+    private void saveCurrent() {
         long generation = requestGeneration;
         String request = lastRequest;
         String title = currentTitle();
@@ -971,6 +974,8 @@ public final class ItineraryActivity extends Activity {
         if (saveOperationId == null) saveOperationId = java.util.UUID.randomUUID().toString();
         String operationId = saveOperationId;
         pendingSaveFingerprint = fingerprint;
+        savingFingerprint = fingerprint;
+        render();
         historyIo.execute(() -> {
             boolean done = false;
             boolean conflict = false;
@@ -989,19 +994,18 @@ public final class ItineraryActivity extends Activity {
             String message = status;
             runOnUiThread(() -> {
                 if (fingerprint.equals(pendingSaveFingerprint)) pendingSaveFingerprint = null;
+                if (fingerprint.equals(savingFingerprint)) savingFingerprint = null;
                 if (isFinishing() || isDestroyed() || generation != requestGeneration) return;
                 if (saved) {
                     savedFingerprint = fingerprint;
-                    entry.setText("已保存");
-                    entry.setEnabled(false);
-                    if (edit != null) edit.setVisibility(View.GONE);
-                } else {
+                } else if (rotateOperation) {
                     // A conflict means this ID already saved other content;
                     // the next explicit tap is a new save operation.
-                    if (rotateOperation) saveOperationId = java.util.UUID.randomUUID().toString();
-                    entry.setEnabled(true);
-                    if (edit != null) edit.setEnabled(true);
+                    saveOperationId = java.util.UUID.randomUUID().toString();
                 }
+                // Re-render instead of updating the buttons captured at tap
+                // time: they may already have been rebuilt (#251).
+                render();
                 Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
             });
         });
