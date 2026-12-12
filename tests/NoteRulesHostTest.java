@@ -1,5 +1,7 @@
 package com.example.travelguide.notes;
 
+import java.util.List;
+
 /**
  * Regression for issue #477: a note whose title was only full-width
  * spaces (U+3000, from a Chinese IME) with no body and no photo saved
@@ -52,6 +54,37 @@ public final class NoteRulesHostTest {
             "cleaned title drops full-width padding");
         check("".equals(NoteRules.cleaned(IDEOGRAPHIC)),
             "cleaned blank title is empty");
+        cases++;
+
+        // Issue #603: confirming a save that already landed (the
+        // restored pending save replays the same id and content)
+        // must be recognised as unchanged, so the store can leave
+        // updated_at -- the card date and recent order -- alone.
+        // Any real difference is an edit and must still update.
+        check(NoteRules.unchanged("西湖", "正文", "pin-1", "西湖", List.of("a", "b"),
+                "西湖", "正文", "pin-1", "西湖", List.of("a", "b")),
+            "identical replay is unchanged");
+        check(NoteRules.unchanged("西湖", "正文", null, null, List.of(),
+                " 西湖 ", "正文" + IDEOGRAPHIC, null, null, List.of()),
+            "padding-only difference is unchanged (stored form)");
+        check(!NoteRules.unchanged("西湖", "正文", null, null, List.of(),
+                "灵隐寺", "正文", null, null, List.of()),
+            "title edit is a change");
+        check(!NoteRules.unchanged("西湖", "正文", null, null, List.of(),
+                "西湖", "新正文", null, null, List.of()),
+            "body edit is a change");
+        check(!NoteRules.unchanged("西湖", "正文", "pin-1", "西湖", List.of(),
+                "西湖", "正文", "pin-2", "灵隐寺", List.of()),
+            "place edit is a change");
+        check(!NoteRules.unchanged("西湖", "正文", null, null, List.of(),
+                "西湖", "正文", "pin-1", "西湖", List.of()),
+            "adding a place is a change");
+        check(!NoteRules.unchanged("西湖", "正文", null, null, List.of("a", "b"),
+                "西湖", "正文", null, null, List.of("b", "a")),
+            "photo reorder is a change");
+        check(!NoteRules.unchanged("西湖", "正文", null, null, List.of("a"),
+                "西湖", "正文", null, null, List.of("a", "b")),
+            "photo added is a change");
         cases++;
 
         System.out.println("NoteRulesHostTest: " + cases + " cases passed");
