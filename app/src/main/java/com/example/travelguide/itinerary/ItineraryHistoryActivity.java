@@ -37,6 +37,12 @@ public final class ItineraryHistoryActivity extends Activity {
     private static final String LOADED_OLDEST_CREATED_AT = "history_loaded_oldest_created_at";
     private static final String HELD_EXPORT = "history_held_export";
     private static final String HELD_EXPORT_FAILED = "history_held_export_failed";
+    // Transfer outcome mailbox (#424): survives recreation so a
+    // write that settles after rotation still reports to the
+    // restored page instead of the destroyed instance.
+    private static final HistoryTransferMailbox TRANSFER = new HistoryTransferMailbox();
+    private final HistoryTransferMailbox.Listener transferListener =
+        this::deliverTransfer;
     private boolean legacy, importingOrExporting, loadingOlder;
     private List<DeviceItineraryStore.Entry> shown;
     /** Trips older than the oldest shown; -1 while unknown. */
@@ -98,12 +104,18 @@ public final class ItineraryHistoryActivity extends Activity {
         // same confirmed export; the destroyed instance drops its own
         // payload, so the picker still opens at most once (#342).
         if (preparingExport != null) prepareExport(preparingExport.tripId);
+        // A write started by the destroyed instance is still running:
+        // this page must not start a second transfer over it (#424).
+        if (!legacy) importingOrExporting = TRANSFER.inFlight();
     }
 
     @Override protected void onResume() {
         super.onResume();
         exportGate.resumed();
         refresh();
+        // Collect a transfer outcome that settled while this page
+        // was recreated or paused (#424); delivered exactly once.
+        if (!legacy) TRANSFER.attach(transferListener);
         // Back on the history page: a picker/notice held while another
         // trip was open may show now, exactly once (#242).
         if (exportGate.consumeHeldOnResume()) {
@@ -117,6 +129,7 @@ public final class ItineraryHistoryActivity extends Activity {
 
     @Override protected void onPause() {
         exportGate.paused();
+        TRANSFER.detach(transferListener);
         super.onPause();
     }
 
@@ -535,6 +548,7 @@ public final class ItineraryHistoryActivity extends Activity {
 
     private void importCopy(Uri file) {
         importingOrExporting = true;
+        TRANSFER.begin();
         IO.execute(() -> {
             String status;
             boolean imported = false;
@@ -563,6 +577,7 @@ public final class ItineraryHistoryActivity extends Activity {
 
     private void writeExport(Uri file, byte[] payload) {
         importingOrExporting = true;
+        TRANSFER.begin();
         IO.execute(() -> {
             String status;
             try (OutputStream out = getContentResolver().openOutputStream(file, "wt")) {
@@ -577,21 +592,26 @@ public final class ItineraryHistoryActivity extends Activity {
     }
 
     private void finishTransfer(String status, boolean reload) {
-        runOnUiThread(() -> {
-            if (!active()) return;
-            importingOrExporting = false;
-            notifyUser(status);
-            if (reload) {
-                // An import keeps its original date (#200): reload the
+        // Publish through the mailbox (#424): if rotation destroyed
+        // this instance mid-write, the restored page still receives
+        // the real outcome (e.g. the incomplete-file warning)
+        // instead of silence. The write is never repeated.
+        runOnUiThread(() -> TRANSFER.publish(status, reload));
+    }
+
+    private void deliverTransfer(String status, boolean reload) {
+        importingOrExporting = false;
+        notifyUser(status);
+        if (reload) {
+            // An import keeps its original date (#200): reload the
                 // date-ordered first page instead of refreshing from the
-                // loaded-interval anchor, which would hide a trip older
-                // than everything shown behind 「加载更早行程」 even when
-                // the whole history fits one page.
-                shown = null;
-                restoredOldestId = -1;
-                refresh();
-            }
-        });
+            // loaded-interval anchor, which would hide a trip older
+            // than everything shown behind 「加载更早行程」 even when
+            // the whole history fits one page.
+            shown = null;
+            restoredOldestId = -1;
+            refresh();
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
