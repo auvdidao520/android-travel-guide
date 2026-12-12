@@ -39,6 +39,7 @@ public final class ItineraryDetailActivity extends Activity {
     private long id;
     private Boolean scheduled;
     private long loadGeneration;
+    private boolean resumedOnce;
 
     public static Intent open(Activity host, DeviceItineraryStore.Entry entry,
                               boolean legacy, Boolean scheduled) {
@@ -79,6 +80,21 @@ public final class ItineraryDetailActivity extends Activity {
         else render(legacyEntry());
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        // Returning from the map/days page may have saved a changed
+        // route for this same record: re-read it so the title, stop
+        // chain and map entry show the current version, not the one
+        // first opened (#325). The first resume follows onCreate's
+        // load, and legacy records carried in the Intent have no
+        // device record to re-read.
+        if (!resumedOnce) {
+            resumedOnce = true;
+            return;
+        }
+        if (id > 0) loadDeviceTrip();
+    }
+
     private DeviceItineraryStore.Entry legacyEntry() {
         Intent intent = getIntent();
         return new DeviceItineraryStore.Entry(
@@ -94,19 +110,33 @@ public final class ItineraryDetailActivity extends Activity {
         render(null, HistoryDetail.LoadState.LOADING);
         io.execute(() -> {
             DeviceItineraryStore.Entry found = null;
+            Boolean dayScheduled = scheduled;
             boolean failed = false;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 found = store.get(id);
+                // The day-schedule state is part of the current
+                // record too: returning from the days page must not
+                // keep the label from first open (#325). A failed
+                // lookup is unknown, never unscheduled (#225).
+                try {
+                    dayScheduled = ItineraryDayStore.hasSchedule(store, id);
+                } catch (RuntimeException unknown) {
+                    dayScheduled = null;
+                }
             } catch (RuntimeException error) {
                 // A finished-but-failed read is a terminal state with a
                 // retry, never an endless "loading" (#324).
                 failed = true;
             }
             DeviceItineraryStore.Entry entry = found;
+            Boolean currentScheduled = dayScheduled;
             boolean loadFailed = failed;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || generation != loadGeneration) return;
-                if (entry != null) render(entry);
+                if (entry != null) {
+                    scheduled = currentScheduled;
+                    render(entry);
+                }
                 else render(null, loadFailed
                     ? HistoryDetail.LoadState.FAILED
                     : HistoryDetail.LoadState.MISSING);
