@@ -33,6 +33,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 LINKS = (ROOT / 'app/src/main/java/com/example/travelguide/places/SavedPlaceLinks.java').read_text(encoding='utf-8')
+PIN_LABELS = (ROOT / 'app/src/main/java/com/example/travelguide/places/PinLabels.java').read_text(encoding='utf-8')
 NOTES = (ROOT / 'app/src/main/java/com/example/travelguide/notes/TravelNotesActivity.java').read_text(encoding='utf-8')
 WORKFLOW = (ROOT / '.github/workflows/android-itinerary-preview.yml').read_text(encoding='utf-8')
 DOCS = (ROOT / 'docs/travel-notes.md').read_text(encoding='utf-8')
@@ -48,9 +49,12 @@ class SavedPlaceLinks(unittest.TestCase):
         self.assertIn('new NotesStore.Pin(place.id,', body)
 
     def test_long_name_truncated_to_pin_limit(self):
-        self.assertIn('label.length() <= 120', LINKS)
-        self.assertIn('int end = 120;', LINKS)
-        self.assertIn('Character.isHighSurrogate', LINKS)
+        self.assertIn('label.length() <= 120', PIN_LABELS)
+        self.assertIn('int end = 120;', PIN_LABELS)
+        self.assertIn('Character.isHighSurrogate', PIN_LABELS)
+        # Label logic lives in the pure PinLabels (host-tested, #359);
+        # SavedPlaceLinks only delegates, no second implementation.
+        self.assertIn('PinLabels.candidate(place.name, place.address,', LINKS)
 
     def test_no_pin_cap_hides_saved_places(self):
         # Issue #263: the 101st saved place silently vanished from the

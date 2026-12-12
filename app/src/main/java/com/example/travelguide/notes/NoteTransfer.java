@@ -18,6 +18,20 @@ import java.util.UUID;
 
 /** Coordinates the portable note format and private storage, off the UI thread. */
 final class NoteTransfer {
+    /**
+     * The file validated but writing it to this device failed (#361).
+     * Distinct from a malformed file so the UI can advise checking
+     * storage and retrying instead of asking for another file.
+     */
+    static final class SaveFailed extends IOException {
+        SaveFailed(Throwable cause) { super("未能保存到本机。", cause); }
+    }
+
+    /** A photo inside the file is not a supported JPEG: invalid file, not a write failure. */
+    private static final class InvalidPhoto extends IOException {
+        InvalidPhoto(String message) { super(message); }
+    }
+
     private static final long STAGE_MAX_AGE = 24L * 60 * 60 * 1000;
     private final Context app;
 
@@ -38,13 +52,24 @@ final class NoteTransfer {
     }
 
     void importFrom(InputStream input) throws IOException {
+        // Phase one validates the file itself; its failures keep the
+        // plain IOException the UI reports as an invalid file (#361).
         saveReceived(NoteExchange.read(input));
     }
 
     private void saveReceived(NoteExchange.Payload data) throws IOException {
+        // Phase two writes to this device. Anything failing here --
+        // photo staging, the database write -- is a local save
+        // failure, not evidence the file is bad (#361). Photo
+        // decoding still validates file content, so InvalidPhoto
+        // passes through unwrapped.
         try (NotesStore store = new NotesStore(app)) {
             store.saveReceived(data.content, data.place,
                     index -> decode(data.photo(index)));
+        } catch (InvalidPhoto invalid) {
+            throw invalid;
+        } catch (IOException | RuntimeException failed) {
+            throw new SaveFailed(failed);
         }
     }
 
@@ -54,10 +79,10 @@ final class NoteTransfer {
         BitmapFactory.decodeByteArray(photo, 0, photo.length, bounds);
         if (!"image/jpeg".equals(bounds.outMimeType) || bounds.outWidth <= 0 || bounds.outHeight <= 0
                 || Math.max(bounds.outWidth, bounds.outHeight) > NoteExchange.MAX_PHOTO_EDGE) {
-            throw new IOException("游记照片应为不大于 960 像素的 JPEG。");
+            throw new InvalidPhoto("游记照片应为不大于 960 像素的 JPEG。");
         }
         Bitmap decoded = BitmapFactory.decodeByteArray(photo, 0, photo.length);
-        if (decoded == null) throw new IOException("无法读取游记照片。");
+        if (decoded == null) throw new InvalidPhoto("无法读取游记照片。");
         return decoded;
     }
 
