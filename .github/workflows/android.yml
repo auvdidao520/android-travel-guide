@@ -304,6 +304,8 @@ jobs:
             app/src/main/java/com/example/travelguide/places/TravelPinStatus.java \
             tests/TravelPinStatusHostTest.java
           java -cp "$classes" com.example.travelguide.places.TravelPinStatusHostTest
+      - name: Check submitted pin save outcome survives rotation
+        run: python3 tests/test_pin_save_rotation.py
       - name: Check late road result keeps the user camera
         run: |
           classes="$(mktemp -d)"
