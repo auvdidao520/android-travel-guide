@@ -10,8 +10,12 @@ package com.example.travelguide.itinerary;
  *
  * <p>The mailbox outlives the page instance: {@link #publish} hands
  * the outcome to the currently attached page for the same trip, or
- * holds it for that trip's next page to {@link #attach}. Delivery
- * happens exactly once and consuming never re-writes; the draft
+ * holds it for that trip's next page to {@link #attach}. A page
+ * whose read-back has not landed yet refuses the outcome, so the
+ * mailbox keeps holding it across further recreations until a
+ * loaded page can show it (#664) -- {@link #peek} lets a
+ * load-failure page tell the result without consuming it.
+ * Delivery happens exactly once and consuming never re-writes; the draft
  * itself still rides in saved state, so the restored page keeps it
  * and its save button is the retry entry. {@link #inFlight} tells a
  * restored page a save is still settling, so it stays busy instead
@@ -77,6 +81,15 @@ final class ItineraryDaysSaveMailbox {
                 if (held == outcome) held = null;
             }
         }
+    }
+
+    /**
+     * The held outcome for {@code tripId}, without consuming it:
+     * a page that cannot apply it yet (read-back failed or still
+     * in flight) can still tell the user the save result (#664).
+     */
+    synchronized Outcome peek(long tripId) {
+        return held != null && held.tripId == tripId ? held : null;
     }
 
     /**

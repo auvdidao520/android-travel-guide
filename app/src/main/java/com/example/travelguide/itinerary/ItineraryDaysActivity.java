@@ -66,7 +66,6 @@ public final class ItineraryDaysActivity extends Activity {
     private final ItineraryDaysSaveMailbox.Listener saveListener =
         this::handleSaveOutcome;
     private String saveNotice;
-    private ItineraryDaysSaveMailbox.Outcome pendingSaveOutcome;
 
     static Intent open(Activity host, long id) {
         return new Intent(host, ItineraryDaysActivity.class).putExtra(TRIP, id);
@@ -128,8 +127,11 @@ public final class ItineraryDaysActivity extends Activity {
         root.addView(actionsWrap, actionsSpace);
         setContentView(root);
         TravelUi.reveal(actionsWrap, 3 * TravelUi.STAGGER_STEP_MS);
-        // Take any save outcome held from the destroyed page (#496);
-        // it is applied once this page's load lands.
+        // Register for any save outcome held from the destroyed
+        // page (#496). This page has not read the trip back yet,
+        // so handleSaveOutcome refuses it for now and the mailbox
+        // keeps holding it -- across another rotation too (#664) --
+        // until the load below lands and re-attaches.
         SAVE_MAILBOX.attach(saveListener);
         load(state);
     }
@@ -154,16 +156,20 @@ public final class ItineraryDaysActivity extends Activity {
                 if (outcome == ItineraryDaysLoad.Outcome.TRANSIENT_FAILURE) {
                     showLoadRetry();
                     // A settled save's result (#496) is told even on
-                    // the failure page; it stays pending for the
-                    // retry's successful load to apply.
-                    if (pendingSaveOutcome != null)
-                        status.setText(pendingSaveOutcome.message
+                    // the failure page; peeked, not consumed, so it
+                    // stays held for the retry's successful load to
+                    // apply, and survives another rotation (#664).
+                    ItineraryDaysSaveMailbox.Outcome pending =
+                        SAVE_MAILBOX.peek(id);
+                    if (pending != null)
+                        status.setText(pending.message
                             + "读取行程时出错，可在本页重试。");
                     return;
                 }
                 if (state == null) {
-                    status.setText((pendingSaveOutcome != null
-                        ? pendingSaveOutcome.message : "")
+                    ItineraryDaysSaveMailbox.Outcome pending =
+                        SAVE_MAILBOX.peek(id);
+                    status.setText((pending != null ? pending.message : "")
                         + "这条记录目前无法分天；仍可查看原始历史。");
                     return;
                 }
@@ -208,12 +214,11 @@ public final class ItineraryDaysActivity extends Activity {
                 if (SAVE_MAILBOX.inFlight(id)) busy = true;
                 render();
                 if (edit != null) editDay(edit.index, edit, pickerDate);
-                if (pendingSaveOutcome != null) {
-                    ItineraryDaysSaveMailbox.Outcome saveOutcome =
-                        pendingSaveOutcome;
-                    pendingSaveOutcome = null;
-                    handleSaveOutcome(saveOutcome);
-                }
+                // Read-back landed: take any save outcome the
+                // mailbox held while this page (or a destroyed
+                // predecessor) could not show it yet (#496, #664).
+                // Delivered exactly once here; nothing re-writes.
+                SAVE_MAILBOX.attach(saveListener);
             });
         });
     }
@@ -575,11 +580,13 @@ public final class ItineraryDaysActivity extends Activity {
      */
     private boolean handleSaveOutcome(ItineraryDaysSaveMailbox.Outcome outcome) {
         if (outcome.tripId != id) return false;
-        if (original == null) {
-            // Load has not landed yet; applied in its completion.
-            pendingSaveOutcome = outcome;
-            return true;
-        }
+        // Not read back yet: refuse, so the mailbox keeps holding
+        // the outcome instead of this instance field-keeping it --
+        // a second rotation before read-back used to drop the
+        // failure reason while the draft survived (#664). The
+        // load's completion re-attaches and it is delivered then,
+        // once, to a page for this same trip; never re-written.
+        if (original == null) return false;
         busy = false;
         if (outcome.success && dirty()
                 && draft.json().equals(outcome.draftJson)

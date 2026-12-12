@@ -88,6 +88,48 @@ public final class ItineraryDaysSaveMailboxHostTest {
         check(seen[0] == null, "self-settled save holds no outcome");
         cases++;
 
+        // Issue #664: the outcome reaches the first recreated page
+        // before its trip read-back lands, so that page cannot show
+        // or apply it yet. It must not consume the outcome into an
+        // instance field: a second rotation before read-back would
+        // lose the failure reason while the draft survives. The
+        // mailbox keeps holding it (peekable for the failure page's
+        // message, without consuming) until a loaded page for the
+        // same trip takes it exactly once.
+        mailbox.begin(7, "draft-e");
+        // First recreation attached, read-back still in flight: it
+        // refuses the outcome when it settles, so it stays held.
+        mailbox.attach(outcome -> false);
+        mailbox.publish(outcome(7, false, "有站点刚标记为到访，不能保存本次移动。"));
+        check(mailbox.peek(7) != null
+                && "有站点刚标记为到访，不能保存本次移动。".equals(
+                    mailbox.peek(7).message),
+            "issue 664: unshown outcome stays held and peekable");
+        check(mailbox.peek(8) == null,
+            "issue 664: another trip cannot peek the outcome");
+        cases++;
+        // Second rotation, still not read back: still not taken,
+        // and peeking did not consume it.
+        mailbox.attach(outcome -> false);
+        check(mailbox.peek(7) != null,
+            "issue 664: outcome survives the second recreation unshown");
+        cases++;
+        // Read-back lands on the surviving page: delivered once.
+        seen[0] = null;
+        mailbox.attach(outcome -> {
+            if (outcome.tripId != 7) return false;
+            seen[0] = outcome.message;
+            return true;
+        });
+        check("有站点刚标记为到访，不能保存本次移动。".equals(seen[0]),
+            "issue 664: loaded page finally receives the failure reason");
+        check(mailbox.peek(7) == null,
+            "issue 664: delivered outcome is no longer held");
+        seen[0] = null;
+        mailbox.attach(outcome -> { seen[0] = outcome.message; return true; });
+        check(seen[0] == null, "issue 664: outcome still delivered exactly once");
+        cases++;
+
         System.out.println("ItineraryDaysSaveMailboxHostTest: "
             + cases + " cases passed");
     }

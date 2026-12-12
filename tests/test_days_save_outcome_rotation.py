@@ -44,5 +44,23 @@ class DaysSaveOutcomeRotation(unittest.TestCase):
                       'not replaced by the generic draft hint')
 
 
+    def test_unshown_outcome_not_consumed_before_readback(self):
+        # Issue #664: an outcome arriving before this page's
+        # read-back lands must stay in the mailbox, not move into
+        # an instance field a second rotation would drop.
+        handle = method(r'private boolean handleSaveOutcome\(.*?\n    \}')
+        self.assertIn('if (original == null) return false;', handle,
+                      'not-yet-loaded page does not consume the outcome')
+        self.assertNotIn('pendingSaveOutcome', DAYS,
+                         'no instance field holds the unshown outcome')
+        self.assertIn('SAVE_MAILBOX.peek(id)', DAYS,
+                      'load-failure page can still tell the save result')
+        load = method(r'private void load\(Bundle restored\) \{.*?'
+                      r'\n    /\*\*\n     \* Transient read failure')
+        self.assertGreaterEqual(load.count('SAVE_MAILBOX.attach('), 1,
+                                'successful read-back re-attaches so the '
+                                'held outcome is delivered then')
+
+
 if __name__ == '__main__':
     unittest.main()
