@@ -380,6 +380,13 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/ReplacementLabels.java \
             tests/ReplacementLabelsHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.ReplacementLabelsHostTest
+      - name: Check orphan photo prune keeps restored draft photos
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/OrphanPhotoPrune.java \
+            tests/OrphanPhotoPruneHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.OrphanPhotoPruneHostTest
       - name: Check itinerary export reads one snapshot
         run: python3 tests/test_itinerary_export_snapshot.py
       - name: Check direct note open failure reloads the list
@@ -389,5 +396,12 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/NoteRules.java \
             tests/NoteOpenRecoveryHostTest.java
           java -cp "$classes" com.example.travelguide.notes.NoteOpenRecoveryHostTest
+      - name: Check held export picker waits for history page
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/HistoryExportGate.java \
+            tests/HistoryExportGateHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.HistoryExportGateHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

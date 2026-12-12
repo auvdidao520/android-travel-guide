@@ -114,13 +114,22 @@ public final class ProfilePreview {
     }
 
     public static Row history(long id, String title, String dateLabel, boolean demo,
-                              String snapshot, String preferences) {
+                              String snapshot, String preferences, boolean routeEdited) {
         String summary = dateLabel + (demo ? " · 本地示例" : "");
+        String currentTitle = fallback(title, "未命名行程").replace(" · ", " → ");
         String detail = text(snapshot);
+        if (routeEdited) {
+            // The title/route were updated by a history edit but the
+            // snapshot is still the original plan (#253): show the
+            // current stops first and label the snapshot as the original
+            // arrangement, as the map detail does, so a replaced stop is
+            // never presented as part of the current route.
+            detail = "当前站点：" + currentTitle
+                + "\n\n原始安排（不随手动编辑更新）：\n" + detail;
+        }
         if (preferences != null && !preferences.trim().isEmpty())
             detail += "\n\n偏好：" + preferences.trim();
-        return new Row(Long.toString(id),
-            fallback(title, "未命名行程").replace(" · ", " → "), summary, detail);
+        return new Row(Long.toString(id), currentTitle, summary, detail);
     }
 
     public static Row saved(String id, String name, String category,
