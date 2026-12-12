@@ -200,7 +200,9 @@ public final class ItineraryRouteActivity extends Activity {
         actions.setPadding(dp(8), dp(8), dp(8), dp(8));
         nextStop = button("规划去下一站", v -> {
             if (saving || dirty() || visited == null) return;
-            ItineraryRoute.Stop next = new ItineraryVisitProgress(progressOrder(), visited).next;
+            java.util.List<ItineraryRoute.Stop> order = progressOrder();
+            if (order == null) return;
+            ItineraryRoute.Stop next = new ItineraryVisitProgress(order, visited).next;
             if (next != null) chooseDirections(next);
         });
         nextStop.setVisibility(View.GONE);
@@ -228,9 +230,16 @@ public final class ItineraryRouteActivity extends Activity {
         }
     }
 
-    /** Order the next stop is picked in: saved day schedule, else route order. */
+    /**
+     * Order the next stop is picked in: saved day schedule, else route
+     * order. Null when a layout exists but could not be read back —
+     * progress is then unknown and no next stop is offered, rather
+     * than falling back to a possibly cross-day route order (#224).
+     * {@code readOnly} carries the fail-closed scheduled flag.
+     */
     private java.util.List<ItineraryRoute.Stop> progressOrder() {
-        return scheduleOrder != null ? scheduleOrder : entry.route.stops();
+        return ItineraryVisitProgress.order(readOnly, scheduleOrder,
+            entry == null ? null : entry.route.stops());
     }
 
     private void load(Bundle state) {
@@ -252,7 +261,15 @@ public final class ItineraryRouteActivity extends Activity {
                         // A layout that cannot be read must not fall back
                         // to route order and send the user to a later
                         // day's stop: progress stays unknown instead.
-                        ItineraryDayStore.State layout = ItineraryDayStore.load(store, id);
+                        ItineraryDayStore.State layout;
+                        try {
+                            layout = ItineraryDayStore.load(store, id);
+                        } catch (RuntimeException unreadable) {
+                            // Known to be scheduled, order unknown: the
+                            // visits already read must not be judged in
+                            // route order (#224).
+                            layout = null;
+                        }
                         if (layout == null) read = null;
                         else {
                             order = layout.days.orderedStops(found.route);
@@ -305,8 +322,9 @@ public final class ItineraryRouteActivity extends Activity {
             : dirty || entry.routeEdited ? "原始安排时间不会随手动编辑更新。" : "可调整顺序或从本机收藏替换一站。");
         save.setVisibility(readOnly ? View.GONE : View.VISIBLE);
         save.setEnabled(dirty && !saving && !readOnly);
-        ItineraryVisitProgress progress = visited == null ? null
-            : new ItineraryVisitProgress(progressOrder(), visited);
+        java.util.List<ItineraryRoute.Stop> order = progressOrder();
+        ItineraryVisitProgress progress = visited == null || order == null ? null
+            : new ItineraryVisitProgress(order, visited);
         if (originalDraft == null) renderProgress(progress, dirty);
         rows.removeAllViews();
         // One leg list for the timeline, the query panel and the map:
@@ -517,13 +535,13 @@ public final class ItineraryRouteActivity extends Activity {
         if (saving || readOnly || route == null) return;
         ItineraryRoute before = route;
         io.execute(() -> {
-            List<ItineraryRoute.Stop> choices = new ArrayList<>();
+            List<SavedPlaceLinks.Replacement> choices = new ArrayList<>();
             boolean failed = false;
             try {
-                for (ItineraryRoute.Stop candidate : SavedPlaceLinks.forItinerary(this)) {
+                for (SavedPlaceLinks.Replacement candidate : SavedPlaceLinks.forReplacement(this)) {
                     boolean present = false;
                     for (ItineraryRoute.Stop stop : before.stops()) {
-                        if (stop.id.equals(candidate.id)) { present = true; break; }
+                        if (stop.id.equals(candidate.stop.id)) { present = true; break; }
                     }
                     if (!present) choices.add(candidate);
                 }
@@ -535,11 +553,19 @@ public final class ItineraryRouteActivity extends Activity {
                     status.setText(readFailed ? "暂时无法读取本机收藏。" : "先收藏一个不在此行程中的真实地图地点。");
                     return;
                 }
-                String[] names = new String[choices.size()];
-                for (int i = 0; i < choices.size(); i++) names[i] = choices.get(i).name;
+                // Same-name收藏 must be tellable apart (#229): labels
+                // add address/coordinates; submission keeps the
+                // original stop id and coordinates.
+                List<ReplacementLabels.Candidate> labelled = new ArrayList<>();
+                for (SavedPlaceLinks.Replacement choice : choices) {
+                    labelled.add(new ReplacementLabels.Candidate(choice.stop.name,
+                            choice.address, choice.stop.longitude, choice.stop.latitude));
+                }
+                String[] names = ReplacementLabels.of(labelled).toArray(new String[0]);
                 new AlertDialog.Builder(this).setTitle("从本机收藏替换")
                     .setItems(names, (dialog, picked) -> {
-                        if (!saving && route == before) change(before.replace(index, choices.get(picked)));
+                        if (!saving && route == before)
+                            change(before.replace(index, choices.get(picked).stop));
                     }).setNegativeButton("取消", null).show();
             });
         });

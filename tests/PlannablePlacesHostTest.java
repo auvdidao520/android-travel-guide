@@ -92,6 +92,50 @@ public final class PlannablePlacesHostTest {
         equal(List.of("甲地", "乙地", "丙地"), blanks.names());
         equal(0, blanks.excludedNoCoordinate());
 
+        // Issue #250: re-picking exactly the same three places (same IDs,
+        // names, order and coordinate route) must reuse the existing
+        // conversation instead of clearing its draft and unsent input.
+        // Any real change -- order, a replaced stop, moved coordinates --
+        // is a new selection.
+        var currentNames = List.of("西湖", "灵隐寺", "龙井村");
+        var currentIds = List.of("A", "B", "C");
+        String route = "[{\"id\":\"A\"},{\"id\":\"B\"},{\"id\":\"C\"}]";
+        equal(true, PlaceSelection.sameSelection(currentNames, currentIds, route,
+            PlaceSelection.normalize(currentNames, currentIds, 3), route));
+        equal(false, PlaceSelection.sameSelection(currentNames, currentIds, route,
+            PlaceSelection.normalize(List.of("灵隐寺", "西湖", "龙井村"),
+                List.of("B", "A", "C"), 3), route));
+        equal(false, PlaceSelection.sameSelection(currentNames, currentIds, route,
+            PlaceSelection.normalize(List.of("西湖", "灵隐寺", "九溪"),
+                List.of("A", "B", "D"), 3), route));
+        equal(false, PlaceSelection.sameSelection(currentNames, currentIds, route,
+            PlaceSelection.normalize(currentNames, currentIds, 3),
+            "[{\"id\":\"A\",\"latitude\":1},{\"id\":\"B\"},{\"id\":\"C\"}]"));
+        equal(false, PlaceSelection.sameSelection(currentNames, currentIds, route,
+            PlaceSelection.normalize(currentNames, null, 3), route));
+        equal(false, PlaceSelection.sameSelection(List.of(), null, null,
+            PlaceSelection.normalize(currentNames, currentIds, 3), route));
+
+        // Issue #241: two places checked in the picker, then rotation.
+        // The unsubmitted selection is restored by place ID when the
+        // picker reopens over the same candidates, so checking the third
+        // place completes the 3 instead of starting over. IDs no longer
+        // offered are dropped, duplicates collapse, and the cap of 3
+        // still holds for a restored selection.
+        equal(List.of(0, 1),
+            PlaceSelection.restoredChosen(List.of("A", "B", "C"), List.of("A", "B")));
+        equal(List.of(2, 0),
+            PlaceSelection.restoredChosen(List.of("A", "B", "C"), List.of("C", "A")));
+        equal(List.of(1),
+            PlaceSelection.restoredChosen(List.of("A", "B", "C"), List.of("gone", "B", "B")));
+        equal(List.of(0, 1, 2),
+            PlaceSelection.restoredChosen(List.of("A", "B", "C", "D"),
+                List.of("A", "B", "C", "D")));
+        equal(List.of(),
+            PlaceSelection.restoredChosen(List.of("A", "B", "C"), List.of()));
+        equal(List.of(),
+            PlaceSelection.restoredChosen(List.of("A", "B", "C"), null));
+
         System.out.println("PASS_PLANNABLE_PLACES " + assertions + " assertions");
     }
 

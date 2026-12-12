@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.widget.Toast;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.text.InputFilter;
 import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -94,8 +93,16 @@ public final class ItineraryActivity extends Activity {
     // across recreation so a retry dedupes against itself only (#115).
     private String saveOperationId;
 
+    /**
+     * @param pickerSelection host-owned unsubmitted selection (place IDs),
+     *        kept in the host's saved state so rotation does not lose the
+     *        places already checked (#241). The dialog updates it on every
+     *        toggle and clears it on cancel/submit; it never starts a plan
+     *        by itself. May be null for a throwaway selection.
+     */
     public static void chooseFrom(Activity from, List<String> names, List<String> ids,
-            List<String> addresses, List<ItineraryRoute.Stop> coordinateCandidates) {
+            List<String> addresses, List<ItineraryRoute.Stop> coordinateCandidates,
+            ArrayList<String> pickerSelection) {
         // Only places with a usable coordinate stop may be picked: a
         // coordinate-less result stays in the ordinary list but is not
         // offered here, instead of filling a slot and failing at submit
@@ -132,29 +139,47 @@ public final class ItineraryActivity extends Activity {
                 .show();
             return;
         }
-        LinkedHashSet<Integer> chosen = new LinkedHashSet<>();
+        // Restore the unsubmitted checks by place ID (#241) and prune the
+        // host's list to what is actually offered now, so a stale ID from
+        // an earlier list cannot ride along into a later picker.
+        LinkedHashSet<Integer> chosen = new LinkedHashSet<>(
+            PlaceSelection.restoredChosen(originals, pickerSelection));
+        if (pickerSelection != null) {
+            pickerSelection.clear();
+            for (int index : chosen) pickerSelection.add(originals.get(index));
+        }
+        boolean[] checkedRows = new boolean[labels.size()];
+        for (int index : chosen) checkedRows[index] = true;
         AlertDialog dialog = new AlertDialog.Builder(from)
             .setTitle(plannable.excludedNoCoordinate() > 0
                 ? "选择 3 个地点（已隐藏 " + plannable.excludedNoCoordinate() + " 个无坐标地点）"
                 : "选择 3 个地点")
-            .setMultiChoiceItems(labels.toArray(new String[0]), null, (d, index, checked) -> {
+            .setMultiChoiceItems(labels.toArray(new String[0]), checkedRows,
+                    (d, index, checked) -> {
                 AlertDialog shown = (AlertDialog) d;
                 if (!checked) chosen.remove(index);
                 else if (chosen.size() < 3) chosen.add(index);
                 else shown.getListView().setItemChecked(index, false);
+                if (pickerSelection != null) {
+                    pickerSelection.clear();
+                    for (int kept : chosen) pickerSelection.add(originals.get(kept));
+                }
                 shown.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(chosen.size() == 3);
             })
-            .setNegativeButton("取消", null)
+            .setNegativeButton("取消", (d, w) -> {
+                if (pickerSelection != null) pickerSelection.clear();
+            })
             .setPositiveButton("去排行程", (d, w) -> {
                 ArrayList<String> picked = new ArrayList<>(), pickedIds = new ArrayList<>();
                 for (int index : chosen) {
                     picked.add(options.get(index));
                     pickedIds.add(originals.get(index));
                 }
+                if (pickerSelection != null) pickerSelection.clear();
                 from.startActivity(chatIntent(from, picked, pickedIds, coordinateCandidates));
             }).create();
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(chosen.size() == 3);
     }
 
     // Reuse the existing chat page when there is one; the explicit PLACES
@@ -222,7 +247,10 @@ public final class ItineraryActivity extends Activity {
         composer.setHintTextColor(MUTED);
         composer.setSingleLine(true);
         composer.setImeOptions(EditorInfo.IME_ACTION_SEND);
-        composer.setFilters(new InputFilter[]{new InputFilter.LengthFilter(120)});
+        // No LengthFilter: it would silently cut a pasted preference at
+        // 120 characters even though the draft entries accept 240 (#213).
+        // submit() checks the receiving entry's limit and asks the user
+        // to trim instead of dropping the tail without a word.
         composer.setPadding(dp(16), dp(10), dp(16), dp(10));
         composer.setBackground(TravelUi.outline(this, 0x99ffffff, 16));
         composer.setMinimumHeight(dp(52));
@@ -271,6 +299,17 @@ public final class ItineraryActivity extends Activity {
             composer.setText(state.getString(DRAFT, ""));
         }
         Object retained = getLastNonConfigurationInstance();
+        boolean resumingReceipt = retained instanceof AsyncMapDraft && lastRequest != null
+                && lastRequest.equals(((AsyncMapDraft) retained).goal)
+            || retained instanceof AsyncPlanTrip && lastRequest != null
+                && lastRequest.equals(((AsyncPlanTrip) retained).goal);
+        if (resumingReceipt && lastRequest.equals(composer.getText().toString())) {
+            // Rotation in the same process: the original receipt resumes,
+            // so the retry copy saved against process death (#237) must
+            // not sit in the composer ready to resend. A different draft
+            // the user typed meanwhile is kept.
+            composer.setText("");
+        }
         if (retained instanceof AsyncMapDraft && lastRequest != null
                 && lastRequest.equals(((AsyncMapDraft) retained).goal)) {
             resumeDraftReceipt((AsyncMapDraft) retained);
@@ -295,12 +334,22 @@ public final class ItineraryActivity extends Activity {
         // conversation exactly as it was. Only an explicit new selection
         // from the map/list replaces the places.
         if (!intent.hasExtra(PLACES)) return;
+        var selection = PlaceSelection.normalize(intent.getStringArrayListExtra(PLACES),
+            intent.getStringArrayListExtra(IDS), 3);
+        // Re-picking exactly the same places (IDs, coordinates, order)
+        // re-enters this conversation; it must not discard the draft,
+        // messages or unsent input (#250). Only a real change below
+        // starts a new draft.
+        if (PlaceSelection.sameSelection(places, originalIds,
+                selectedRoute == null ? null : selectedRoute.toJson(),
+                selection, intent.getStringExtra(SELECTED_ROUTE))) {
+            setIntent(intent);
+            return;
+        }
         cancelPlanWork();
         // The new selection supersedes any unconsumed preview from the old one.
         TripMapPreview.clear();
         setIntent(intent);
-        var selection = PlaceSelection.normalize(intent.getStringArrayListExtra(PLACES),
-            intent.getStringArrayListExtra(IDS), 3);
         places = selection.names();
         originalIds = selection.ids();
         selectedRoute = ItineraryRoute.parse(intent.getStringExtra(SELECTED_ROUTE));
@@ -338,8 +387,12 @@ public final class ItineraryActivity extends Activity {
             ? "此设备已无法继续查询上次回执，未重新发送。"
             : loading ? "请求已中断，请重试。" : error);
         String input = composer.getText().toString();
-        state.putString(DRAFT, loading && asyncDraft == null && asyncPlan == null
-            && input.isEmpty() ? lastRequest : input);
+        // Any in-flight request (sync or async ticket) with nothing new
+        // typed: the original preference is the manual-retry text if the
+        // process dies and the receipt can no longer be checked (#237).
+        // A newer draft the user typed meanwhile still wins, and the
+        // receipt itself is never persisted or resent.
+        state.putString(DRAFT, loading && input.isEmpty() ? lastRequest : input);
         super.onSaveInstanceState(state);
     }
 
@@ -355,6 +408,12 @@ public final class ItineraryActivity extends Activity {
         }
         if (!hasPlannerEndpoint()) {
             composer.setError("未连接行程服务，暂时无法生成行程。");
+            return;
+        }
+        int limit = PlannerEntry.decide(
+            draftEndpoint, mapDraftEndpoint, BuildConfig.OVSA_ASYNC_MAP_DRAFT).preferenceLimit();
+        if (text.length() > limit) {
+            composer.setError("偏好最多 " + limit + " 字，请删减后再发送。");
             return;
         }
         requestPlan(text);
@@ -672,7 +731,10 @@ public final class ItineraryActivity extends Activity {
         // The map gets the same edited route (#123): changed legs lose their
         // old-direction road at once and are re-queried when the map shows
         // them. Cancelling returns above, leaving the drawn trip untouched.
-        TripMapPreview.publishEdited(edit);
+        // The edit entry only exists for a confirmed draft (draftRevision),
+        // so after process death the restored stops still reach the map
+        // even though the in-process preview is gone (#238).
+        TripMapPreview.publishEdited(edit, draftRevision != null);
         // Changed legs now show their pending road state in the session
         // too, not only on the map (#162).
         syncRoadRows();

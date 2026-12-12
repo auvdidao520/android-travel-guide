@@ -42,6 +42,9 @@ public final class PlacesMapActivity extends Activity {
     private View consentWrap;
     private boolean resumed;
     private ArrayList<String> names, labels, ids;
+    private static final String STATE_PICKER_SELECTION = "places_map_picker_selection";
+    // Unsubmitted picker checks (place IDs), saved across recreation (#241).
+    private final ArrayList<String> pickerSelection = new ArrayList<>();
     private double[] coords;
 
     /**
@@ -83,6 +86,11 @@ public final class PlacesMapActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null) {
+            ArrayList<String> restoredSelection =
+                state.getStringArrayList(STATE_PICKER_SELECTION);
+            if (restoredSelection != null) pickerSelection.addAll(restoredSelection);
+        }
         names = getIntent().getStringArrayListExtra("names");
         labels = getIntent().getStringArrayListExtra("labels");
         ids = getIntent().getStringArrayListExtra("ids");
@@ -136,7 +144,8 @@ public final class PlacesMapActivity extends Activity {
         actions.addView(external, new LinearLayout.LayoutParams(0, -2, 1));
         Button itinerary = glassPill("AI 行程", TravelUi.BLUE,
             // labels already carries each place's address (marker snippet).
-            v -> ItineraryActivity.chooseFrom(this, names, ids, labels, routeCandidates()));
+            v -> ItineraryActivity.chooseFrom(this, names, ids, labels, routeCandidates(),
+                    pickerSelection));
         itinerary.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         LinearLayout.LayoutParams itineraryParams = new LinearLayout.LayoutParams(-2, -2);
         itineraryParams.leftMargin = dp(10);
@@ -307,6 +316,7 @@ public final class PlacesMapActivity extends Activity {
     @Override protected void onResume() { super.onResume(); resumed = true; if (mapView != null) mapView.onResume(); }
     @Override protected void onPause() { resumed = false; if (mapView != null) mapView.onPause(); super.onPause(); }
     @Override protected void onSaveInstanceState(Bundle state) {
+        state.putStringArrayList(STATE_PICKER_SELECTION, new ArrayList<>(pickerSelection));
         super.onSaveInstanceState(state);
         if (mapView != null) {
             mapView.onSaveInstanceState(state);

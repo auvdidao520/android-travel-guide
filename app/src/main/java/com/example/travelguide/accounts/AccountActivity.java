@@ -36,6 +36,9 @@ public final class AccountActivity extends Activity {
     private static final String TAG = "TravelAccount";
     private static final int CHOOSE_AVATAR = 207;
     private static final String CHOOSER_ACCOUNT = "chooser_account";
+    private static final String GUEST_REGISTRATION = "guest_registration";
+    private static final String GUEST_USERNAME = "guest_username";
+    private static final String GUEST_NICKNAME = "guest_nickname";
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private AccountStore store;
@@ -45,12 +48,25 @@ public final class AccountActivity extends Activity {
     private boolean busy;
     private boolean showingGuest;
     private String enteredKind;
+    // Unsaved guest-form state (#215): mode plus non-sensitive inputs,
+    // restored after recreation; the password is never kept here.
+    private GuestDraft guestDraft = GuestDraft.of(false, null, null);
+    private EditText guestUsername;
+    private EditText guestNickname;
+    // Profile nickname field as last rendered (#216), so a re-render
+    // after saving an avatar can keep an unsaved nickname edit.
+    private EditText nicknameField;
+    private long nicknameAccountId = -1;
+    private String nicknameSaved;
 
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
         store = new AccountStore(this);
         if (savedState != null) {
             chooserAccount = savedState.getLong(CHOOSER_ACCOUNT, -1);
+            guestDraft = GuestDraft.of(savedState.getBoolean(GUEST_REGISTRATION),
+                    savedState.getString(GUEST_USERNAME),
+                    savedState.getString(GUEST_NICKNAME));
         }
 
         ScrollView scroll = new ScrollView(this);
@@ -78,7 +94,20 @@ public final class AccountActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putLong(CHOOSER_ACCOUNT, chooserAccount);
+        captureGuestDraft();
+        out.putBoolean(GUEST_REGISTRATION, guestDraft.registration);
+        out.putString(GUEST_USERNAME, guestDraft.username);
+        out.putString(GUEST_NICKNAME, guestDraft.nickname);
         super.onSaveInstanceState(out);
+    }
+
+    /** Snapshot the visible guest form (never the password) for restore. */
+    private void captureGuestDraft() {
+        if (!showingGuest || guestUsername == null) return;
+        guestDraft = GuestDraft.of(guestDraft.registration,
+                guestUsername.getText().toString(),
+                guestNickname == null ? guestDraft.nickname
+                        : guestNickname.getText().toString());
     }
 
     @Override protected void onDestroy() {
@@ -89,6 +118,10 @@ public final class AccountActivity extends Activity {
 
     private void showGuest(boolean registration) {
         showingGuest = true;
+        guestDraft = GuestDraft.of(registration, guestDraft.username, guestDraft.nickname);
+        nicknameField = null;
+        nicknameAccountId = -1;
+        nicknameSaved = null;
         page.removeAllViews();
         hero(registration ? "注册本机账号" : "登录本机账号");
         form = TravelUi.card(this);
@@ -99,6 +132,10 @@ public final class AccountActivity extends Activity {
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 128);
         EditText nickname = registration
                 ? field("昵称（可选）", InputType.TYPE_CLASS_TEXT, 48) : null;
+        guestUsername = username;
+        guestNickname = nickname;
+        username.setText(guestDraft.username);
+        if (nickname != null) nickname.setText(guestDraft.nickname);
 
         addButton(registration ? "注册并登录" : "登录", true, v -> {
             if (busy) return;
@@ -121,7 +158,9 @@ public final class AccountActivity extends Activity {
             }, null);
         });
         addButton(registration ? "返回登录" : "还没有账号？注册", false, v -> {
-            if (!busy) showGuest(!registration);
+            if (busy) return;
+            captureGuestDraft();
+            showGuest(!registration);
         });
         enterPage(registration ? "register" : "login");
     }
@@ -129,6 +168,11 @@ public final class AccountActivity extends Activity {
     private void showProfile(AccountStore.Account account, Bitmap avatar,
                              boolean avatarFailed) {
         showingGuest = false;
+        // Signed in: the guest draft has served its purpose, so a later
+        // logout returns to a blank login, not the old registration.
+        guestDraft = GuestDraft.of(false, null, null);
+        guestUsername = null;
+        guestNickname = null;
         page.removeAllViews();
         hero("我的");
         LinearLayout entries = TravelUi.card(this);
@@ -159,7 +203,12 @@ public final class AccountActivity extends Activity {
         addButton("选择头像", false, v -> pickAvatar(account.id));
         addText("账号：" + account.username, 15);
         EditText nickname = field("昵称", InputType.TYPE_CLASS_TEXT, 48);
-        nickname.setText(account.nickname);
+        nickname.setText(NicknameDraft.resolve(account.id, account.nickname,
+                nicknameAccountId, nicknameSaved,
+                nicknameField == null ? null : nicknameField.getText().toString()));
+        nicknameField = nickname;
+        nicknameAccountId = account.id;
+        nicknameSaved = account.nickname;
         addButton("保存昵称", true, v -> {
             String input = nickname.getText().toString();
             submit(() -> store.updateNickname(account.id, input), "昵称已保存。");
@@ -262,9 +311,12 @@ public final class AccountActivity extends Activity {
                 }
                 if (current != null) {
                     showProfile(current, currentAvatar, currentAvatarFailed);
-                } else if (!workFailed && !profileRefreshFailed || !showingGuest) {
-                    // Keep registration fields when a validation error occurs.
-                    showGuest(false);
+                } else if ((!workFailed && !profileRefreshFailed) || !showingGuest) {
+                    // Keep registration fields when a validation error
+                    // occurs; otherwise reopen the form the user was on,
+                    // including a registration restored after recreation.
+                    captureGuestDraft();
+                    showGuest(guestDraft.registration);
                 }
                 busy = pending > 0;
                 setControlsEnabled(!busy);

@@ -203,6 +203,13 @@ public final class ItineraryDaysHostTest {
         check(RouteEstimate.timelineLegs(List.of()).isEmpty()
             && RouteEstimate.timelineLegs(null).isEmpty(),
             "issue 222: unreadable layout shows no timeline leg");
+        // Issue #265: same month/day in different years must not render
+        // identically in the picker result or the day title.
+        check(ItineraryDays.dateLabel(LocalDate.of(2026, 12, 12)).equals("2026年12月12日"),
+            "issue 265: date label keeps the year");
+        check(!ItineraryDays.dateLabel(LocalDate.of(2026, 12, 12))
+                .equals(ItineraryDays.dateLabel(LocalDate.of(2027, 12, 12))),
+            "issue 265: different years differ");
         System.out.println("PASS_ITINERARY_DAYS " + checks + " assertions");
     }
 }

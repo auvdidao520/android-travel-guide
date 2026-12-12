@@ -58,6 +58,7 @@ public final class PlacesActivity extends Activity {
     private static final String STATE_COMMITTED_KEYWORD = "places_committed_keyword";
     private static final String STATE_COMMITTED_CATEGORY = "places_committed_category";
     private static final String STATE_SAVED = "places_saved";
+    private static final String STATE_PICKER_SELECTION = "places_picker_selection";
     private Future<?> query;
     private Future<?> photoQuery;
     private boolean saved;
@@ -66,11 +67,14 @@ public final class PlacesActivity extends Activity {
     private View controlsWrap;
     private EditText city, keyword;
     private TextView status;
-    private Button mapButton, searchButton, savedButton;
+    private Button mapButton, searchButton, savedButton, itineraryButton;
     private LinearLayout suggestions;
     private static final String SEARCH_PREFS = "place_search";
     private static final String SEARCH_HISTORY = "history";
     private Button[] categoryButtons;
+    // Unsubmitted picker checks (place IDs), saved across recreation so
+    // rotation does not make the user re-check places (#241).
+    private final ArrayList<String> pickerSelection = new ArrayList<>();
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -98,6 +102,11 @@ public final class PlacesActivity extends Activity {
         try { category = PoiSearch.Category.valueOf(pageState.category); }
         catch (IllegalArgumentException ignored) { category = PoiSearch.Category.SIGHT; }
         saved = pageState.saved;
+        if (state != null) {
+            ArrayList<String> restoredSelection =
+                state.getStringArrayList(STATE_PICKER_SELECTION);
+            if (restoredSelection != null) pickerSelection.addAll(restoredSelection);
+        }
         store = new PlaceStore(getApplicationContext(), account);
         LinearLayout page = column();
         TravelUi.inset(this, page);
@@ -195,7 +204,13 @@ public final class PlacesActivity extends Activity {
         mapButton.setTextSize(14);
         mapButton.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         weight(actions, mapButton);
-        Button itinerary = action("从当前列表选地点排行程", () -> {
+        itineraryButton = action("从当前列表选地点排行程", () -> {
+            // Belt and braces beside the disabled state: never open
+            // the planner on the cleared list mid-search (#246).
+            if (!pageState.plannerEntryEnabled()) {
+                notice("正在搜索", "等这次结果出来，再从当前列表选地点排行程。");
+                return;
+            }
             ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
             ArrayList<String> addresses = new ArrayList<>();
             List<ItineraryRoute.Stop> stops = new ArrayList<>();
@@ -206,10 +221,10 @@ public final class PlacesActivity extends Activity {
                 ItineraryRoute.Stop stop = place.routeStop();
                 if (stop != null) stops.add(stop);
             }
-            ItineraryActivity.chooseFrom(this, names, ids, addresses, stops);
+            ItineraryActivity.chooseFrom(this, names, ids, addresses, stops, pickerSelection);
         });
-        itinerary.setTextSize(14);
-        weight(actions, itinerary);
+        itineraryButton.setTextSize(14);
+        weight(actions, itineraryButton);
         LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(-1, -2);
         actionsParams.setMargins(dp(16), 0, dp(16), dp(12));
         page.addView(actions, actionsParams);
@@ -248,6 +263,7 @@ public final class PlacesActivity extends Activity {
             out.putString(STATE_COMMITTED_CATEGORY, pageState.committedCategory);
             out.putBoolean(STATE_SAVED, saved);
         }
+        out.putStringArrayList(STATE_PICKER_SELECTION, new ArrayList<>(pickerSelection));
         super.onSaveInstanceState(out);
     }
 
@@ -332,16 +348,19 @@ public final class PlacesActivity extends Activity {
         if (suggestions != null) suggestions.setVisibility(View.GONE);
         if (!AmapGate.hasConfiguredKey(this)) {
             status.setText("高德地点搜索未配置。");
+            settleQuery(token);
             return;
         }
         if (!sdkConsent()) {
             status.setText("启用高德后才能搜索真实地点。");
             results.addView(GlassDetails.emptyCard(this, "", "搜索会发送您输入的城市和关键词。",
                     "启用高德搜索", v -> askSearchConsent()), cardParams());
+            settleQuery(token);
             return;
         }
         if (wantedCity.isEmpty()) {
             status.setText("请输入城市");
+            settleQuery(token);
             return;
         }
         status.setText("正在搜索高德地点…");
@@ -350,16 +369,17 @@ public final class PlacesActivity extends Activity {
         query = work.submitSearch(() -> {
             try {
                 List<Place> places = PoiSearch.live(getApplicationContext(), wantedCategory, wantedCity, words);
-                deliver(token, () -> render(places, "高德搜索：" + wantedCity + " · " + wantedCategory.label));
+                deliver(token, () -> render(places, "高德搜索：" + wantedCity + " · " + wantedCategory.label, token));
             } catch (com.amap.api.services.core.AMapException error) {
-                deliver(token, () -> searchFailed("高德搜索失败（错误码 " + error.getErrorCode() + "）。"));
+                deliver(token, () -> searchFailed("高德搜索失败（错误码 " + error.getErrorCode() + "）。", token));
             } catch (Exception | LinkageError error) {
-                deliver(token, () -> searchFailed("无法读取高德搜索结果。请检查网络或配置。"));
+                deliver(token, () -> searchFailed("无法读取高德搜索结果。请检查网络或配置。", token));
             }
         });
     }
 
-    private void searchFailed(String reason) {
+    private void searchFailed(String reason, int token) {
+        settleQuery(token);
         results.removeAllViews();
         status.setText(reason);
         results.addView(GlassDetails.emptyCard(this, "", "本次没有拿到地点结果。",
@@ -371,7 +391,18 @@ public final class PlacesActivity extends Activity {
         displayed.clear();
         results.removeAllViews();
         mapButton.setEnabled(false);
-        return pageState.beginQuery();
+        int token = pageState.beginQuery();
+        // The list is cleared while results load: the planner entry
+        // must not open on zero candidates and claim there are no
+        // places to pick (#246). settleQuery re-enables it.
+        itineraryButton.setEnabled(pageState.plannerEntryEnabled());
+        return token;
+    }
+
+    /** The current query settled; the planner entry may open again. */
+    private void settleQuery(int token) {
+        pageState.finishQuery(token);
+        itineraryButton.setEnabled(pageState.plannerEntryEnabled());
     }
 
     private void deliver(int token, Runnable action) {
@@ -387,14 +418,15 @@ public final class PlacesActivity extends Activity {
         database.submit(() -> {
             try {
                 List<Place> marks = store.list();
-                deliver(token, () -> render(marks, "我的地图标记点 · 本账号"));
+                deliver(token, () -> render(marks, "我的地图标记点 · 本账号", token));
             } catch (Exception e) {
-                deliver(token, this::savedLoadFailed);
+                deliver(token, () -> savedLoadFailed(token));
             }
         });
     }
 
-    private void savedLoadFailed() {
+    private void savedLoadFailed(int token) {
+        settleQuery(token);
         // End the loading state like searchFailed() does: without this the
         // two skeleton cards stayed under the failure status, and the
         // selected saved tab is disabled, so there was no in-place retry
@@ -405,7 +437,8 @@ public final class PlacesActivity extends Activity {
                 "重试读取", v -> loadSaved()), cardParams());
     }
 
-    private void render(List<Place> places, String title) {
+    private void render(List<Place> places, String title, int token) {
+        settleQuery(token);
         // Drop the loading skeletons search()/loadSaved() put in results;
         // without this they stayed stacked above the real cards.
         results.removeAllViews();
@@ -466,13 +499,15 @@ public final class PlacesActivity extends Activity {
         detail.addView(source);
         if (!place.photo.isEmpty()) {
             ImageView image = new ImageView(this);
-            image.setContentDescription(place.name + "照片");
+            // Not yet the place's photo: only a decoded bitmap earns
+            // that description and the 高德 source line (#243).
+            image.setContentDescription("正在加载照片");
             image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
             detail.addView(image, new LinearLayout.LayoutParams(-1, dp(144)));
-            TextView photoSource = text("照片来源：高德", 13, false);
+            TextView photoSource = text("正在加载照片…", 13, false);
             photoSource.setTextColor(TravelUi.SECONDARY);
             detail.addView(photoSource);
-            photoQuery = loadPhoto(place.photo, image);
+            photoQuery = loadPhoto(place, image, photoSource);
         }
         detail.addView(detailLine("简介：" + field(place.description, "未提供")));
         detail.addView(detailLine("地址：" + field(place.address, "未提供")));
@@ -531,23 +566,41 @@ public final class PlacesActivity extends Activity {
         alert.show();
     }
 
-    private Future<?> loadPhoto(String source, ImageView view) {
+    private Future<?> loadPhoto(Place place, ImageView view, TextView photoSource) {
         if (isFinishing() || isDestroyed()) return null;
+        // Every failure outcome (404, non-image, oversize, undecodable,
+        // I/O error) removes the blank frame and the source claim and
+        // says the photo is unavailable, instead of leaving an empty
+        // image still described as the place's photo (#243).
+        Runnable unavailable = () -> runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing()) return;
+            view.setImageBitmap(null);
+            view.setVisibility(View.GONE);
+            view.setContentDescription(null);
+            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            photoSource.setText("照片暂不可用");
+        });
         return work.submitPhoto(() -> {
             HttpsURLConnection connection = null;
             try {
-                connection = (HttpsURLConnection) new URL(source).openConnection();
+                connection = (HttpsURLConnection) new URL(place.photo).openConnection();
                 connection.setConnectTimeout(4000);
                 connection.setReadTimeout(4000);
                 connection.setInstanceFollowRedirects(false);
-                String type = connection.getContentType();
-                if (connection.getResponseCode() != 200 || type == null || !type.startsWith("image/")) return;
+                if (PlacePhotoOutcome.ofResponse(connection.getResponseCode(),
+                        connection.getContentType()) != PlacePhotoOutcome.LOADABLE) {
+                    unavailable.run();
+                    return;
+                }
                 byte[] photo;
                 try (InputStream stream = connection.getInputStream();
                         ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                     byte[] buf = new byte[4096];
                     for (int n; (n = stream.read(buf)) != -1;) {
-                        if (out.size() + n > 2_000_000) return;
+                        if (out.size() + n > PlacePhotoOutcome.MAX_BYTES) {
+                            unavailable.run();
+                            return;
+                        }
                         out.write(buf, 0, n);
                     }
                     photo = out.toByteArray();
@@ -555,16 +608,28 @@ public final class PlacesActivity extends Activity {
                 BitmapFactory.Options opts = new BitmapFactory.Options();
                 opts.inJustDecodeBounds = true;
                 BitmapFactory.decodeByteArray(photo, 0, photo.length, opts);
-                if (opts.outWidth <= 0 || opts.outHeight <= 0) return;
+                if (PlacePhotoOutcome.ofDecoded(photo.length,
+                        opts.outWidth > 0 && opts.outHeight > 0)
+                        != PlacePhotoOutcome.SHOW) {
+                    unavailable.run();
+                    return;
+                }
                 opts.inJustDecodeBounds = false;
                 opts.inSampleSize = 1;
                 while (Math.max(opts.outWidth, opts.outHeight) / opts.inSampleSize > 800) opts.inSampleSize *= 2;
                 Bitmap bitmap = BitmapFactory.decodeByteArray(photo, 0, photo.length, opts);
-                runOnUiThread(() -> { if (!isDestroyed() && !isFinishing()) view.setImageBitmap(bitmap); });
-            } catch (Exception ignored) {
+                if (bitmap == null) {
+                    unavailable.run();
+                    return;
+                }
                 runOnUiThread(() -> {
-                    if (!isDestroyed() && !isFinishing()) view.setContentDescription("照片暂不可用");
+                    if (isDestroyed() || isFinishing()) return;
+                    view.setImageBitmap(bitmap);
+                    view.setContentDescription(place.name + "照片");
+                    photoSource.setText("照片来源：高德");
                 });
+            } catch (Exception ignored) {
+                unavailable.run();
             } finally {
                 if (connection != null) connection.disconnect();
             }

@@ -35,6 +35,24 @@ final class PlaceSelection {
     }
 
     /**
+     * Whether an incoming selection is exactly the one the chat already
+     * holds -- same names, same original IDs, same order and the same
+     * coordinate route JSON. Re-picking the identical three places on the
+     * map must reuse the conversation (draft, messages, unsent input)
+     * instead of clearing it (#250); any real difference starts a new
+     * draft. A missing ID list or route on either side is a difference:
+     * identity that cannot be verified is not identity.
+     */
+    static boolean sameSelection(List<String> currentNames, List<String> currentIds,
+            String currentRouteJson, Selection incoming, String incomingRouteJson) {
+        return incoming != null
+            && currentNames != null && !currentNames.isEmpty()
+            && currentNames.equals(incoming.names())
+            && currentIds != null && currentIds.equals(incoming.ids())
+            && currentRouteJson != null && currentRouteJson.equals(incomingRouteJson);
+    }
+
+    /**
      * Rows offered by the place picker, deduped by original ID so the same
      * place cannot be picked twice under two rows (which would normalize
      * back below 3 and block sending). Display names stay as supplied;
@@ -67,6 +85,26 @@ final class PlaceSelection {
                 ? name.trim() + " · " + address.trim() : name);
         }
         return new Options(kept.names(), kept.ids(), labels);
+    }
+
+    /**
+     * Picker rows to pre-check when the dialog reopens after recreation
+     * (issue #241): the unsubmitted selection survives as place IDs in
+     * the host's saved state, and rows are matched back by ID, in the
+     * order the user checked them. IDs no longer offered drop out,
+     * duplicates collapse, and at most 3 rows come back checked.
+     */
+    static ArrayList<Integer> restoredChosen(List<String> offeredIds,
+                                             List<String> selectedIds) {
+        ArrayList<Integer> chosen = new ArrayList<>();
+        if (offeredIds == null || selectedIds == null) return chosen;
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (String id : selectedIds) {
+            if (id == null || !seen.add(id)) continue;
+            int index = offeredIds.indexOf(id);
+            if (index >= 0 && chosen.size() < 3) chosen.add(index);
+        }
+        return chosen;
     }
 
     private static Kept select(List<String> names, List<String> ids, List<String> addresses,

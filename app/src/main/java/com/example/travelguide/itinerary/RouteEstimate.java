@@ -47,6 +47,17 @@ final class RouteEstimate {
     }
 
     /**
+     * Whether two offered-leg lists are substantively the same legs.
+     * A result callback re-renders with a fresh list object whose
+     * content is unchanged; an already-open segment picker must stay
+     * usable then, instead of swallowing the tap on an identity check
+     * (#223). A genuinely different list still invalidates the picker.
+     */
+    static boolean sameLegs(List<Segment> offered, List<Segment> current) {
+        return offered != null && offered.equals(current);
+    }
+
+    /**
      * Timeline leg under each stop, keyed by the stop's id: exactly the
      * offered legs, so with a day layout a stop shows only its same-day
      * successor and no cross-day distance or duration appears (#222).

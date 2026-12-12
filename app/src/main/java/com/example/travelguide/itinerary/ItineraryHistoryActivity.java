@@ -32,18 +32,41 @@ public final class ItineraryHistoryActivity extends Activity {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final int PICK_IMPORT = 31, PICK_EXPORT = 32;
     private static final String PENDING_EXPORT = "history_pending_export";
+    private static final String LOADED_OLDEST_ID = "history_loaded_oldest_id";
+    private static final String LOADED_OLDEST_CREATED_AT = "history_loaded_oldest_created_at";
+    private static final String HELD_EXPORT = "history_held_export";
+    private static final String HELD_EXPORT_FAILED = "history_held_export_failed";
     private boolean legacy, importingOrExporting, loadingOlder;
     private List<DeviceItineraryStore.Entry> shown;
     private int shownTotal = -1;
     private byte[] pendingExport;
+    // A prepared export (or its failure) waiting for this page to come
+    // back to the front before the picker/notice may show (#242).
+    private final HistoryExportGate exportGate = new HistoryExportGate();
+    private boolean heldExportFailed;
     private LinearLayout list;
     private ScrollView scrollView;
+    /** Day-scheduled trip ids; null when that lookup failed (#225). */
     private Set<Long> scheduled = Collections.emptySet();
+    // Oldest-loaded boundary restored from saved state (#239): the new
+    // instance has loaded nothing yet, but its first refresh must re-read
+    // the whole interval the old instance had expanded, not page one.
+    private long restoredOldestId = -1;
+    private long restoredOldestCreatedAt;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         legacy = getIntent().getBooleanExtra(LEGACY_ACCOUNT, false);
-        if (state != null && !legacy) pendingExport = state.getByteArray(PENDING_EXPORT);
+        if (state != null && !legacy) {
+            pendingExport = state.getByteArray(PENDING_EXPORT);
+            restoredOldestId = state.getLong(LOADED_OLDEST_ID, -1);
+            restoredOldestCreatedAt = state.getLong(LOADED_OLDEST_CREATED_AT);
+            heldExportFailed = state.getBoolean(HELD_EXPORT_FAILED);
+            // A handoff held when the process died is still owed on
+            // resume; without this the restored payload would block
+            // every later import/export with no picker ever showing.
+            if (state.getBoolean(HELD_EXPORT)) exportGate.prepared();
+        }
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         scrollView = new ScrollView(this);
@@ -61,7 +84,22 @@ public final class ItineraryHistoryActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        exportGate.resumed();
         refresh();
+        // Back on the history page: a picker/notice held while another
+        // trip was open may show now, exactly once (#242).
+        if (exportGate.consumeHeldOnResume()) {
+            if (pendingExport != null) launchExportPicker();
+            else if (heldExportFailed) {
+                heldExportFailed = false;
+                notifyUser("不能导出此行程，原记录未更改。");
+            }
+        }
+    }
+
+    @Override protected void onPause() {
+        exportGate.paused();
+        super.onPause();
     }
 
     private void refresh() {
@@ -72,6 +110,13 @@ public final class ItineraryHistoryActivity extends Activity {
         List<DeviceItineraryStore.Entry> loaded = shown;
         DeviceItineraryStore.Entry oldestLoaded = !legacy && loaded != null && !loaded.isEmpty()
             ? loaded.get(loaded.size() - 1) : null;
+        // After recreation nothing is loaded yet; the restored boundary
+        // (#239) stands in for the oldest loaded trip until the first
+        // refresh lands and `shown` carries the interval again.
+        long boundaryId = oldestLoaded != null ? oldestLoaded.id
+            : !legacy ? restoredOldestId : -1;
+        long boundaryCreatedAt = oldestLoaded != null ? oldestLoaded.createdAt
+            : restoredOldestCreatedAt;
         IO.execute(() -> {
             List<DeviceItineraryStore.Entry> values = null;
             int total = -1;
@@ -87,10 +132,18 @@ public final class ItineraryHistoryActivity extends Activity {
                     }
                 } else {
                     try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                        values = oldestLoaded != null
-                            ? store.listLoadedFrom(oldestLoaded) : store.list();
+                        values = boundaryId >= 0
+                            ? store.listLoadedFrom(boundaryId, boundaryCreatedAt)
+                            : store.list();
                         total = store.count();
-                        layouts = ItineraryDayStore.savedIds(store);
+                        // The schedule flags only label the cards; their
+                        // failure must not hide a list that read fine.
+                        // Null marks the state unknown (#225).
+                        try {
+                            layouts = ItineraryDayStore.savedIds(store);
+                        } catch (RuntimeException unreadable) {
+                            layouts = null;
+                        }
                         message = "还没有保存过行程。";
                     }
                 }
@@ -200,8 +253,16 @@ public final class ItineraryHistoryActivity extends Activity {
             card.addView(content);
             LinearLayout headline = new LinearLayout(this);
             headline.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            // Stored titles join stops with " · "; show them as a stop chain.
-            headline.addView(TravelUi.text(this, item.title.replace(" · ", " → "),
+            // Arrows go between structured stops only (#240): a stop
+            // name containing " · " keeps it, and a title without stop
+            // data is shown as stored.
+            java.util.List<String> stopNames = null;
+            if (item.route != null) {
+                stopNames = new ArrayList<>();
+                for (ItineraryRoute.Stop stop : item.route.stops()) stopNames.add(stop.name);
+            }
+            headline.addView(TravelUi.text(this,
+                HistoryDetail.headline(item.title, stopNames),
                 17, TravelUi.INK, true), new LinearLayout.LayoutParams(0, -2, 1));
             android.widget.TextView chevron = TravelUi.text(this, "›", 22, TravelUi.SECONDARY, false);
             chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -235,7 +296,9 @@ public final class ItineraryHistoryActivity extends Activity {
                     v -> startActivity(ItineraryRouteActivity.open(this, item.id)));
                 Button days = action("分天安排",
                     v -> startActivity(ItineraryDaysActivity.open(this, item.id)));
-                if (scheduled.contains(item.id)) {
+                if (scheduled == null) {
+                    edit.setText("地图行程（分天状态未知）");
+                } else if (scheduled.contains(item.id)) {
                     // Day layout freezes route edits (DB trigger); keep a read-only map entry.
                     edit.setText("地图行程（只读）");
                 }
@@ -244,7 +307,7 @@ public final class ItineraryHistoryActivity extends Activity {
             }
             // Every card opens the independent detail page (#46); old text
             // records no longer squeeze into an AlertDialog.
-            boolean dayScheduled = scheduled.contains(item.id);
+            Boolean dayScheduled = scheduled == null ? null : scheduled.contains(item.id);
             card.setOnClickListener(v -> startActivity(
                 ItineraryDetailActivity.open(this, item, legacy, dayScheduled)));
             if (!legacy) {
@@ -288,7 +351,11 @@ public final class ItineraryHistoryActivity extends Activity {
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 page = store.listBefore(cursor);
                 total = store.count();
-                layouts = ItineraryDayStore.savedIds(store);
+                try {
+                    layouts = ItineraryDayStore.savedIds(store);
+                } catch (RuntimeException unreadable) {
+                    layouts = null;
+                }
             } catch (RuntimeException ignored) { /* Keep the page already shown. */ }
             List<DeviceItineraryStore.Entry> older = page;
             int displayTotal = total;
@@ -375,20 +442,31 @@ public final class ItineraryHistoryActivity extends Activity {
             runOnUiThread(() -> {
                 if (!active()) return;
                 importingOrExporting = false;
+                // The user may have opened another trip while this was
+                // preparing: hold the picker (or the failure notice)
+                // until the history page is in front again instead of
+                // dropping it over the new page (#242).
+                boolean launchNow =
+                    exportGate.prepared() == HistoryExportGate.Decision.LAUNCH;
                 if (prepared == null) {
-                    notifyUser("不能导出此行程，原记录未更改。");
+                    if (launchNow) notifyUser("不能导出此行程，原记录未更改。");
+                    else heldExportFailed = true;
                     return;
                 }
                 pendingExport = prepared;
-                Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("application/json").putExtra(Intent.EXTRA_TITLE, "旅行行程.json");
-                try { startActivityForResult(picker, PICK_EXPORT); }
-                catch (ActivityNotFoundException | SecurityException unavailable) {
-                    pendingExport = null;
-                    notifyUser("无法打开系统文件选择器。");
-                }
+                if (launchNow) launchExportPicker();
             });
         });
+    }
+
+    private void launchExportPicker() {
+        Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/json").putExtra(Intent.EXTRA_TITLE, "旅行行程.json");
+        try { startActivityForResult(picker, PICK_EXPORT); }
+        catch (ActivityNotFoundException | SecurityException unavailable) {
+            pendingExport = null;
+            notifyUser("无法打开系统文件选择器。");
+        }
     }
 
     @Override protected void onActivityResult(int request, int outcome, Intent result) {
@@ -460,6 +538,7 @@ public final class ItineraryHistoryActivity extends Activity {
                 // than everything shown behind 「加载更早行程」 even when
                 // the whole history fits one page.
                 shown = null;
+                restoredOldestId = -1;
                 refresh();
             }
         });
@@ -467,6 +546,24 @@ public final class ItineraryHistoryActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         if (pendingExport != null) state.putByteArray(PENDING_EXPORT, pendingExport);
+        // Held = prepared but not yet launched; a picker already
+        // showing is not held, its result clears the payload instead.
+        state.putBoolean(HELD_EXPORT, exportGate.held());
+        state.putBoolean(HELD_EXPORT_FAILED, heldExportFailed);
+        if (!legacy) {
+            // Keep the expanded range across recreation (#239): save the
+            // oldest loaded trip as the boundary; before the first
+            // refresh lands, re-save the restored boundary untouched.
+            List<DeviceItineraryStore.Entry> loaded = shown;
+            if (loaded != null && !loaded.isEmpty()) {
+                DeviceItineraryStore.Entry oldest = loaded.get(loaded.size() - 1);
+                state.putLong(LOADED_OLDEST_ID, oldest.id);
+                state.putLong(LOADED_OLDEST_CREATED_AT, oldest.createdAt);
+            } else if (restoredOldestId >= 0) {
+                state.putLong(LOADED_OLDEST_ID, restoredOldestId);
+                state.putLong(LOADED_OLDEST_CREATED_AT, restoredOldestCreatedAt);
+            }
+        }
         super.onSaveInstanceState(state);
     }
 

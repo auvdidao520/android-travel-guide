@@ -80,7 +80,9 @@ public final class TravelNotesActivity extends Activity {
     private PendingPhotoImport pendingPhotos;
     private PendingNoteDelete pendingDelete;
     private PendingNoteSave pendingSave;
+    private PendingNoteOpen pendingOpen;
     private String pendingExport;
+    private PendingExport preparingExport;
     private boolean busy;
     private boolean listRendered;
     private int generation;
@@ -144,10 +146,26 @@ public final class TravelNotesActivity extends Activity {
 
         pendingExport = savedState == null ? null : savedState.getString("pendingExport");
         final String retainedExport = pendingExport;
+        // Photos the restored draft / pending save still reference are
+        // not orphans even past 24h (#226): collect their ids before
+        // queueing the prune that runs alongside the restore below.
+        Bundle draftBundle = savedState == null ? null : savedState.getBundle("editor");
+        Bundle saveBundle = savedState == null ? null : savedState.getBundle("pendingSave");
+        java.util.Set<String> draftPhotoIds = new java.util.HashSet<>();
+        if (draftBundle != null) {
+            java.util.ArrayList<String> current = draftBundle.getStringArrayList("photos");
+            java.util.ArrayList<String> originals = draftBundle.getStringArrayList("originalPhotos");
+            if (current != null) draftPhotoIds.addAll(current);
+            if (originals != null) draftPhotoIds.addAll(originals);
+        }
+        if (saveBundle != null) {
+            java.util.ArrayList<String> saving = saveBundle.getStringArrayList("photos");
+            if (saving != null) draftPhotoIds.addAll(saving);
+        }
         IO.execute(() -> {
             new NoteTransfer(getApplicationContext()).prune(retainedExport);
             try (NotesStore store = new NotesStore(getApplicationContext())) {
-                store.pruneAbandonedPhotos();
+                store.pruneAbandonedPhotos(draftPhotoIds);
             } catch (RuntimeException ignored) {
                 // Old unreferenced copies are maintenance only; saved notes stay accessible.
             }
@@ -163,9 +181,15 @@ public final class TravelNotesActivity extends Activity {
             showList();
             // Direct entry from the 「我的」 preview (#64): open that one
             // note; a deleted id falls back to the list with a notice.
+            // After recreation the Intent target alone is not resumed
+            // (the editor may already have been closed); only an open
+            // that was still pending when state was saved resumes
+            // (issue #257).
             String openNote = savedState == null
-                ? getIntent().getStringExtra(EXTRA_OPEN_NOTE) : null;
-            if (openNote != null && !openNote.isEmpty()) openNote(openNote);
+                ? getIntent().getStringExtra(EXTRA_OPEN_NOTE)
+                : savedState.getString("pendingOpen");
+            PendingNoteOpen resumed = PendingNoteOpen.restore(openNote, draft != null);
+            if (resumed != null) openNote(resumed.noteId);
         }
         // A deletion confirmed just before recreation (e.g. rotation
         // while the background delete runs) is finished by this
@@ -212,6 +236,26 @@ public final class TravelNotesActivity extends Activity {
                 toast("未能恢复刚选的照片，请重新选择。");
             }
         }
+        // An export still being prepared when recreation hit (picker not
+        // yet shown) is re-prepared by this instance so the picker still
+        // opens; the destroyed instance only discards its own token. If
+        // it no longer belongs to the open draft, say so instead of
+        // dropping it silently (#218).
+        preparingExport = savedState == null ? null
+                : PendingExport.restore(savedState.getString("preparingExport"));
+        if (preparingExport != null && (pendingDelete != null || pendingSave != null)) {
+            // A submitted delete/save supersedes the interrupted export.
+            preparingExport = null;
+        } else if (preparingExport != null) {
+            syncFields();
+            if (draft != null && draft.existing && preparingExport.belongsTo(draft.id)
+                    && !draft.dirty()) {
+                prepareExport(preparingExport.noteId);
+            } else {
+                preparingExport = null;
+                toast("导出已中断，请重新点导出游记。");
+            }
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -237,7 +281,10 @@ public final class TravelNotesActivity extends Activity {
             pending.putStringArrayList("photos", new ArrayList<>(pendingSave.photos));
             out.putBundle("pendingSave", pending);
         }
+        if (pendingOpen != null && draft == null)
+            out.putString("pendingOpen", pendingOpen.noteId);
         out.putString("pendingExport", pendingExport);
+        if (preparingExport != null) out.putString("preparingExport", preparingExport.noteId);
         super.onSaveInstanceState(out);
     }
 
@@ -384,6 +431,7 @@ public final class TravelNotesActivity extends Activity {
 
     private void openNote(String id) {
         if (busy) return;
+        pendingOpen = PendingNoteOpen.begin(id);
         setBusy(true);
         final int request = ++generation;
         IO.execute(() -> {
@@ -391,6 +439,7 @@ public final class TravelNotesActivity extends Activity {
                 NotesStore.Note note = store.find(id);
                 runOnUiThread(() -> {
                     if (!alive() || generation != request) return;
+                    pendingOpen = null;
                     setBusy(false);
                     if (note == null) {
                         showList();
@@ -406,6 +455,7 @@ public final class TravelNotesActivity extends Activity {
             } catch (RuntimeException e) {
                 runOnUiThread(() -> {
                     if (!alive() || generation != request) return;
+                    pendingOpen = null;
                     setBusy(false);
                     // Direct entry rejected the list read, so only the
                     // skeleton is showing; reload the list instead of
@@ -632,7 +682,12 @@ public final class TravelNotesActivity extends Activity {
             toast("请先保存修改，再导出游记。");
             return;
         }
-        String noteId = draft.id;
+        preparingExport = PendingExport.begin(draft.id);
+        prepareExport(draft.id);
+    }
+
+    /** Prepare the export snapshot, then hand its token to the picker. */
+    private void prepareExport(String noteId) {
         int request = generation;
         setBusy(true);
         IO.execute(() -> {
@@ -644,11 +699,15 @@ public final class TravelNotesActivity extends Activity {
                         IO.execute(() -> transfer.discard(token));
                         return;
                     }
+                    preparingExport = null;
                     setBusy(false);
                     openExportPicker(token);
                 });
             } catch (IOException | RuntimeException e) {
-                runOnUiThread(() -> fail(request, "无法准备游记，未创建导出文件。"));
+                runOnUiThread(() -> {
+                    preparingExport = null;
+                    fail(request, "无法准备游记，未创建导出文件。");
+                });
             }
         });
     }
