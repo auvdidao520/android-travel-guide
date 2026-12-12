@@ -29,6 +29,22 @@ final class ItineraryDayStore {
     enum Result { SAVED, CHANGED, VISITED, UNAVAILABLE }
 
     static State load(DeviceItineraryStore store, long id) {
+        return load(store, id, true);
+    }
+
+    /**
+     * Layout and route without visit marks, for the history map's
+     * degraded read (#458/#473): when the one-statement snapshot
+     * cannot be read, the day labels may still be shown, but the
+     * returned {@code visited} is empty by construction and must
+     * never be presented as progress -- the caller keeps progress
+     * unknown and offers no next stop.
+     */
+    static State loadWithoutVisits(DeviceItineraryStore store, long id) {
+        return load(store, id, false);
+    }
+
+    private static State load(DeviceItineraryStore store, long id, boolean withVisits) {
         if (id <= 0) return null;
         SQLiteDatabase db = store.getReadableDatabase();
         DeviceItineraryStore.Entry entry = store.get(id);
@@ -36,7 +52,8 @@ final class ItineraryDayStore {
         String stored = stored(db, id);
         ItineraryDays layout = stored == null ? ItineraryDays.initial(entry.route) : ItineraryDays.parse(stored, entry.route);
         if (layout == null) return null; // Never silently overwrite an unparseable layout.
-        return new State(entry, layout, stored, visited(db, id));
+        return new State(entry, layout, stored,
+            withVisits ? visited(db, id) : java.util.Collections.emptySet());
     }
 
     /**
