@@ -5,6 +5,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 
+import com.example.travelguide.OrientedBitmap;
+
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -18,6 +21,20 @@ import java.util.UUID;
 
 /** Coordinates the portable note format and private storage, off the UI thread. */
 final class NoteTransfer {
+    /**
+     * The file validated but writing it to this device failed (#361).
+     * Distinct from a malformed file so the UI can advise checking
+     * storage and retrying instead of asking for another file.
+     */
+    static final class SaveFailed extends IOException {
+        SaveFailed(Throwable cause) { super("未能保存到本机。", cause); }
+    }
+
+    /** A photo inside the file is not a supported JPEG: invalid file, not a write failure. */
+    private static final class InvalidPhoto extends IOException {
+        InvalidPhoto(String message) { super(message); }
+    }
+
     private static final long STAGE_MAX_AGE = 24L * 60 * 60 * 1000;
     private final Context app;
 
@@ -26,17 +43,36 @@ final class NoteTransfer {
     }
 
     void importFrom(Uri source) throws IOException {
-        try (InputStream input = app.getContentResolver().openInputStream(source)) {
-            if (input == null) throw new IOException("无法打开游记。");
-            importFrom(input);
-        }
+        InputStream input = app.getContentResolver().openInputStream(source);
+        if (input == null) throw new IOException("无法打开游记。");
+        // Read and close the provider stream completely before
+        // committing (#399): a close() failure after a complete,
+        // validated read is cleanup noise, and must never surface
+        // after saveReceived() as a false "未能导入" that invites a
+        // duplicate retry. A genuine read failure still throws here,
+        // before anything is saved.
+        saveReceived(NoteExchange.readAndClose(input));
     }
 
     void importFrom(InputStream input) throws IOException {
-        NoteExchange.Payload data = NoteExchange.read(input);
+        // Phase one validates the file itself; its failures keep the
+        // plain IOException the UI reports as an invalid file (#361).
+        saveReceived(NoteExchange.read(input));
+    }
+
+    private void saveReceived(NoteExchange.Payload data) throws IOException {
+        // Phase two writes to this device. Anything failing here --
+        // photo staging, the database write -- is a local save
+        // failure, not evidence the file is bad (#361). Photo
+        // decoding still validates file content, so InvalidPhoto
+        // passes through unwrapped.
         try (NotesStore store = new NotesStore(app)) {
             store.saveReceived(data.content, data.place,
                     index -> decode(data.photo(index)));
+        } catch (InvalidPhoto invalid) {
+            throw invalid;
+        } catch (IOException | RuntimeException failed) {
+            throw new SaveFailed(failed);
         }
     }
 
@@ -46,11 +82,16 @@ final class NoteTransfer {
         BitmapFactory.decodeByteArray(photo, 0, photo.length, bounds);
         if (!"image/jpeg".equals(bounds.outMimeType) || bounds.outWidth <= 0 || bounds.outHeight <= 0
                 || Math.max(bounds.outWidth, bounds.outHeight) > NoteExchange.MAX_PHOTO_EDGE) {
-            throw new IOException("游记照片应为不大于 960 像素的 JPEG。");
+            throw new InvalidPhoto("游记照片应为不大于 960 像素的 JPEG。");
         }
         Bitmap decoded = BitmapFactory.decodeByteArray(photo, 0, photo.length);
-        if (decoded == null) throw new IOException("无法读取游记照片。");
-        return decoded;
+        if (decoded == null) throw new InvalidPhoto("无法读取游记照片。");
+        // A received JPEG may rely on its EXIF orientation tag (a
+        // portrait shot stored as landscape pixels). Saving re-encodes
+        // without metadata, so apply the correction to the pixels
+        // first, exactly as the local picker does (#404). No tag means
+        // no rotation; an unreadable tag keeps the decoded image.
+        return OrientedBitmap.fromJpeg(decoded, new ByteArrayInputStream(photo));
     }
 
     /** Fully prepares a private snapshot before the picker is allowed to create a destination. */

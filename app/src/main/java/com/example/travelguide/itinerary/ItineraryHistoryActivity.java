@@ -39,7 +39,8 @@ public final class ItineraryHistoryActivity extends Activity {
     private static final String HELD_EXPORT_FAILED = "history_held_export_failed";
     private boolean legacy, importingOrExporting, loadingOlder;
     private List<DeviceItineraryStore.Entry> shown;
-    private int shownTotal = -1;
+    /** Trips older than the oldest shown; -1 while unknown. */
+    private int shownOlder = -1;
     private byte[] pendingExport;
     // An export still being prepared (picker not yet shown), so rotation
     // during preparation re-prepares the same trip instead of silently
@@ -135,7 +136,7 @@ public final class ItineraryHistoryActivity extends Activity {
             : restoredOldestCreatedAt;
         IO.execute(() -> {
             List<DeviceItineraryStore.Entry> values = null;
-            int total = -1;
+            int older = -1;
             Set<Long> layouts = Collections.emptySet();
             String message = "暂时无法读取本机行程。";
             try {
@@ -150,7 +151,10 @@ public final class ItineraryHistoryActivity extends Activity {
                             : account.listItineraries();
                         for (ItineraryEntry e : page)
                             values.add(new DeviceItineraryStore.Entry(e.id, e.title, e.preferences, e.snapshot, e.demo, e.createdAt));
-                        total = account.countItineraries();
+                        // Only trips below the oldest shown are
+                        // "older"; a newer save meanwhile is not (#336).
+                        older = values.isEmpty() ? 0 : account.countItinerariesBefore(
+                            values.get(values.size() - 1).id);
                         message = "这个旧账号还没有历史行程。";
                     }
                 } else {
@@ -158,7 +162,8 @@ public final class ItineraryHistoryActivity extends Activity {
                         values = boundaryId >= 0
                             ? store.listLoadedFrom(boundaryId, boundaryCreatedAt)
                             : store.list();
-                        total = store.count();
+                        older = values.isEmpty() ? 0
+                            : store.countOlderThan(values.get(values.size() - 1));
                         // The schedule flags only label the cards; their
                         // failure must not hide a list that read fine.
                         // Null marks the state unknown (#225).
@@ -175,12 +180,12 @@ public final class ItineraryHistoryActivity extends Activity {
             }
             List<DeviceItineraryStore.Entry> display = values;
             String empty = message;
-            int displayTotal = total;
+            int displayOlder = older;
             Set<Long> knownSchedules = layouts;
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
                     scheduled = knownSchedules;
-                    render(display, empty, displayTotal);
+                    render(display, empty, displayOlder);
                 }
             });
         });
@@ -192,9 +197,9 @@ public final class ItineraryHistoryActivity extends Activity {
      * returning from a detail page (#149). Restored once the new content
      * has laid out; ScrollView clamps if deletions shrank the list.
      */
-    private void render(List<DeviceItineraryStore.Entry> entries, String empty, int total) {
+    private void render(List<DeviceItineraryStore.Entry> entries, String empty, int older) {
         int parkedY = scrollView == null ? 0 : scrollView.getScrollY();
-        renderContent(entries, empty, total);
+        renderContent(entries, empty, older);
         if (parkedY > 0 && scrollView != null) {
             scrollView.getViewTreeObserver().addOnGlobalLayoutListener(
                 new ViewTreeObserver.OnGlobalLayoutListener() {
@@ -206,9 +211,9 @@ public final class ItineraryHistoryActivity extends Activity {
         }
     }
 
-    private void renderContent(List<DeviceItineraryStore.Entry> entries, String empty, int total) {
+    private void renderContent(List<DeviceItineraryStore.Entry> entries, String empty, int older) {
         shown = entries;
-        shownTotal = total;
+        shownOlder = older;
         list.removeAllViews();
         // Shared glass back disc (#46), same as notes and route pages.
         LinearLayout titleRow = new LinearLayout(this);
@@ -357,9 +362,9 @@ public final class ItineraryHistoryActivity extends Activity {
             row.addView(card, cardSpace);
             add(row, position == 0 ? 18 : 14);
         }
-        if (total > entries.size()) {
+        if (older > 0) {
             Button more = new Button(this);
-            more.setText("加载更早行程（还有 " + (total - entries.size()) + " 份）");
+            more.setText("加载更早行程（还有 " + older + " 份）");
             more.setTextSize(13);
             TravelUi.soften(this, more, 0x8cd9ecec, TravelUi.BLUE, 16);
             more.setOnClickListener(v -> loadOlder());
@@ -374,11 +379,11 @@ public final class ItineraryHistoryActivity extends Activity {
         if (loadingOlder || shown == null || shown.isEmpty()) return;
         loadingOlder = true;
         List<DeviceItineraryStore.Entry> shownAtStart = shown;
-        int totalAtStart = shownTotal;
+        int olderAtStart = shownOlder;
         DeviceItineraryStore.Entry cursor = shownAtStart.get(shownAtStart.size() - 1);
         IO.execute(() -> {
             List<DeviceItineraryStore.Entry> page = null;
-            int total = totalAtStart;
+            int olderRemaining = olderAtStart;
             Set<Long> layouts = scheduled;
             if (legacy) {
                 // Legacy paging stays inside the active account and
@@ -387,11 +392,13 @@ public final class ItineraryHistoryActivity extends Activity {
                     page = new ArrayList<>();
                     for (ItineraryEntry e : account.listItinerariesBefore(cursor.id))
                         page.add(new DeviceItineraryStore.Entry(e.id, e.title, e.preferences, e.snapshot, e.demo, e.createdAt));
-                    total = account.countItineraries();
+                    olderRemaining = page.isEmpty() ? 0
+                        : account.countItinerariesBefore(page.get(page.size() - 1).id);
                 } catch (RuntimeException ignored) { /* Keep the page already shown. */ }
             } else try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 page = store.listBefore(cursor);
-                total = store.count();
+                olderRemaining = page.isEmpty() ? 0
+                    : store.countOlderThan(page.get(page.size() - 1));
                 try {
                     layouts = ItineraryDayStore.savedIds(store);
                 } catch (RuntimeException unreadable) {
@@ -399,7 +406,7 @@ public final class ItineraryHistoryActivity extends Activity {
                 }
             } catch (RuntimeException ignored) { /* Keep the page already shown. */ }
             List<DeviceItineraryStore.Entry> older = page;
-            int displayTotal = total;
+            int displayOlder = olderRemaining;
             Set<Long> knownSchedules = layouts;
             runOnUiThread(() -> {
                 loadingOlder = false;
@@ -413,10 +420,7 @@ public final class ItineraryHistoryActivity extends Activity {
                 scheduled = knownSchedules;
                 List<DeviceItineraryStore.Entry> merged = new ArrayList<>(shown);
                 merged.addAll(older);
-                // An empty page means the oldest trip is already shown, even if
-                // a newer save meanwhile raised the total above the shown count.
-                render(merged, "还没有保存过行程。",
-                    older.isEmpty() ? merged.size() : displayTotal);
+                render(merged, "还没有保存过行程。", displayOlder);
             });
         });
     }

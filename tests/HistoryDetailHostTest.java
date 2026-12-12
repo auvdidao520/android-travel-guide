@@ -128,6 +128,24 @@ public final class HistoryDetailHostTest {
         check("blank title", "未命名行程", HistoryDetail.of(
             " ", "1月1日", false, "文", "", null, false).title);
 
+        // Issue #405: a detail page that already read fine must not
+        // lose its content when a later refresh hits a temporary
+        // store failure. First-load failure still errors with retry,
+        // a confirmed missing record clears the page, and a
+        // successful re-read always shows the latest data.
+        check("refresh failure keeps last", HistoryDetail.Refresh.STALE,
+            HistoryDetail.refresh(true, false, true));
+        check("first failure errors", HistoryDetail.Refresh.FAILED,
+            HistoryDetail.refresh(false, false, true));
+        check("confirmed missing clears", HistoryDetail.Refresh.MISSING,
+            HistoryDetail.refresh(true, false, false));
+        check("missing without last", HistoryDetail.Refresh.MISSING,
+            HistoryDetail.refresh(false, false, false));
+        check("fresh read wins", HistoryDetail.Refresh.FRESH,
+            HistoryDetail.refresh(true, true, false));
+        check("first read fresh", HistoryDetail.Refresh.FRESH,
+            HistoryDetail.refresh(false, true, false));
+
         System.out.println("HistoryDetailHostTest: " + cases + " cases passed");
     }
 

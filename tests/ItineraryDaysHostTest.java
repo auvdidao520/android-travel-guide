@@ -27,6 +27,29 @@ public final class ItineraryDaysHostTest {
         var tomorrow = today.plusDays(1);
         var two = original.rename(0, "第一天", today, route).add("第二天", tomorrow, route);
         check(two.days.get(0).name.equals("第一天") && two.days.get(1).date.equals(tomorrow), "append and name dated day");
+        // Issue #334: the date picker must suggest a date the layout can
+        // actually save. A middle undated day gets the gap between its
+        // dated neighbours, never last-date-plus-one; with no legal gap
+        // the suggestion is null so the UI explains instead of filling
+        // an impossible default. Appending still suggests last + 1.
+        var jan1 = LocalDate.of(2030, 1, 1);
+        var gap = original.rename(0, "第一天", jan1, route)
+            .add("第二天", null, route).add("第三天", jan1.plusDays(2), route);
+        check(jan1.plusDays(1).equals(gap.suggestedDate(1)),
+            "issue 334: middle day suggested inside the neighbour gap");
+        check(gap.rename(1, "第二天", gap.suggestedDate(1), route) != null,
+            "issue 334: suggested middle date is saveable");
+        var tight = original.rename(0, "第一天", jan1, route)
+            .add("第二天", null, route).add("第三天", jan1.plusDays(1), route);
+        check(tight.suggestedDate(1) == null,
+            "issue 334: no legal gap yields no suggestion");
+        check(jan1.plusDays(3).equals(gap.suggestedDate(3)),
+            "issue 334: appended day still suggests last date plus one");
+        var headless = original.add("第二天", jan1.plusDays(2), route);
+        check(jan1.plusDays(1).equals(headless.suggestedDate(0)),
+            "issue 334: undated first day suggested before the next date");
+        check(original.suggestedDate(0) == null,
+            "issue 334: no dated neighbour yields no suggestion");
         var moved = two.move("A", 1, route);
         check(moved.dayOf("A") == 1 && two.dayOf("A") == 0, "immutable move");
         check(moved.days.get(0).stopIds.equals(List.of("B", "C")), "unaffected day keeps its order");
@@ -70,6 +93,39 @@ public final class ItineraryDaysHostTest {
             "rename visited day and remove empty day before it");
         check(dropped.add("第四天", dayAfter.plusDays(1), route).keepsVisited(three, Set.of("A")),
             "remove empty day before visited day, then add a day");
+        // Issue #365: blank day first, dated visited day second.
+        // Removing the blank day, renaming the visited day (same
+        // date, same stops) and appending a new blank day restores
+        // the original day count; the visited stop never moved and
+        // its date never changed, so every step stays allowed.
+        var blankFirst = ItineraryDays.parse(
+            "[{\"name\":\"空白日\",\"date\":\"2030-01-01\",\"stops\":[]},"
+            + "{\"name\":\"湖边\",\"date\":\"2030-01-02\",\"stops\":[\"B\",\"A\",\"C\"]}]",
+            route);
+        var renamedVisited = blankFirst.removeEmpty(0, route)
+            .rename(0, "改名后的湖边", LocalDate.of(2030, 1, 2), route);
+        check(renamedVisited.keepsVisited(blankFirst, Set.of("A")),
+            "issue 365: remove blank day and rename dated visited day");
+        var blankAgain = renamedVisited.add("新空白日", LocalDate.of(2030, 1, 3), route);
+        check(blankAgain.days.size() == blankFirst.days.size()
+                && blankAgain.dayOf("A") == 0
+                && blankAgain.days.get(0).date.equals(LocalDate.of(2030, 1, 2)),
+            "issue 365: appended blank day restores the day count");
+        check(blankAgain.keepsVisited(blankFirst, Set.of("A")),
+            "issue 365: rename dated visited day then add blank day is not a move");
+        check(!blankFirst.move("A", 0, route).keepsVisited(blankFirst, Set.of("A")),
+            "issue 365: moving visited stop into the earlier blank day stays blocked");
+        // Without a date the day name is the only identity pin, so
+        // the same remove/rename/add shape stays blocked undated.
+        var undatedBlankFirst = ItineraryDays.parse(
+            "[{\"name\":\"空白日\",\"date\":null,\"stops\":[]},"
+            + "{\"name\":\"湖边\",\"date\":null,\"stops\":[\"B\",\"A\",\"C\"]}]",
+            route);
+        check(!undatedBlankFirst.removeEmpty(0, route)
+                .rename(0, "改名后的湖边", null, route)
+                .add("新空白日", null, route)
+                .keepsVisited(undatedBlankFirst, Set.of("A")),
+            "issue 365: undated rename after removing a day stays blocked");
         var emptied = two.move("A", 1, route).move("B", 1, route).move("C", 1, route);
         check(emptied.removeEmpty(0, route).keepsVisited(two.move("A", 1, route), Set.of("A")),
             "remove day emptied of unvisited stops before visited day");

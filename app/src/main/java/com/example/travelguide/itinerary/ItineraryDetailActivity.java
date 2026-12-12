@@ -40,6 +40,8 @@ public final class ItineraryDetailActivity extends Activity {
     private Boolean scheduled;
     private long loadGeneration;
     private boolean resumedOnce;
+    /** Last successfully read record, kept across a failed refresh (#405). */
+    private DeviceItineraryStore.Entry lastEntry;
 
     public static Intent open(Activity host, DeviceItineraryStore.Entry entry,
                               boolean legacy, Boolean scheduled) {
@@ -107,7 +109,10 @@ public final class ItineraryDetailActivity extends Activity {
 
     private void loadDeviceTrip() {
         long generation = ++loadGeneration;
-        render(null, HistoryDetail.LoadState.LOADING);
+        // Only a first load replaces the page with "loading"; a
+        // refresh keeps the readable content on screen until the
+        // outcome is known (#405).
+        if (lastEntry == null) render(null, HistoryDetail.LoadState.LOADING);
         io.execute(() -> {
             DeviceItineraryStore.Entry found = null;
             Boolean dayScheduled = scheduled;
@@ -133,22 +138,40 @@ public final class ItineraryDetailActivity extends Activity {
             boolean loadFailed = failed;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || generation != loadGeneration) return;
-                if (entry != null) {
-                    scheduled = currentScheduled;
-                    render(entry);
+                switch (HistoryDetail.refresh(lastEntry != null, entry != null, loadFailed)) {
+                    case FRESH -> {
+                        scheduled = currentScheduled;
+                        lastEntry = entry;
+                        render(entry, false);
+                    }
+                    // Temporary read failure: the record is still
+                    // there, so keep showing the last readable
+                    // version and say it may be out of date (#405).
+                    case STALE -> render(lastEntry, true);
+                    case FAILED -> render(null, HistoryDetail.LoadState.FAILED);
+                    case MISSING -> {
+                        lastEntry = null;
+                        render(null, HistoryDetail.LoadState.MISSING);
+                    }
                 }
-                else render(null, loadFailed
-                    ? HistoryDetail.LoadState.FAILED
-                    : HistoryDetail.LoadState.MISSING);
             });
         });
     }
 
     private void render(DeviceItineraryStore.Entry entry) {
-        render(entry, HistoryDetail.LoadState.MISSING);
+        render(entry, false);
+    }
+
+    private void render(DeviceItineraryStore.Entry entry, boolean stale) {
+        render(entry, HistoryDetail.LoadState.MISSING, stale);
     }
 
     private void render(DeviceItineraryStore.Entry entry, HistoryDetail.LoadState state) {
+        render(entry, state, false);
+    }
+
+    private void render(DeviceItineraryStore.Entry entry, HistoryDetail.LoadState state,
+                        boolean stale) {
         body.removeAllViews();
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -177,6 +200,18 @@ public final class ItineraryDetailActivity extends Activity {
             DateFormat.format("yyyy年M月d日 HH:mm", entry.createdAt).toString(),
             entry.demo, entry.snapshot, entry.preferences, stops, scheduled);
 
+        if (stale) {
+            TextView notice = TravelUi.text(this,
+                "暂时未能更新，显示的是上次读取的内容。",
+                13, TravelUi.SECONDARY, false);
+            notice.setPadding(0, dp(12), 0, 0);
+            body.addView(notice);
+            Button retry = action("重新读取", false, v -> loadDeviceTrip());
+            LinearLayout.LayoutParams retryParams =
+                new LinearLayout.LayoutParams(-1, -2);
+            retryParams.topMargin = dp(10);
+            body.addView(retry, retryParams);
+        }
         LinearLayout card = TravelUi.card(this);
         card.setPadding(0, 0, 0, dp(18));
         card.setClipToOutline(true);

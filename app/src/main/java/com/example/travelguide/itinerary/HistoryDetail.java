@@ -32,6 +32,29 @@ public final class HistoryDetail {
         public boolean retryable() { return retryable; }
     }
 
+    /** What a finished (re-)read of one device trip should show (#405). */
+    public enum Refresh {
+        /** Show the freshly read record. */
+        FRESH,
+        /** Refresh failed: keep the last readable record, marked stale. */
+        STALE,
+        /** First read failed with nothing to show: error with retry. */
+        FAILED,
+        /** The record is confirmed gone: clear the page. */
+        MISSING
+    }
+
+    /**
+     * Decide from the read outcome. A temporary failure must not erase
+     * a detail page that already read fine once; only a confirmed
+     * missing record clears it, and a successful re-read always wins.
+     */
+    public static Refresh refresh(boolean hasLast, boolean found, boolean failed) {
+        if (found) return Refresh.FRESH;
+        if (failed) return hasLast ? Refresh.STALE : Refresh.FAILED;
+        return Refresh.MISSING;
+    }
+
     public final String title;
     public final String caption;
     public final String body;

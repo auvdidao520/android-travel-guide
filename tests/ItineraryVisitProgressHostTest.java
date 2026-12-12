@@ -40,6 +40,25 @@ public final class ItineraryVisitProgressHostTest {
         require(ItineraryVisitProgress.order(false, null, route.stops())
                 .equals(route.stops()),
             "issue 224: unscheduled trip keeps route order");
+        // Issue #367: marking A visited and rotating before the
+        // write commits leaves the recreated page reading the old
+        // progress. The pending write is carried across recreation
+        // and replayed unless the restored read already reflects
+        // it; only then may the next stop move past A.
+        var pendingMark = new ItineraryVisitProgress.PendingVisit("A", true, "route-json");
+        require(!pendingMark.reflectedIn(Set.of()),
+            "issue 367: stale restored read does not reflect the pending mark");
+        require(pendingMark.reflectedIn(Set.of("A")),
+            "issue 367: committed mark needs no replay");
+        require(!pendingMark.reflectedIn(null),
+            "issue 367: unknown restored progress still replays the pending mark");
+        var pendingUnmark = new ItineraryVisitProgress.PendingVisit("A", false, "route-json");
+        require(!pendingUnmark.reflectedIn(Set.of("A")),
+            "issue 367: stale restored read does not reflect the pending unmark");
+        require(pendingUnmark.reflectedIn(Set.of()),
+            "issue 367: committed unmark needs no replay");
+        require(new ItineraryVisitProgress(List.of(a, b), Set.of("A")).next == b,
+            "issue 367: after the pending mark lands the next stop is B");
         System.out.println("PASS_ITINERARY_VISIT_PROGRESS (" + checks + " checks)");
     }
 

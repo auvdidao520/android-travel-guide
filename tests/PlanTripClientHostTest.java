@@ -143,12 +143,54 @@ final class PlanTripClientHostTest {
                 && lone.rows().get(0).text().equals("提示：南门集合"),
             "single prefixed stop is the one numbered row");
 
+        // Issue #364: Retry-After delay-seconds and HTTP-date forms
+        // (RFC 9110 §10.2.3) pace the same wait, capped at 15 s;
+        // a past or unreadable date advertises no usable delay.
+        long base = java.time.Instant.parse("2026-12-12T00:00:00Z").toEpochMilli();
+        var httpDate = java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME;
+        String inSeven = httpDate.format(java.time.Instant.ofEpochMilli(base + 7_000)
+            .atZone(java.time.ZoneOffset.UTC));
+        check(PlanTripClient.retryAfterMs("7", 0, base) == 7_000,
+            "Retry-After delay-seconds still honoured");
+        check(PlanTripClient.retryAfterMs(inSeven, 0, base) == 7_000,
+            "Retry-After HTTP-date honoured like delay-seconds");
+        check(PlanTripClient.retryAfterMs(inSeven, base, base + 60_000) == 7_000,
+            "Retry-After HTTP-date measured from the response Date, not local clock skew");
+        check(PlanTripClient.retryAfterMs("Saturday, 12-Dec-26 00:00:07 GMT", 0, base) == 7_000,
+            "Retry-After RFC 850 date honoured");
+        check(PlanTripClient.retryAfterMs("Sat Dec 12 00:00:07 2026", 0, base) == 7_000,
+            "Retry-After asctime date honoured");
+        String inSixty = httpDate.format(java.time.Instant.ofEpochMilli(base + 60_000)
+            .atZone(java.time.ZoneOffset.UTC));
+        check(PlanTripClient.retryAfterMs(inSixty, 0, base) == 15_000,
+            "Retry-After HTTP-date capped at 15 seconds");
+        check(PlanTripClient.retryAfterMs("60", 0, base) == 15_000,
+            "Retry-After delay-seconds capped at 15 seconds");
+        String past = httpDate.format(java.time.Instant.ofEpochMilli(base - 7_000)
+            .atZone(java.time.ZoneOffset.UTC));
+        check(PlanTripClient.retryAfterMs(past, 0, base) == 0,
+            "past Retry-After HTTP-date advertises no delay");
+        check(PlanTripClient.retryAfterMs("soon", 0, base) == 0
+                && PlanTripClient.retryAfterMs("0", 0, base) == 0
+                && PlanTripClient.retryAfterMs(null, 0, base) == 0,
+            "unusable Retry-After values advertise no delay");
+        // The map-draft 202 wait reads the same header the same way.
+        String soonDate = httpDate.format(java.time.ZonedDateTime.now(
+            java.time.ZoneOffset.UTC).plusSeconds(7));
+        int mapWait = MapDraftWire.step("{\"state\":\"awaiting_reply\"}", 202,
+            soonDate, null, selected).waitMs;
+        check(mapWait > 5_000 && mapWait <= 7_000,
+            "map-draft Retry-After HTTP-date honoured, wait was " + mapWait + " ms");
+
         endpointSchemeCaseIsIgnored();
         stalledPollRecoversOnOriginalReceipt();
         gateway503RecoversOnOriginalReceipt();
+        gateway503HttpDateRetryAfterIsHonoured();
         gatewayTransientWithoutErrorBodyRecovers(502);
         gatewayTransientWithoutErrorBodyRecovers(504);
         explicitErrorBodyOn503IsTerminal();
+        genericGatewayJson503RecoversOnOriginalReceipt();
+        genericGatewayJsonSubmitPollsOriginalReceipt();
         truncated202WaitingBodyRecoversOnOriginalReceipt(false);
         truncated202WaitingBodyRecoversOnOriginalReceipt(true);
         truncated200DraftBodyIsTerminal();
@@ -164,8 +206,11 @@ final class PlanTripClientHostTest {
         terminalCodeClassifies("invalid_ovsa_reply", OvsaClient.Problem.INVALID_REPLY);
         terminalCodeClassifies("plan_trip_failed", OvsaClient.Problem.UNAVAILABLE);
         terminalCodeClassifies("connector_pipe_failed", OvsaClient.Problem.UNAVAILABLE);
-        // An unknown or malformed error body keeps the status fallback.
-        terminalCodeClassifies("terminal", OvsaClient.Problem.INVALID_REPLY);
+        // A recognised Connector code with no specific classification
+        // keeps the status fallback and stays terminal. An unrecognised
+        // code is a gateway's generic JSON, not a ticket outcome, and
+        // is retried instead (#397, covered above).
+        terminalCodeClassifies("connector_not_accepting", OvsaClient.Problem.INVALID_REPLY);
         stalledPostRecoversOnOriginalReceipt();
         droppedPostRecoversOnOriginalReceipt();
         explicitSubmitRejectionIsNotPolled();
@@ -348,6 +393,50 @@ final class PlanTripClientHostTest {
         }
     }
 
+    /** Issue #364: Retry-After may be an HTTP-date (RFC 9110
+     *  §10.2.3), not only delay-seconds. A gateway date about four
+     *  seconds out must pace the repoll like the numeric form, not
+     *  fall back to the default two-second pause. */
+    private static void gateway503HttpDateRetryAfterIsHonoured() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        AtomicReference<Long> firstGetAt = new AtomicReference<>();
+        AtomicReference<Long> secondGetAt = new AtomicReference<>();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else if (gets.incrementAndGet() == 1) {
+                firstGetAt.set(System.nanoTime());
+                byte[] body = "Service Unavailable".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/plain");
+                exchange.getResponseHeaders().set("Retry-After",
+                    java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.format(
+                        java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).plusSeconds(4)));
+                exchange.sendResponseHeaders(503, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            } else {
+                secondGetAt.set(System.nanoTime());
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            check(posts.get() == 1 && gets.get() == 2,
+                "HTTP-date Retry-After retries the same receipt once, POST once");
+            check(draft.route().stops().size() == 2,
+                "draft recovered after an HTTP-date Retry-After");
+            long gapMs = (secondGetAt.get() - firstGetAt.get()) / 1_000_000L;
+            check(gapMs >= 3_000,
+                "HTTP-date Retry-After is honoured before repolling, gap was " + gapMs + " ms");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     /** Issue #151: a bare gateway 502/504 (no {"error":...} terminal
      *  body) is likewise transient, unlike the Connector's explicit
      *  502 plan_trip_failed below. */
@@ -411,6 +500,72 @@ final class PlanTripClientHostTest {
                 "explicit error body on 503 surfaces as a terminal failure");
             check(posts.get() == 1 && gets.get() == 1,
                 "explicit error body on 503 is not retried and the POST is not resent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #397: a temporary gateway in front of the Connector can
+     *  answer its own generic JSON error ({"error":"service_unavailable"},
+     *  extra fields, free text) on the status GET. That is not a
+     *  Connector ticket outcome: polling the original receipt must
+     *  continue within the budget and return the draft once the gateway
+     *  recovers, with no second POST. Only a recognised Connector code
+     *  (plan_trip_failed above) ends the wait. */
+    private static void genericGatewayJson503RecoversOnOriginalReceipt() throws Exception {
+        for (String body : List.of(
+                "{\"error\":\"service_unavailable\"}",
+                "{\"error\":\"upstream_error\",\"message\":\"try again\"}",
+                "{\"error\":\"Service Unavailable\"}")) {
+            AtomicInteger posts = new AtomicInteger();
+            AtomicInteger gets = new AtomicInteger();
+            HttpServer server = server(exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                if ("POST".equals(exchange.getRequestMethod())) {
+                    posts.incrementAndGet();
+                    reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+                } else if (gets.incrementAndGet() == 1) {
+                    reply(exchange, 503, body);
+                } else {
+                    reply(exchange, 200, roadDraft());
+                }
+            });
+            try {
+                var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                    .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+                check(posts.get() == 1 && gets.get() == 2,
+                    "generic gateway JSON 503 " + body + " is retried on the same receipt, POST once");
+                check(draft.route().stops().size() == 2,
+                    "draft recovered after generic gateway JSON 503 " + body);
+            } finally {
+                server.stop(0);
+            }
+        }
+    }
+
+    /** Issue #397 (submit side): the same generic gateway JSON on the
+     *  POST does not prove the Connector refused the ticket, so the
+     *  original receipt is polled instead of reporting a rejection. */
+    private static void genericGatewayJsonSubmitPollsOriginalReceipt() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 503, "{\"error\":\"service_unavailable\"}");
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                .await(new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            check(posts.get() == 1 && gets.get() == 1,
+                "generic gateway JSON on submit polls the original receipt, POST once");
+            check(draft.route().stops().size() == 2,
+                "draft recovered after generic gateway JSON on submit");
         } finally {
             server.stop(0);
         }
@@ -515,7 +670,12 @@ final class PlanTripClientHostTest {
                 reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
             } else {
                 gets.incrementAndGet();
-                reply(exchange, terminal, "{\"error\":\"terminal\"}");
+                // A recognised Connector terminal code (#397): an
+                // unrecognised code would be a gateway's generic JSON
+                // and would be retried instead of ending the wait.
+                reply(exchange, terminal, terminal == 410
+                    ? "{\"error\":\"trip_receipt_cancelled\"}"
+                    : "{\"error\":\"plan_trip_failed\"}");
             }
         });
         try {
