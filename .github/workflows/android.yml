@@ -653,6 +653,8 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryPendingExport.java \
             tests/HistoryPendingExportHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryPendingExportHostTest
+      - name: Check export preparation rotation keeps busy flag
+        run: python3 tests/test_history_export_prepare_rotation_busy.py
       - name: Check history import outcome survives recreation
         run: |
           python3 tests/test_history_import_rotation.py

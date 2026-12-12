@@ -132,13 +132,17 @@ public final class ItineraryHistoryActivity extends Activity {
         setContentView(root);
         TravelUi.reveal(tabs, 3 * TravelUi.STAGGER_STEP_MS);
         render(null, "正在读取本机行程…", -1);
+        // A write started by the destroyed instance is still running:
+        // this page must not start a second transfer over it (#424).
+        // Adopt that busy state before re-preparing below: preparation
+        // is not a transfer, so assigning inFlight() afterwards would
+        // overwrite the flag prepareExport sets and reopen the
+        // import/export entries over the preparing export (#574).
+        if (!legacy) importingOrExporting = TRANSFER.inFlight();
         // Rotation during preparation: this instance re-prepares the
         // same confirmed export; the destroyed instance drops its own
         // payload, so the picker still opens at most once (#342).
         if (preparingExport != null) prepareExport(preparingExport.tripId);
-        // A write started by the destroyed instance is still running:
-        // this page must not start a second transfer over it (#424).
-        if (!legacy) importingOrExporting = TRANSFER.inFlight();
         // An import was running when recreation hit (#450): receive
         // that one run's outcome here instead of dropping it. Never
         // re-import: the first run may already have saved the trip.
