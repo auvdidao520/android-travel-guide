@@ -202,7 +202,8 @@ public final class TravelNotesActivity extends Activity {
             PendingPhotoImport restored = PendingPhotoImport.restore(
                     savedImport.getString("draftId"),
                     savedImport.getStringArrayList("uris"),
-                    savedImport.getBoolean("overflow"), NotesStore.MAX_PHOTOS);
+                    savedImport.getBoolean("overflow"), NotesStore.MAX_PHOTOS,
+                    savedImport.getInt("slots"));
             if (restored != null && pendingDelete == null && pendingSave == null && draft != null && !draft.imported
                     && restored.belongsTo(draft.id)) {
                 pendingPhotos = restored;
@@ -221,6 +222,7 @@ public final class TravelNotesActivity extends Activity {
             pending.putString("draftId", pendingPhotos.draftId);
             pending.putStringArrayList("uris", new ArrayList<>(pendingPhotos.uris));
             pending.putBoolean("overflow", pendingPhotos.overflow);
+            pending.putInt("slots", pendingPhotos.slots);
             out.putBundle("pendingPhotos", pending);
         }
         if (pendingDelete != null) out.putString("pendingDelete", pendingDelete.noteId);
@@ -699,6 +701,10 @@ public final class TravelNotesActivity extends Activity {
             int rejected = 0;
             try (NotesStore store = new NotesStore(getApplicationContext())) {
                 for (String uri : pending.uris) {
+                    // Slots are spent by successes only (#217): keep
+                    // trying fallbacks after a read failure, stop as
+                    // soon as the free slots are actually filled.
+                    if (pending.full(added.size())) break;
                     try {
                         added.add(store.importPhoto(Uri.parse(uri)));
                     } catch (IOException | RuntimeException e) {
