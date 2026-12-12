@@ -44,6 +44,11 @@ public final class ItineraryDaysActivity extends Activity {
     // by confirm or explicit cancel, never applied implicitly.
     private ItineraryDays.DayEditDraft pendingEdit;
     private boolean chipsEntered;
+    // Saved state kept for an in-page retry after a transient read
+    // failure (#476), so the retry recovers the same draft/edit form
+    // the first load would have; cleared once a load succeeds.
+    private Bundle pendingRestore;
+    private boolean loading;
     private int enteredDay = -1;
 
     static Intent open(Activity host, long id) {
@@ -110,15 +115,28 @@ public final class ItineraryDaysActivity extends Activity {
     }
 
     private void load(Bundle restored) {
+        if (loading) return;
+        loading = true;
+        pendingRestore = restored;
+        status.setText("正在读取行程…");
         IO.execute(() -> {
             ItineraryDayStore.State found = null;
+            boolean threw = false;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 found = ItineraryDayStore.load(store, id);
-            } catch (RuntimeException ignored) { }
+            } catch (RuntimeException failed) { threw = true; }
             ItineraryDayStore.State state = found;
+            ItineraryDaysLoad.Outcome outcome =
+                ItineraryDaysLoad.classify(threw, state != null);
             runOnUiThread(() -> {
+                loading = false;
                 if (!active()) return;
+                if (outcome == ItineraryDaysLoad.Outcome.TRANSIENT_FAILURE) {
+                    showLoadRetry();
+                    return;
+                }
                 if (state == null) { status.setText("这条记录目前无法分天；仍可查看原始历史。"); return; }
+                pendingRestore = null;
                 original = state;
                 draft = state.days;
                 boolean identity = restored != null
@@ -144,6 +162,29 @@ public final class ItineraryDaysActivity extends Activity {
                 if (edit != null) editDay(edit.index, edit);
             });
         });
+    }
+
+    /**
+     * Transient read failure (#476): say so plainly and offer an
+     * in-page retry of the same itinerary, instead of the
+     * unplannable message with no way back but leaving the page.
+     * The retry re-runs load() with the same saved state, so a
+     * recovered draft/edit form is restored exactly as the first
+     * load would have; success renders the original arrangement.
+     */
+    private void showLoadRetry() {
+        status.setText("读取行程时出错，可能是临时故障；原安排没有被改动。");
+        chips.removeAllViews();
+        content.removeAllViews();
+        LinearLayout card = TravelUi.card(this);
+        card.addView(TravelUi.text(this,
+            "暂时读不到这条行程的分天安排。数据库恢复后，可在本页重试同一份行程。",
+            15, TravelUi.SECONDARY, false));
+        Button retry = button("重试读取", v -> load(pendingRestore));
+        LinearLayout.LayoutParams retrySpace = new LinearLayout.LayoutParams(-1, -2);
+        retrySpace.topMargin = dp(12);
+        card.addView(retry, retrySpace);
+        addCard(card);
     }
 
     private void render() {

@@ -32,6 +32,16 @@ public final class PlacePhotoOutcomeHostTest {
             PlacePhotoOutcome.ofResponse(200, "image/jpeg"));
         equal(PlacePhotoOutcome.LOADABLE,
             PlacePhotoOutcome.ofResponse(200, "image/png; charset=binary"));
+        // Issue #455: media type/subtype are case-insensitive
+        // (RFC 9110 section 8.3.1); the same JPEG spelled
+        // "Image/JPEG" must reach the same decode checks, while a
+        // non-image type stays unavailable in any case.
+        equal(PlacePhotoOutcome.LOADABLE,
+            PlacePhotoOutcome.ofResponse(200, "Image/JPEG"));
+        equal(PlacePhotoOutcome.LOADABLE,
+            PlacePhotoOutcome.ofResponse(200, "IMAGE/PNG; charset=binary"));
+        equal(PlacePhotoOutcome.UNAVAILABLE,
+            PlacePhotoOutcome.ofResponse(200, "Text/HTML"));
         cases++;
 
         // Downloaded bytes still have to decode within the size cap:
@@ -45,6 +55,33 @@ public final class PlacePhotoOutcomeHostTest {
             PlacePhotoOutcome.ofDecoded(1234, false));
         equal(PlacePhotoOutcome.SHOW,
             PlacePhotoOutcome.ofDecoded(1234, true));
+        cases++;
+
+        // Issue #454: every compliant candidate is kept in order, so
+        // a 404 on the first photo can fall through to the second.
+        // The source filter is not relaxed: plain http, look-alike
+        // hosts, and host-suffix tricks are dropped, duplicates
+        // collapse, and the list is capped.
+        java.util.List<String> kept = PlacePhotoOutcome.candidates(
+            java.util.Arrays.asList(
+                "https://store.is.autonavi.com/showpic/1.jpg",
+                "http://store.is.autonavi.com/showpic/2.jpg",
+                "https://amap.com.evil.example/3.jpg",
+                "https://evilamap.com/4.jpg",
+                "https://aos-comment.amap.com/5.jpg",
+                "https://store.is.autonavi.com/showpic/1.jpg",
+                null, "  ", "not a url"));
+        equal(java.util.Arrays.asList(
+                "https://store.is.autonavi.com/showpic/1.jpg",
+                "https://aos-comment.amap.com/5.jpg"), kept);
+        cases++;
+
+        java.util.List<String> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 9; i++)
+            many.add("https://aos-comment.amap.com/" + i + ".jpg");
+        equal(PlacePhotoOutcome.MAX_CANDIDATES,
+            PlacePhotoOutcome.candidates(many).size());
+        equal(0, PlacePhotoOutcome.candidates(null).size());
         cases++;
 
         System.out.println("PlacePhotoOutcomeHostTest: " + cases + " cases passed");
