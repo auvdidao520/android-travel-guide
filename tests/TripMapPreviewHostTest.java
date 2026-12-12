@@ -526,6 +526,31 @@ final class TripMapPreviewHostTest {
                 PlanRow.stop("杭州植物园"), PlanRow.stop("灵隐寺"), PlanRow.stop("龙井村"))),
             "issue 148: no pre-edit rows means stop names only");
 
+        // Issue #199: starting a new plan clear()s the retained trip, but a
+        // reused map panel still holds (and draws) the old one. On resume
+        // the panel asks whether what it shows was superseded: only a shown
+        // trip whose retained copy is gone counts. A plain tab switch (no
+        // clear) keeps the current trip, and a panel showing nothing has
+        // nothing to remove.
+        TripMapPreview.clear();
+        TripMapPreview.publish(draft(abc));
+        var shownTrip = TripMapPreview.take();
+        TripMapPreview.retain(shownTrip);
+        check(!TripMapPreview.superseded(shownTrip),
+            "issue 199: tab switch without a new plan keeps the current trip");
+        check(!TripMapPreview.superseded(null),
+            "issue 199: a panel showing no trip has nothing superseded");
+        TripMapPreview.clear();
+        check(TripMapPreview.superseded(shownTrip),
+            "issue 199: new plan clear() supersedes the trip the panel still shows");
+        // The new plan's draft, once drawn and retained, is current again.
+        TripMapPreview.publish(draft(abc));
+        var newTrip = TripMapPreview.take();
+        TripMapPreview.retain(newTrip);
+        check(!TripMapPreview.superseded(newTrip),
+            "issue 199: the new draft is not superseded once retained");
+        TripMapPreview.clear();
+
         System.out.println("PASS_TRIP_MAP_PREVIEW " + assertions + " assertions");
     }
 
