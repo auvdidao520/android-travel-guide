@@ -759,6 +759,64 @@ final class TripMapPreviewHostTest {
         TripMapPreview.take();
         TripMapPreview.clear();
 
+        // Issue #441: a pending leg removed by one edit and re-added by
+        // the next is a new query, not the old one. The first a->b
+        // query is still in flight when a->c->b deletes the leg; when
+        // a->b->c brings it back (same endpoints, same mode) it must
+        // claim afresh, and the old query's timeout must not settle
+        // the re-added leg. A leg that survives every edit keeps its
+        // single claim (#329 above).
+        var bac441 = ItineraryRoute.ordered(List.of(stopB, stopA, stopC),
+            List.of("b", "a", "c"));
+        var draft441 = new PlanTripClient.Draft("rev-441", bac441,
+            List.of("", "", ""),
+            List.of(new PlanTripClient.Leg("walk", "ready", roadABFor328()),
+                    new PlanTripClient.Leg("taxi", "ready", roadBCFor328())),
+            List.of());
+        TripMapPreview.publish(draft441);
+        TripMapPreview.retain(TripMapPreview.take());
+        var abc441 = bac441.move(0, 1);
+        check(TripMapPreview.publishEdited(abc441, "rev-441"),
+            "issue 441: edit to a->b->c published");
+        var first441 = TripMapPreview.take();
+        var pendingAB441 = new TripMapPreview.Leg("a", "b", true, true);
+        check(first441.pendingRoads().contains(pendingAB441)
+            && TripMapPreview.claimRoadQuery(first441, pendingAB441),
+            "issue 441: first a->b query claimed");
+        check(!TripMapPreview.claimRoadQuery(first441, pendingAB441),
+            "issue 441: same leg not queried twice while it survives");
+        var acb441 = abc441.move(1, 2);
+        check(TripMapPreview.publishEdited(acb441, "rev-441"),
+            "issue 441: edit to a->c->b removes a->b");
+        var removed441 = TripMapPreview.take();
+        check(ids(removed441).equals(List.of("a", "c", "b"))
+            && !removed441.pendingRoads().contains(pendingAB441),
+            "issue 441: a->b gone in the middle edit");
+        var abc441Again = acb441.move(2, 1);
+        check(TripMapPreview.publishEdited(abc441Again, "rev-441"),
+            "issue 441: edit back to a->b->c published");
+        var reAdded441 = TripMapPreview.take();
+        check(reAdded441.pendingRoads().contains(pendingAB441)
+            && TripMapPreview.claimRoadQuery(reAdded441, pendingAB441),
+            "issue 441: re-added a->b claims a fresh query");
+        check(!TripMapPreview.publishRoadResult(first441, pendingAB441,
+                List.of(), 0)
+            && TripMapPreview.take() == null
+            && TripMapPreview.retained() == reAdded441
+            && reAdded441.pendingRoads().contains(pendingAB441),
+            "issue 441: old timeout cannot settle the re-added leg");
+        var lineAB441 = new TripMapPreview.Line("a", "b", true,
+            List.of(new TripMapPreview.Point(30.25, 120.15),
+                    new TripMapPreview.Point(30.22, 120.10)));
+        check(TripMapPreview.publishRoadResult(reAdded441, pendingAB441,
+                List.of(lineAB441), 600),
+            "issue 441: fresh query settles the re-added leg");
+        var settled441 = TripMapPreview.take();
+        check(settled441 != null && settled441.lines().equals(List.of(lineAB441))
+            && !settled441.pendingRoads().contains(pendingAB441),
+            "issue 441: re-added leg drawn from its own query");
+        TripMapPreview.clear();
+
         System.out.println("PASS_TRIP_MAP_PREVIEW " + assertions + " assertions");
     }
 
