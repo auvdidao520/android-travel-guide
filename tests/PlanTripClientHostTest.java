@@ -185,6 +185,7 @@ final class PlanTripClientHostTest {
         endpointSchemeCaseIsIgnored();
         stalledPollRecoversOnOriginalReceipt();
         gateway503RecoversOnOriginalReceipt();
+        awaiting202RetryAfterIsHonoured();
         gateway503HttpDateRetryAfterIsHonoured();
         gatewayTransientWithoutErrorBodyRecovers(502);
         gatewayTransientWithoutErrorBodyRecovers(504);
