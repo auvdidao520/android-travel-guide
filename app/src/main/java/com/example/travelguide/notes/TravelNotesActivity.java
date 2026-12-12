@@ -693,10 +693,16 @@ public final class TravelNotesActivity extends Activity {
      */
     private void startPhotoImport(PendingPhotoImport pending) {
         final int request = generation;
+        // Snapshot the draft's photos so a re-picked source file can be
+        // recognised by its copy's content, not by a fresh internal id
+        // (#220); the source URI itself is never stored.
+        final ArrayList<String> alreadyInDraft = draft == null
+                ? new ArrayList<>() : new ArrayList<>(draft.photos);
         setBusy(true);
         IO.execute(() -> {
             ArrayList<String> added = new ArrayList<>();
             int rejected = 0;
+            int duplicateCount = 0;
             try (NotesStore store = new NotesStore(getApplicationContext())) {
                 for (String uri : pending.uris) {
                     try {
@@ -705,10 +711,20 @@ public final class TravelNotesActivity extends Activity {
                         rejected++;
                     }
                 }
+                ArrayList<String> draftPrints = new ArrayList<>();
+                for (String id : alreadyInDraft) draftPrints.add(store.photoFingerprint(id));
+                ArrayList<String> addedPrints = new ArrayList<>();
+                for (String id : added) addedPrints.add(store.photoFingerprint(id));
+                PendingPhotoImport.ContentDedup dedup =
+                        PendingPhotoImport.dropAlreadyInDraft(draftPrints, added, addedPrints);
+                duplicateCount = dedup.duplicates.size();
+                store.cleanupPhotos(dedup.duplicates);
+                added = dedup.kept;
             } catch (RuntimeException e) {
                 rejected++;
             }
             final int failed = rejected;
+            final int duplicates = duplicateCount;
             runOnUiThread(() -> {
                 if (!alive() || generation != request || draft == null
                         || !pending.belongsTo(draft.id)) {
@@ -724,10 +740,14 @@ public final class TravelNotesActivity extends Activity {
                 if (pendingPhotos == pending) pendingPhotos = null;
                 setBusy(false);
                 drawEditor();
-                if (attached <= 0 && (failed > 0 || pending.overflow)) {
+                if (attached <= 0 && duplicates > 0 && failed == 0) {
+                    toast("这张照片已在游记中，未重复添加。");
+                } else if (attached <= 0 && (failed > 0 || pending.overflow)) {
                     toast("未能添加照片，请重新选择。");
                 } else if (failed > 0) {
                     toast("有照片未能添加，可重新选择。");
+                } else if (duplicates > 0) {
+                    toast("有照片已在游记中，未重复添加。");
                 } else if (pending.overflow || !attach.discarded.isEmpty()) {
                     toast("有照片未加入（每篇最多六张）。");
                 }
