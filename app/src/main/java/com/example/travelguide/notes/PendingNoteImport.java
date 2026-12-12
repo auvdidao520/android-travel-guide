@@ -18,7 +18,7 @@ package com.example.travelguide.notes;
  * guessing or re-importing.
  */
 final class PendingNoteImport {
-    enum Outcome { SUCCESS, FAILURE, SAVE_FAILURE }
+    enum Outcome { SUCCESS, FAILURE, SAVE_FAILURE, READ_FAILURE }
 
     private Outcome outcome;
     private boolean consumed;

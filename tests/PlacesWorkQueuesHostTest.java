@@ -3,7 +3,6 @@ package com.example.travelguide.places;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Regression for issue #170: place search and detail-photo downloads shared
@@ -21,7 +20,7 @@ public final class PlacesWorkQueuesHostTest {
 
     public static void main(String[] args) throws Exception {
         closedDetailPhotosDoNotBlockSearch();
-        cancelledQueuedPhotoDoesNotBlockNextPhoto();
+        closedDetailRunningPhotoDoesNotBlockNextPhoto();
         supersedingSearchStartsBehindStuckSearch();
         System.out.println("PASS_PLACES_WORK_QUEUES (" + cases + " cases)");
     }
@@ -52,29 +51,36 @@ public final class PlacesWorkQueuesHostTest {
         }
     }
 
-    // Closing a detail cancels its still-queued photo: that photo must not
-    // run, and the next detail's photo must not wait behind it.
-    private static void cancelledQueuedPhotoDoesNotBlockNextPhoto() throws Exception {
+    // Issue #468: closing a detail cancels its photo Future, but the
+    // download may not respond to interruption at once. The next
+    // detail's photo must still start instead of queueing behind the
+    // closed detail's stuck read on a shared single thread.
+    private static void closedDetailRunningPhotoDoesNotBlockNextPhoto() throws Exception {
         PlacesWorkQueues work = new PlacesWorkQueues();
         CountDownLatch firstStarted = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
-        AtomicBoolean cancelledRan = new AtomicBoolean();
         try {
-            work.submitPhoto(() -> {
+            Future<?> closed = work.submitPhoto(() -> {
                 firstStarted.countDown();
-                await(releaseFirst);
+                // Uninterruptible wait: keep waiting through interrupts
+                // until released, like a socket read that has not yet
+                // noticed the cancellation.
+                boolean done = false;
+                while (!done) {
+                    try {
+                        done = releaseFirst.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        // The download does not respond to interruption.
+                    }
+                }
             });
             check(firstStarted.await(5, TimeUnit.SECONDS), "first photo never started");
+            check(closed.cancel(true), "closed detail photo was not cancellable");
 
-            Future<?> queued = work.submitPhoto(() -> cancelledRan.set(true));
-            check(queued.cancel(true), "queued photo was not cancellable");
-
-            CountDownLatch nextRan = new CountDownLatch(1);
-            work.submitPhoto(nextRan::countDown);
-            releaseFirst.countDown();
-            check(nextRan.await(5, TimeUnit.SECONDS),
-                "next photo blocked behind cancelled photo");
-            check(!cancelledRan.get(), "cancelled photo still ran");
+            CountDownLatch nextStarted = new CountDownLatch(1);
+            work.submitPhoto(nextStarted::countDown);
+            check(nextStarted.await(2, TimeUnit.SECONDS),
+                "next detail photo queued behind closed detail's stuck photo");
             cases++;
         } finally {
             releaseFirst.countDown();
