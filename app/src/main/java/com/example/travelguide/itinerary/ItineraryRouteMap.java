@@ -166,8 +166,10 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     void show(ItineraryRoute next, List<RouteEstimate.Segment> segments,
             java.util.Map<String, String> stopLabels) {
         if (closed || next == null) return;
+        // A map that never started (transient SDK failure, #461) must
+        // not short-circuit: fall through so startMap() is retried.
         if (route == next && shownSegments.equals(segments)
-                && labels.equals(stopLabels)) return;
+                && labels.equals(stopLabels) && mapView != null) return;
         route = next;
         shownSegments = List.copyOf(segments);
         labels = java.util.Map.copyOf(stopLabels);
@@ -334,7 +336,13 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
 
     void resume() {
         resumed = true;
-        if (mapView == null) return;
+        if (mapView == null) {
+            // Returning to the page retries a failed SDK start (#461);
+            // startMap re-checks key/ABI/consent, and the edits below
+            // the map are not touched either way.
+            if (!closed && route != null) startMap();
+            return;
+        }
         mapView.onResume();
         if (!ready) postDelayed(timeout, 12_000);
         // Bounded retry (#430): one redraw per resume of the route

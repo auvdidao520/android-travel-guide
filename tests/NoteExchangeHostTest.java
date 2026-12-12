@@ -110,6 +110,26 @@ public final class NoteExchangeHostTest {
             checks++;
             same(false, "provider close failed".equals(expected.getMessage()));
         }
+        // Issue #467: the document provider interrupts the transfer
+        // mid-read. That is a read failure (retry the same file once
+        // the provider recovers), not evidence the JSON is invalid,
+        // so it must surface as its own type.
+        try {
+            NoteExchange.read(readFailsAfter(VALID, 16));
+            throw new AssertionError("Accepted a truncated provider read");
+        } catch (NoteExchange.ReadFailed expected) {
+            checks++;
+        }
+        // A genuinely malformed file stays a plain invalid-file
+        // failure, never a read failure.
+        try {
+            read("{not a note");
+            throw new AssertionError("Accepted invalid exchange");
+        } catch (NoteExchange.ReadFailed wrong) {
+            throw new AssertionError("Malformed JSON reported as read failure");
+        } catch (IOException expected) {
+            checks++;
+        }
         // Normal streams close cleanly through the same path.
         same("Test", NoteExchange.readAndClose(
             new ByteArrayInputStream(VALID.getBytes(StandardCharsets.UTF_8))).content.title);
@@ -122,6 +142,28 @@ public final class NoteExchangeHostTest {
         return new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)) {
             @Override public void close() throws IOException {
                 throw new IOException("provider close failed");
+            }
+        };
+    }
+
+    /** Stream that delivers {@code limit} bytes, then fails like a provider drop. */
+    private static java.io.InputStream readFailsAfter(String text, int limit) {
+        java.io.InputStream bytes =
+            new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8));
+        return new java.io.InputStream() {
+            private int delivered;
+            @Override public int read() throws IOException {
+                byte[] one = new byte[1];
+                int count = read(one, 0, 1);
+                return count == -1 ? -1 : one[0] & 0xff;
+            }
+            @Override public int read(byte[] buffer, int offset, int length)
+                    throws IOException {
+                if (delivered >= limit) throw new IOException("provider interrupted");
+                int count = bytes.read(buffer, offset,
+                    Math.min(length, limit - delivered));
+                if (count > 0) delivered += count;
+                return count;
             }
         };
     }
