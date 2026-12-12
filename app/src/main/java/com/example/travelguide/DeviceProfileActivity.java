@@ -470,13 +470,19 @@ public final class DeviceProfileActivity extends Activity {
     private void openSavedOnMap(String id) {
         links.execute(() -> {
             Intent map = null;
+            boolean readFailed = false;
             try { map = SavedPlaceLinks.openMap(this, id); }
-            catch (Exception ignored) { /* An invalid or removed pin is not opened. */ }
+            catch (Exception failed) { readFailed = true; }
             Intent target = map;
+            // A transient read failure is not a removal (issue #259):
+            // only a successful read with no hit says 已不在收藏.
+            ProfilePreview.SavedMapOutcome outcome =
+                ProfilePreview.savedMapOutcome(readFailed, target != null);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                if (target != null) startActivity(target);
-                else Toast.makeText(this, "这个地点已不在本机收藏中。", Toast.LENGTH_SHORT).show();
+                if (outcome == ProfilePreview.SavedMapOutcome.OPEN) startActivity(target);
+                else Toast.makeText(this, ProfilePreview.savedMapMessage(outcome),
+                        Toast.LENGTH_SHORT).show();
             });
         });
     }
@@ -520,17 +526,7 @@ public final class DeviceProfileActivity extends Activity {
                 || !TravelNotesActivity.ACTION_VIEW_PIN.equals(
                     data.getStringExtra(TravelNotesActivity.EXTRA_RESULT_ACTION))) return;
         String id = data.getStringExtra(TravelNotesActivity.EXTRA_PIN_ID);
-        links.execute(() -> {
-            Intent map = null;
-            try { map = SavedPlaceLinks.openMap(this, id); }
-            catch (Exception ignored) { /* An invalid or removed pin is not opened. */ }
-            Intent target = map;
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                if (target != null) startActivity(target);
-                else Toast.makeText(this, "这个地点已不在本机收藏中。", Toast.LENGTH_SHORT).show();
-            });
-        });
+        openSavedOnMap(id);
     }
 
     /** Reads the active account off-thread and renders its card state. */
