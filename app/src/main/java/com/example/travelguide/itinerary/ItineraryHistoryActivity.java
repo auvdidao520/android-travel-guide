@@ -362,9 +362,14 @@ public final class ItineraryHistoryActivity extends Activity {
             row.addView(card, cardSpace);
             add(row, position == 0 ? 18 : 14);
         }
-        if (older > 0) {
+        if (older > 0 || older < 0) {
             Button more = new Button(this);
-            more.setText("加载更早行程（还有 " + older + " 份）");
+            // Unknown (-1): the page appended but its recount failed, so
+            // offer the retry without inventing a remaining number (#432).
+            // Retrying pages from the new oldest row; an empty page reads
+            // as zero and this footer goes away.
+            more.setText(older > 0 ? "加载更早行程（还有 " + older + " 份）"
+                : "加载更早行程（剩余数量未知，点按重试）");
             more.setTextSize(13);
             TravelUi.soften(this, more, 0x8cd9ecec, TravelUi.BLUE, 16);
             more.setOnClickListener(v -> loadOlder());
@@ -379,11 +384,13 @@ public final class ItineraryHistoryActivity extends Activity {
         if (loadingOlder || shown == null || shown.isEmpty()) return;
         loadingOlder = true;
         List<DeviceItineraryStore.Entry> shownAtStart = shown;
-        int olderAtStart = shownOlder;
         DeviceItineraryStore.Entry cursor = shownAtStart.get(shownAtStart.size() - 1);
         IO.execute(() -> {
             List<DeviceItineraryStore.Entry> page = null;
-            int olderRemaining = olderAtStart;
+            // Unknown until the recount below actually reads it: if the
+            // page appends but counting then fails, the pre-append count
+            // must not pose as the remainder (#432).
+            int olderRemaining = -1;
             Set<Long> layouts = scheduled;
             if (legacy) {
                 // Legacy paging stays inside the active account and
