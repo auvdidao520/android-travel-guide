@@ -1,0 +1,63 @@
+package com.example.travelguide.itinerary;
+
+import java.util.List;
+
+/**
+ * Regression for issue #46: old text history records opened in an
+ * AlertDialog, truncating long snapshots with no reading hierarchy.
+ * The detail-page decision is pure: title chain, caption, full body
+ * (never truncated), preferences section only when present, stop chain
+ * for route trips, and which actions the page offers.
+ */
+public final class HistoryDetailHostTest {
+    private static int cases;
+
+    public static void main(String[] args) {
+        // Legacy text record: full snapshot kept, no route actions.
+        String longBody = "第一天去西湖。".repeat(200);
+        HistoryDetail legacy = HistoryDetail.of(
+            "西湖 · 雷峰塔", "12月3日 09:30", true, longBody, "慢节奏", List.of(), false);
+        check("title chain", "西湖 → 雷峰塔", legacy.title);
+        if (!legacy.caption.contains("本地示例"))
+            throw new AssertionError("caption: " + legacy.caption);
+        cases++;
+        check("body untruncated", longBody, legacy.body);
+        check("preferences shown", true, legacy.showPreferences);
+        check("no map action", false, legacy.showMapAction);
+        check("no days action", false, legacy.showDaysAction);
+
+        // Empty snapshot/preferences are stated, not hidden or invented.
+        HistoryDetail empty = HistoryDetail.of(
+            "旧行程", "1月1日 08:00", false, "  ", "", List.of(), false);
+        check("empty body stated", "（这份行程没有保存正文。）", empty.body);
+        check("preferences hidden", false, empty.showPreferences);
+
+        // Route trip: stop chain plus map/days actions; a day-scheduled
+        // trip labels the map entry read-only.
+        HistoryDetail route = HistoryDetail.of(
+            "西湖 · 灵隐寺", "12月3日 09:30", false, "正文", "",
+            List.of("西湖", "灵隐寺"), false);
+        check("map action", true, route.showMapAction);
+        check("days action", true, route.showDaysAction);
+        check("map label", "地图行程", route.mapActionLabel);
+        if (!route.stopChain.contains("西湖") || !route.stopChain.contains("灵隐寺"))
+            throw new AssertionError("stop chain: " + route.stopChain);
+        cases++;
+        HistoryDetail scheduled = HistoryDetail.of(
+            "西湖 · 灵隐寺", "12月3日 09:30", false, "正文", "",
+            List.of("西湖", "灵隐寺"), true);
+        check("readonly label", "地图行程（只读）", scheduled.mapActionLabel);
+
+        // Blank title falls back honestly.
+        check("blank title", "未命名行程", HistoryDetail.of(
+            " ", "1月1日", false, "文", "", null, false).title);
+
+        System.out.println("HistoryDetailHostTest: " + cases + " cases passed");
+    }
+
+    private static void check(String name, Object expected, Object actual) {
+        cases++;
+        if (!expected.equals(actual))
+            throw new AssertionError(name + ": expected <" + expected + "> but was <" + actual + ">");
+    }
+}

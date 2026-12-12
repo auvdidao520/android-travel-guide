@@ -1,7 +1,6 @@
 package com.example.travelguide.itinerary;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
@@ -135,14 +134,13 @@ public final class ItineraryHistoryActivity extends Activity {
         shown = entries;
         shownTotal = total;
         list.removeAllViews();
-        Button back = new Button(this);
-        back.setText("返回我的");
-        back.setTextSize(13);
-        TravelUi.soften(this, back, 0x8cd9ecec, TravelUi.BLUE, 16);
-        back.setOnClickListener(v -> finish());
-        LinearLayout.LayoutParams backSpace = new LinearLayout.LayoutParams(-2, -2);
-        list.addView(back, backSpace);
-        add(TravelUi.heading(this, "历史行程", 28), 14);
+        // Shared glass back disc (#46), same as notes and route pages.
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        titleRow.addView(TravelUi.backButton(this, false, this::finish));
+        titleRow.addView(TravelUi.heading(this, "历史行程", 28),
+            new LinearLayout.LayoutParams(0, -2, 1));
+        list.addView(titleRow);
         if (!legacy) {
             Button importButton = new Button(this);
             importButton.setText("导入行程文件");
@@ -240,17 +238,15 @@ public final class ItineraryHistoryActivity extends Activity {
                 if (scheduled.contains(item.id)) {
                     // Day layout freezes route edits (DB trigger); keep a read-only map entry.
                     edit.setText("地图行程（只读）");
-                    card.setOnClickListener(v -> days.performClick());
-                } else card.setOnClickListener(v -> edit.performClick());
+                }
                 addAction(actions, edit);
                 addAction(actions, days);
-            } else {
-                card.setOnClickListener(v -> new AlertDialog.Builder(this)
-                    .setTitle(item.title)
-                    .setMessage((item.demo ? "本地示例\n\n" : "") + item.snapshot
-                        + (item.preferences.isEmpty() ? "" : "\n\n偏好：" + item.preferences))
-                    .setPositiveButton("关闭", null).show());
             }
+            // Every card opens the independent detail page (#46); old text
+            // records no longer squeeze into an AlertDialog.
+            boolean dayScheduled = scheduled.contains(item.id);
+            card.setOnClickListener(v -> startActivity(
+                ItineraryDetailActivity.open(this, item, legacy, dayScheduled)));
             if (!legacy) {
                 Button export = action("导出行程文件", v -> prepareExport(item.id));
                 export.setContentDescription("导出行程文件：" + item.title);
