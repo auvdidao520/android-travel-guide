@@ -1,5 +1,8 @@
 package com.example.travelguide.notes;
 
+import java.util.List;
+import java.util.Objects;
+
 /** Rules for a note regardless of whether it is edited locally or exchanged. */
 final class NoteRules {
     static final int MAX_TITLE = 100;
@@ -69,6 +72,28 @@ final class NoteRules {
         return validText(title, MAX_TITLE) && validText(body, MAX_BODY)
                 && pictures >= 0 && pictures <= MAX_PHOTOS
                 && (!blank(title) || !blank(body) || pictures > 0);
+    }
+
+    /**
+     * Whether a submitted save carries exactly what the stored row
+     * already holds -- same cleaned title/body, same linked place,
+     * same photos in the same order. Confirming a save that already
+     * landed (a restored pending save replaying its content, issue
+     * #603) is unchanged and must not move {@code updated_at}, the
+     * card date and recent-order key; any real difference is an
+     * edit and updates it.
+     */
+    static boolean unchanged(String storedTitle, String storedBody,
+                             String storedPinId, String storedPinLabel,
+                             List<String> storedPhotos,
+                             String title, String body,
+                             String pinId, String pinLabel,
+                             List<String> photos) {
+        return cleaned(storedTitle).equals(cleaned(title))
+                && cleaned(storedBody).equals(cleaned(body))
+                && Objects.equals(storedPinId, pinId)
+                && Objects.equals(storedPinLabel, pinLabel)
+                && Objects.equals(storedPhotos, photos);
     }
 
     static boolean validText(String value, int limit) {

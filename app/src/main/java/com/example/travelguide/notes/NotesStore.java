@@ -128,6 +128,32 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
                 if (!photoFile(photoId).isFile()) throw new IOException("找不到已选照片。");
             }
             previouslyAttached = photoIds(db, id);
+            if (!imported) {
+                // Confirming a save that already landed (#603): a
+                // restored pending save replays the same id and
+                // content, and rewriting it would move updated_at
+                // -- the card date and recent order -- to the
+                // recovery moment. Identical content is already the
+                // stored truth, so commit without touching the row
+                // or its photo edges; a real edit falls through and
+                // updates updated_at as before. Imported copies use
+                // a fresh id and never take this path.
+                try (Cursor row = db.query("notes", NOTE_COLUMNS, "id=?",
+                        new String[]{id}, null, null, null)) {
+                    if (row.moveToFirst() && row.getInt(7) == 0
+                            && NoteRules.unchanged(row.getString(1), row.getString(2),
+                                    row.isNull(3) ? null : row.getString(3),
+                                    row.isNull(4) ? null : row.getString(4),
+                                    previouslyAttached,
+                                    content.title, content.body,
+                                    pin == null ? null : pin.id,
+                                    pin == null ? null : pin.label,
+                                    photos)) {
+                        db.setTransactionSuccessful();
+                        return;
+                    }
+                }
+            }
             ContentValues values = new ContentValues();
             values.put("title", NoteRules.cleaned(content.title));
             values.put("body", NoteRules.cleaned(content.body));
