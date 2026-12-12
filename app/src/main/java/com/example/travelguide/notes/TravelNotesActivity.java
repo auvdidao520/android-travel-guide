@@ -93,6 +93,13 @@ public final class TravelNotesActivity extends Activity {
     private final PhotoPreviewGate photoPreview = new PhotoPreviewGate();
     private boolean listRendered;
     private int generation;
+    // List rows as last rendered, and the opened note's place in
+    // the list (#489): closing the editor scrolls back to that note
+    // (or its nearest surviving neighbour) instead of the top. The
+    // anchor rides in saved state so rotation in the editor keeps it.
+    private final ArrayList<View> noteRowViews = new ArrayList<>();
+    private final ArrayList<String> noteRowIds = new ArrayList<>();
+    private NoteListAnchor listAnchor = NoteListAnchor.none();
     // A note-file import still running (or finished but not yet shown)
     // across recreation (#400): retained in-process so the recreated
     // page receives the one run's outcome instead of silence. The
@@ -169,6 +176,10 @@ public final class TravelNotesActivity extends Activity {
         TravelUi.reveal(newNoteFab, TravelUi.STAGGER_STEP_MS);
 
         pendingExport = savedState == null ? null : savedState.getString("pendingExport");
+        if (savedState != null) listAnchor = NoteListAnchor.restore(
+            savedState.getString("listAnchorId"),
+            savedState.getInt("listAnchorIndex", -1),
+            savedState.getInt("listAnchorOffset"));
         final String retainedExport = pendingExport;
         // Photos the restored draft / pending save still reference are
         // not orphans even past 24h (#226): collect their ids before
@@ -335,6 +346,9 @@ public final class TravelNotesActivity extends Activity {
         if (preparingExport != null) out.putString("preparingExport", preparingExport.noteId);
         if (attachedNoteImport != null && !attachedNoteImport.isConsumed())
             out.putBoolean("pendingNoteImport", true);
+        out.putString("listAnchorId", listAnchor.noteId);
+        out.putInt("listAnchorIndex", listAnchor.index);
+        out.putInt("listAnchorOffset", listAnchor.offset);
         super.onSaveInstanceState(out);
     }
 
@@ -359,6 +373,8 @@ public final class TravelNotesActivity extends Activity {
         draft = null;
         busy = false;
         listRendered = false;
+        noteRowViews.clear();
+        noteRowIds.clear();
         titleField = null;
         bodyField = null;
         final int request = ++generation;
@@ -373,8 +389,12 @@ public final class TravelNotesActivity extends Activity {
                     if (!alive() || generation != request || draft != null) return;
                     listRendered = true;
                     showListTitle();
-                    if (notes.isEmpty()) addEmptyRow();
+                    if (notes.isEmpty()) {
+                        listAnchor = NoteListAnchor.none();
+                        addEmptyRow();
+                    }
                     for (NotesStore.Note item : notes) addNoteRow(item);
+                    restoreListAnchor();
                     TravelUi.enterStagger(content);
                 });
             } catch (RuntimeException e) {
@@ -387,6 +407,36 @@ public final class TravelNotesActivity extends Activity {
                 });
             }
         });
+    }
+
+    /**
+     * Scroll the rebuilt list back to the opened note (#489). The
+     * detail opened from the top; the list returns to where the
+     * user left it. Consumed once, so later list reloads (import,
+     * retry) do not jump.
+     */
+    private void restoreListAnchor() {
+        if (!listAnchor.isActive()) return;
+        int target = listAnchor.resolveIndex(noteRowIds);
+        int offset = listAnchor.offset;
+        listAnchor = NoteListAnchor.none();
+        if (target < 0 || target >= noteRowViews.size()) return;
+        View row = noteRowViews.get(target);
+        scroll.post(() -> scroll.scrollTo(0, Math.max(0, row.getTop() - offset)));
+    }
+
+    /** Remember the tapped note's place before the editor resets scroll (#489). */
+    private void captureListAnchor(String id) {
+        int index = noteRowIds.indexOf(id);
+        if (index >= 0 && index < noteRowViews.size()) {
+            listAnchor = NoteListAnchor.of(id, index,
+                noteRowViews.get(index).getTop() - scroll.getScrollY());
+        } else if (!listAnchor.isActive() || !id.equals(listAnchor.noteId)) {
+            // Direct entry (list not rendered yet): anchor by id
+            // alone; a restored anchor for the same note keeps its
+            // captured offset instead of being overwritten.
+            listAnchor = NoteListAnchor.of(id, -1, 0);
+        }
     }
 
     private void showListTitle() {
@@ -468,6 +518,8 @@ public final class TravelNotesActivity extends Activity {
                 words.addView(pin);
             }
         }
+        noteRowViews.add(card);
+        noteRowIds.add(note.id);
         add(card, -2, 12);
     }
 
@@ -482,6 +534,7 @@ public final class TravelNotesActivity extends Activity {
 
     private void openNote(String id) {
         if (busy) return;
+        if (draft == null) captureListAnchor(id);
         pendingOpen = PendingNoteOpen.begin(id);
         setBusy(true);
         final int request = ++generation;
@@ -514,6 +567,10 @@ public final class TravelNotesActivity extends Activity {
                     // open editor is kept and only the toast shows.
                     if (NoteRules.reloadListAfterOpenFailure(listRendered, draft != null))
                         showList();
+                    else
+                        // The rendered list never lost its position;
+                        // no anchor jump is owed on a later reload.
+                        listAnchor = NoteListAnchor.none();
                     toast("暂时无法打开这条笔记。");
                 });
             }
@@ -522,6 +579,8 @@ public final class TravelNotesActivity extends Activity {
 
     private void startDraft(NotesStore.Pin pin) {
         if (busy) return;
+        // A new note lands at the top after saving; no list anchor.
+        listAnchor = NoteListAnchor.none();
         draft = new Draft(NotesStore.newId(), false, "", "", pin, new ArrayList<>());
         scroll.scrollTo(0, 0);
         drawEditor();
