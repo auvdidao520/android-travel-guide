@@ -231,7 +231,7 @@ public final class AccountActivity extends Activity {
             }
             try {
                 account = store.getActiveAccount();
-            } catch (AccountStore.AccountException | RuntimeException e) {
+            } catch (RuntimeException e) {
                 Log.w(TAG, "Could not refresh local profile", e);
                 refreshFailed = true;
             }
