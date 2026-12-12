@@ -2,6 +2,10 @@
 const MODES = new Map([['walk', 'walking'], ['taxi', 'driving']]);
 const MAX_PROVIDER_BYTES = 512 * 1024;
 const MAX_POINTS = 20_000;
+// A provider polyline starts/ends at the road nearest each endpoint, so
+// some snap offset is normal. Beyond this the line plainly never reaches
+// the selected endpoint (#562) and must not claim the full duration.
+const MAX_ENDPOINT_OFFSET_M = 1_000;
 const NUMBER = /^-?\d{1,3}(?:\.\d{1,8})?$/;
 
 function point(text) {
@@ -13,6 +17,20 @@ function point(text) {
 
 function same(a, b) {
   return a && b && a[0] === b[0] && a[1] === b[1];
+}
+
+function metresBetween([lon1, lat1], [lon2, lat2]) {
+  const rad = Math.PI / 180;
+  const x = (lon2 - lon1) * rad * Math.cos((lat1 + lat2) / 2 * rad);
+  const y = (lat2 - lat1) * rad;
+  return 6_371_000 * Math.hypot(x, y);
+}
+
+/** The drawn line must actually connect the selected endpoints. */
+function reachesEndpoints(line, from, to) {
+  const parts = line.geometryParts ?? [line.geometry];
+  return metresBetween(parts[0][0], [from.longitude, from.latitude]) <= MAX_ENDPOINT_OFFSET_M
+    && metresBetween(parts.at(-1).at(-1), [to.longitude, to.latitude]) <= MAX_ENDPOINT_OFFSET_M;
 }
 
 function geometry(steps, allowMultipart) {
@@ -72,7 +90,7 @@ const coordinates = ({ longitude, latitude }) => longitude.toFixed(6) + ',' + la
 /** Returns no adapter when deployment has not supplied a Web Service key. */
 export function createAmapRoadLookup({ apiKey, fetchImpl = globalThis.fetch } = {}) {
   if (typeof apiKey !== 'string' || !apiKey.trim()) return undefined;
-  return async (binding, { signal, allowMultipart = false }) => {
+  return async (binding, { signal, allowMultipart = false, fits } = {}) => {
     const mode = MODES.get(binding.mode);
     if (!mode || binding.coordinateSystem !== 'GCJ-02' || signal?.aborted) return null;
     const origin = coordinates(binding.from), destination = coordinates(binding.to);
@@ -95,8 +113,22 @@ export function createAmapRoadLookup({ apiKey, fetchImpl = globalThis.fetch } = 
         const line = geometry(path?.steps, allowMultipart);
         if (!line || typeof duration !== 'string' || !/^\d{1,10}$/.test(duration)
             || Number(duration) <= 0) continue;
+        // Endpoint fields in the response are not geometry: a short
+        // polyline near one end is not this leg's road (#562). Judge
+        // each candidate whole and fall through to a complete one in
+        // the same response; never splice or draw a synthetic link.
+        if (!reachesEndpoints(line, binding.from, binding.to)) continue;
         // Binding comes from the current validated task/request, never from response fields.
-        return { ...binding, ...line, durationSeconds: Number(duration) };
+        const candidate = { ...binding, ...line, durationSeconds: Number(duration) };
+        // A candidate the caller's wire budget cannot carry whole (#546)
+        // must not discard a later candidate from this same response
+        // that fits; never truncate geometry to make it fit.
+        if (fits !== undefined) {
+          let accepted = false;
+          try { accepted = fits(candidate) === true; } catch { accepted = false; }
+          if (!accepted) continue;
+        }
+        return candidate;
       }
       return null;
     } catch {
