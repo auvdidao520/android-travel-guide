@@ -11,6 +11,11 @@ import java.util.function.ToLongFunction;
 /** The duration of each mode is scoped to a single explicit query for an adjacent pair. */
 final class RouteEstimate {
     private static final int MAX_GEOMETRY_POINTS = 20_000;
+    // A provider polyline starts/ends at the road nearest each
+    // endpoint, so some snap offset is normal. Beyond this the line
+    // plainly never reaches the requested endpoint (#594), matching
+    // the Node Web-service lookup (#562).
+    private static final double MAX_ENDPOINT_OFFSET_M = 1_000;
     static final Result UNAVAILABLE = new Result(0, Collections.emptyList());
     enum Mode { WALK, DRIVE }
 
@@ -163,8 +168,17 @@ final class RouteEstimate {
         return latest.segment.label() + "\n步行：" + duration(latest.walk) + " · 驾车：" + duration(latest.drive);
     }
 
+    /**
+     * Pick one candidate whole: its own duration with its own
+     * geometry, never spliced. A drawable candidate must also cover
+     * the requested endpoints (#594): every step may have a valid
+     * polyline yet the line ends kilometres short of the
+     * destination, and that truncated line must not beat a complete
+     * later candidate in the same response. A truncated candidate
+     * degrades to duration-only like an incomplete one (#471).
+     */
     static <T> Result providerResult(boolean success, List<T> paths, ToLongFunction<T> duration,
-            Function<T, List<List<Point>>> geometry) {
+            Function<T, List<List<Point>>> geometry, Point from, Point to) {
         if (success && paths != null) {
             Result durationOnly = null;
             for (T path : paths) {
@@ -172,7 +186,7 @@ final class RouteEstimate {
                 long seconds = duration.applyAsLong(path);
                 if (seconds <= 0) continue;
                 List<List<Point>> lines = geometry.apply(path);
-                if (lines != null && !lines.isEmpty()) {
+                if (lines != null && !lines.isEmpty() && reachesEndpoints(lines, from, to)) {
                     // A drawable candidate wins over an earlier
                     // duration-only one in the same response, with its
                     // own duration (#398); never splice one candidate's
@@ -188,6 +202,26 @@ final class RouteEstimate {
             if (durationOnly != null) return durationOnly;
         }
         return UNAVAILABLE;
+    }
+
+    /** The drawn line must actually connect the requested endpoints. */
+    private static boolean reachesEndpoints(List<List<Point>> lines, Point from, Point to) {
+        if (from == null || to == null || lines.isEmpty()) return false;
+        List<Point> firstLine = lines.get(0);
+        List<Point> lastLine = lines.get(lines.size() - 1);
+        if (firstLine == null || firstLine.isEmpty()
+                || lastLine == null || lastLine.isEmpty()) return false;
+        return metresBetween(firstLine.get(0), from) <= MAX_ENDPOINT_OFFSET_M
+            && metresBetween(lastLine.get(lastLine.size() - 1), to) <= MAX_ENDPOINT_OFFSET_M;
+    }
+
+    private static double metresBetween(Point a, Point b) {
+        double lat = Math.toRadians(b.latitude - a.latitude);
+        double lng = Math.toRadians(b.longitude - a.longitude);
+        double h = Math.sin(lat / 2) * Math.sin(lat / 2)
+            + Math.cos(Math.toRadians(a.latitude)) * Math.cos(Math.toRadians(b.latitude))
+            * Math.sin(lng / 2) * Math.sin(lng / 2);
+        return 2 * 6_371_000 * Math.asin(Math.min(1, Math.sqrt(h)));
     }
 
     /**

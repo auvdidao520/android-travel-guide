@@ -48,6 +48,9 @@ public final class ItineraryHistoryActivity extends Activity {
     private final HistoryTransferMailbox.Listener transferListener =
         this::deliverTransfer;
     private boolean legacy, importingOrExporting, loadingOlder;
+    // The last refresh failed over a list already read (#573): the
+    // retained list renders with a retry instead of being dropped.
+    private boolean refreshFailed;
     private List<DeviceItineraryStore.Entry> shown;
     /** Trips older than the oldest shown; -1 while unknown. */
     private int shownOlder = -1;
@@ -268,6 +271,18 @@ public final class ItineraryHistoryActivity extends Activity {
             java.util.Map<Long, ItineraryDays> knownLayouts = layoutsById;
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
+                    if (display == null && shown != null && !shown.isEmpty()) {
+                        // One failed read must not drop the expanded
+                        // range (#573): keep the list already read --
+                        // its oldest entry is the boundary the retry
+                        // derives from `shown` -- and its schedule /
+                        // layout labels, instead of rendering null
+                        // over it and falling back to page one.
+                        refreshFailed = true;
+                        render(shown, empty, shownOlder);
+                        return;
+                    }
+                    refreshFailed = false;
                     scheduled = knownSchedules;
                     dayLayouts = knownLayouts;
                     render(display, empty, displayOlder);
@@ -360,6 +375,16 @@ public final class ItineraryHistoryActivity extends Activity {
             TravelUi.soften(this, importButton, 0x8cd9ecec, TravelUi.BLUE, 16);
             importButton.setOnClickListener(v -> chooseImport());
             add(importButton, 12);
+        }
+        if (refreshFailed) {
+            // The list below is the one already read (#573); retry
+            // re-reads from its oldest entry, expanded range intact.
+            Button retry = new Button(this);
+            retry.setText("刷新失败，已保留当前列表，点按重试");
+            retry.setTextSize(13);
+            TravelUi.soften(this, retry, 0x8cd9ecec, TravelUi.BLUE, 16);
+            retry.setOnClickListener(v -> refresh());
+            add(retry, 12);
         }
         if (entries == null && empty.startsWith("正在读取")) {
             add(GlassDetails.skeletonCard(this, empty), 18);
