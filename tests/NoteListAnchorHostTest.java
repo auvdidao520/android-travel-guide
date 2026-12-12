@@ -62,6 +62,25 @@ public final class NoteListAnchorHostTest {
             NoteListAnchor.restore("  ", 2, 140).resolveIndex(ids));
         cases++;
 
+        // Issue #657: browsing anchor picks the row at the viewport
+        // top -- first row whose bottom is below the scroll offset,
+        // including a half-scrolled row; past the end the last row
+        // stands, and no rows means no anchor.
+        int[] bottoms = {300, 620, 940, 1260};
+        check("top of list anchors first row", 0,
+            NoteListAnchor.visibleIndex(bottoms, 0));
+        check("half-scrolled row anchors itself", 1,
+            NoteListAnchor.visibleIndex(bottoms, 450));
+        check("row ending exactly at top is passed", 2,
+            NoteListAnchor.visibleIndex(bottoms, 620));
+        check("past the end anchors last row", 3,
+            NoteListAnchor.visibleIndex(bottoms, 5000));
+        check("no rows no browsing anchor", -1,
+            NoteListAnchor.visibleIndex(new int[0], 100));
+        check("null rows no browsing anchor", -1,
+            NoteListAnchor.visibleIndex(null, 100));
+        cases++;
+
         System.out.println("NoteListAnchorHostTest: " + cases + " cases passed");
     }
 
