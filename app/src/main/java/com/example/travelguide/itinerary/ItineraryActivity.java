@@ -600,7 +600,7 @@ public final class ItineraryActivity extends Activity {
         return decoded;
     }
 
-    /** Plain plan text for saving/fingerprinting: row texts only, no kind markers. */
+    /** Plain plan text stored as the history snapshot: row texts only, no kind markers. */
     private String planText() {
         StringBuilder text = new StringBuilder();
         for (int i = 0; i < rows.size(); i++) {
@@ -910,7 +910,10 @@ public final class ItineraryActivity extends Activity {
     }
 
     private String currentFingerprint() {
-        return currentTitle() + "\n" + lastRequest + "\n" + planText()
+        // Identity text, not the stored snapshot: a road result landing
+        // re-labels transport rows (#162) and must not un-save the plan
+        // or turn it into a second trip (#192).
+        return currentTitle() + "\n" + lastRequest + "\n" + PlanRow.identityText(rows)
             + (plannedRoute == null ? "" : "\n" + plannedRoute.toJson());
     }
 

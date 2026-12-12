@@ -81,7 +81,9 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
      * The route compares as part of identity ({@link ItinerarySaveIdentity}):
      * same-named stops can keep the text identical while the coordinates
      * change, and this save's receipt must not vouch for a route it never
-     * stored (#163). Title stays uncompared, and a route edited in history
+     * stored (#163). With the route unchanged, a leg label re-derived
+     * from a road result after the save is not a conflict either
+     * (#192). Title stays uncompared, and a route edited in history
      * after the save landed still counts as this save. The class lock
      * serializes check-then-insert across Activity instances; the unique
      * index covers writers outside this process.

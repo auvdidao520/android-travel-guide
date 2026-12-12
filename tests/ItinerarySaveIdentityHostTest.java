@@ -1,5 +1,7 @@
 package com.example.travelguide.itinerary;
 
+import java.util.List;
+
 /**
  * Regression for issue #163: a save still in flight across rotation left
  * the recreated page able to edit. Replacing the last stop with a
@@ -54,6 +56,52 @@ public final class ItinerarySaveIdentityHostTest {
                 request, snapshot, false, null, false));
         equal(false, ItinerarySaveIdentity.matches(request, snapshot, false, routeA,
                 request, snapshot, false, null, false));
+        cases++;
+
+        // Issue #192: a road result landing after the save re-labels the
+        // leg (路线待查询 -> 高德约 7 分钟) without the user editing any
+        // stop. Same route, same preferences: still this save, so the
+        // store must not conflict and force a duplicate second row.
+        String pending = "西湖\n建议步行 · 路线待查询\n灵隐寺";
+        String timed = "西湖\n建议步行 · 高德约 7 分钟\n灵隐寺";
+        equal(true, ItinerarySaveIdentity.matches(request, timed, false, routeA,
+                request, pending, false, routeA, false));
+        // A leg label that only appears once the road lands (the save
+        // happened while the edited leg had no label yet) is the same.
+        equal(true, ItinerarySaveIdentity.matches(request, timed, false, routeA,
+                request, "西湖\n灵隐寺", false, routeA, false));
+        equal(true, ItinerarySaveIdentity.matches(request,
+                "西湖\n建议打车 · 暂无高德路线\n灵隐寺", false, routeA,
+                request, "西湖\n建议打车 · 道路待确认\n灵隐寺", false, routeA, false));
+        cases++;
+
+        // The road label never vouches for a different route (#163) or
+        // for a routeless plan, whose snapshot is its only identity.
+        equal(false, ItinerarySaveIdentity.matches(request, timed, false, routeB,
+                request, pending, false, routeA, false));
+        equal(false, ItinerarySaveIdentity.matches(request, timed, false, null,
+                request, pending, false, null, false));
+        // Stop/tip text still counts even when the route is unchanged.
+        equal(false, ItinerarySaveIdentity.matches(request, timed + "\n提示：带水", false, routeA,
+                request, pending, false, routeA, false));
+        cases++;
+
+        // Issue #192, session side: the save fingerprint must not move
+        // when only a leg label is re-derived from a road result, or
+        // 已保存 flips back to 保存行程 on return to the conversation.
+        var before = List.of(PlanRow.stop("西湖"),
+                PlanRow.transport("建议步行 · 路线待查询"), PlanRow.stop("灵隐寺"));
+        var after = List.of(PlanRow.stop("西湖"),
+                PlanRow.transport("建议步行 · 高德约 7 分钟"), PlanRow.stop("灵隐寺"));
+        var unlabelled = List.of(PlanRow.stop("西湖"), PlanRow.stop("灵隐寺"));
+        equal(PlanRow.identityText(before), PlanRow.identityText(after));
+        equal(PlanRow.identityText(before), PlanRow.identityText(unlabelled));
+        // A stop legally named like a transport label (#113) is a stop:
+        // its text stays in the identity.
+        var namedLikeLabel = List.of(PlanRow.stop("建议步行 · 路线待查询"),
+                PlanRow.stop("灵隐寺"));
+        equal(false, PlanRow.identityText(namedLikeLabel)
+                .equals(PlanRow.identityText(unlabelled)));
         cases++;
 
         System.out.println("ItinerarySaveIdentityHostTest: " + cases + " cases passed");

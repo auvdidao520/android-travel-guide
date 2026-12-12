@@ -15,6 +15,15 @@ import java.util.Objects;
  * history after the save landed ({@code storedRouteEdited}), where the
  * row is still this save, just edited since, and a retry of the
  * original content must not conflict with its own row.
+ *
+ * <p>With the route unchanged, the snapshot's transport lines are not
+ * identity either (issue #192): a road result landing after the save
+ * re-labels a leg (路线待查询 -> 高德约 7 分钟), or gives a label to a
+ * leg that had none when saved, without the user editing any stop.
+ * Judging that display update a conflict forced a fail-then-retry that
+ * inserted a duplicate history row for the same trip. Stop and tip
+ * lines still compare exactly, and a plan without a route keeps its
+ * snapshot as its only identity, transport lines included.
  */
 final class ItinerarySaveIdentity {
     private ItinerarySaveIdentity() { }
@@ -22,11 +31,40 @@ final class ItinerarySaveIdentity {
     static boolean matches(String preferences, String snapshot, boolean demo, String routeJson,
             String storedPreferences, String storedSnapshot, boolean storedDemo,
             String storedRouteJson, boolean storedRouteEdited) {
-        if (!Objects.equals(preferences, storedPreferences)
-                || !Objects.equals(snapshot, storedSnapshot)
-                || demo != storedDemo) {
+        if (!Objects.equals(preferences, storedPreferences) || demo != storedDemo) {
             return false;
         }
-        return storedRouteEdited || Objects.equals(routeJson, storedRouteJson);
+        if (routeJson != null && routeJson.equals(storedRouteJson)) {
+            return withoutTransportLines(snapshot).equals(withoutTransportLines(storedSnapshot));
+        }
+        return Objects.equals(snapshot, storedSnapshot)
+                && (storedRouteEdited || Objects.equals(routeJson, storedRouteJson));
+    }
+
+    /**
+     * The snapshot with its transport lines dropped. The snapshot is
+     * plain text (row kinds are not stored), so a transport line is
+     * recognised by the exact label shapes the session produces
+     * (建议步行/打车/公共交通, optionally followed by " · …"). This only
+     * runs when both routes are present and identical, so a stop
+     * legally named like a label (#113) is present under the same name
+     * in both snapshots and dropping it from both changes nothing.
+     */
+    private static String withoutTransportLines(String snapshot) {
+        if (snapshot == null) return "";
+        StringBuilder text = new StringBuilder();
+        for (String line : snapshot.split("\n", -1)) {
+            if (isTransportLine(line)) continue;
+            if (text.length() > 0) text.append('\n');
+            text.append(line);
+        }
+        return text.toString();
+    }
+
+    private static boolean isTransportLine(String line) {
+        for (String mode : new String[] {"建议步行", "建议打车", "建议公共交通"}) {
+            if (line.equals(mode) || line.startsWith(mode + " · ")) return true;
+        }
+        return false;
     }
 }
