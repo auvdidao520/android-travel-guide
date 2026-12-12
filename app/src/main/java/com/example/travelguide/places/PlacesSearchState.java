@@ -34,6 +34,8 @@ final class PlacesSearchState {
     private int generation;
     private boolean destroyed;
     private boolean loading;
+    /** The last settled query failed; distinct from a successful empty result (#487). */
+    private boolean failed;
 
     private PlacesSearchState(String city, String keyword, String category,
                               String committedCity, String committedKeyword,
@@ -101,28 +103,40 @@ final class PlacesSearchState {
     /** Start a query, superseding every earlier one; returns its token. */
     int beginQuery() {
         loading = true;
+        failed = false;
         return ++generation;
     }
 
     /**
-     * The query carrying {@code token} settled: results rendered, an
-     * empty result, a failure, or a terminal state reached without a
-     * response (no key/consent/city). A superseded query settling
-     * does not settle the current one.
+     * The query carrying {@code token} settled. {@code success} is
+     * true only when results (possibly zero) actually rendered; a
+     * search/saved-load failure, or a terminal state reached without
+     * a response (no key/consent/city), settles as a failure so it
+     * is never presented as a successful empty result (#487). A
+     * superseded query settling does not settle the current one.
      */
-    void finishQuery(int token) {
-        if (token == generation) loading = false;
+    void finishQuery(int token, boolean success) {
+        if (token != generation) return;
+        loading = false;
+        failed = !success;
+    }
+
+    /** Whether the last settled query failed (retry, do not plan from it). */
+    boolean queryFailed() {
+        return failed;
     }
 
     /**
      * Whether 从当前列表选地点排行程 may open. While a query is loading
      * the displayed list has already been cleared, so opening the
      * planner would claim there are no places to pick even though
-     * results are on their way (issue #246); only a settled empty
-     * result may say that.
+     * results are on their way (issue #246), and after an explicit
+     * failure the cleared list must not be passed off as a
+     * successful empty result either (issue #487); only a settled
+     * successful empty result may say there are no places to pick.
      */
     boolean plannerEntryEnabled() {
-        return !loading;
+        return !loading && !failed;
     }
 
     /** Whether a response carrying {@code token} may still be rendered. */
