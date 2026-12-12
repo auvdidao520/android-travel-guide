@@ -745,5 +745,7 @@ jobs:
         run: python3 tests/test_min_sdk_desugaring.py
       - name: Check second pin draft survives late save outcome
         run: python3 tests/test_pin_save_second_draft.py
+      - name: Check pin inputs freeze while saving
+        run: python3 tests/test_pin_save_inputs_frozen.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
