@@ -52,6 +52,18 @@ public final class HistoryRouteSaveHostTest {
         check(transientFailure != null && transientFailure.contains("请重试"), "transient stays retryable");
         check(!transientFailure.equals(conflict), "conflict and transient differ");
 
+        // Issue #459: editing stop order/places in the history map
+        // must not overwrite an explicitly given (e.g. imported)
+        // title with the auto-generated stop summary. Only a stored
+        // title that IS the old route's summary follows the edit.
+        equal("爸妈周末慢游", HistoryRouteSave.titleAfterEdit(
+            "爸妈周末慢游", "西湖 · 灵隐寺", "灵隐寺 · 西湖"));
+        equal("灵隐寺 · 西湖", HistoryRouteSave.titleAfterEdit(
+            "西湖 · 灵隐寺", "西湖 · 灵隐寺", "灵隐寺 · 西湖"));
+        // Unknown old summary: preserve, never guess a rename.
+        equal("爸妈周末慢游", HistoryRouteSave.titleAfterEdit(
+            "爸妈周末慢游", null, "灵隐寺 · 西湖"));
+
         System.out.println("PASS_HISTORY_ROUTE_SAVE " + assertions + " assertions");
     }
 
