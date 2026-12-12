@@ -61,7 +61,11 @@ public final class ProfilePreviewHostTest {
         if (!note.summary.contains("西湖"))
             throw new AssertionError("note summary: " + note.summary);
         cases++;
-        check("note detail", "湖边风大。", note.detail);
+        // Issue #262: the expanded preview must show the saved place too,
+        // not only the summary line (received notes carry it as text).
+        if (!note.detail.contains("西湖") || !note.detail.contains("湖边风大。"))
+            throw new AssertionError("note detail place: " + note.detail);
+        cases++;
         check("note empty body", "（没有正文）",
             ProfilePreview.note("n2", "题", " ", null, "12月3日", false).detail);
         if (!ProfilePreview.note("n3", "题", "文", null, "12月3日", true)
@@ -75,6 +79,22 @@ public final class ProfilePreviewHostTest {
         check("expand switch", "b", ProfilePreview.toggle("a", "b"));
         check("expand collapse", null, ProfilePreview.toggle("a", "a"));
 
+        // Expanded rows survive recreation (#261): saved ids restore
+        // per kind, blanks and overflow are dropped, missing kinds
+        // stay collapsed, and a stale id simply matches no row.
+        String[] restored = ProfilePreview.restoreExpanded(
+            new String[]{"h1", "  ", "n1", "extra"});
+        check("restore length", ProfilePreview.Kind.values().length, restored.length);
+        check("restore history", "h1", restored[ProfilePreview.Kind.HISTORY.ordinal()]);
+        check("restore blank collapsed", null, restored[ProfilePreview.Kind.SAVED.ordinal()]);
+        check("restore note", "n1", restored[ProfilePreview.Kind.NOTE.ordinal()]);
+        String[] none = ProfilePreview.restoreExpanded(null);
+        check("restore null length", ProfilePreview.Kind.values().length, none.length);
+        check("restore null collapsed", null, none[0]);
+        String[] shortSaved = ProfilePreview.restoreExpanded(new String[]{"h1"});
+        check("restore short keeps first", "h1", shortSaved[0]);
+        check("restore short pads null", null, shortSaved[2]);
+
         // Every category carries a left icon glyph and an accessible name
         // (#66), and the right side only hints expansion.
         for (ProfilePreview.Kind kind : ProfilePreview.Kind.values()) {
@@ -82,6 +102,27 @@ public final class ProfilePreviewHostTest {
                 throw new AssertionError("kind icon/label: " + kind);
             cases++;
         }
+
+        // Saved-map open (#259): a transient read failure is not a
+        // removal. Only a successful read that finds no coordinate-
+        // bearing entry may say the place is no longer saved; a
+        // failed read asks for a retry, and a found place opens.
+        check("saved map found opens", ProfilePreview.SavedMapOutcome.OPEN,
+            ProfilePreview.savedMapOutcome(false, true));
+        check("saved map missing removed", ProfilePreview.SavedMapOutcome.REMOVED,
+            ProfilePreview.savedMapOutcome(false, false));
+        check("saved map read failure distinct",
+            ProfilePreview.SavedMapOutcome.READ_FAILED,
+            ProfilePreview.savedMapOutcome(true, false));
+        check("saved map failure wins over stale hit",
+            ProfilePreview.SavedMapOutcome.READ_FAILED,
+            ProfilePreview.savedMapOutcome(true, true));
+        check("removed message", "这个地点已不在本机收藏中。",
+            ProfilePreview.savedMapMessage(ProfilePreview.SavedMapOutcome.REMOVED));
+        check("read failure message", "暂时无法读取收藏，请重试。",
+            ProfilePreview.savedMapMessage(ProfilePreview.SavedMapOutcome.READ_FAILED));
+        check("open has no message", null,
+            ProfilePreview.savedMapMessage(ProfilePreview.SavedMapOutcome.OPEN));
 
         System.out.println("ProfilePreviewHostTest: " + cases + " cases passed");
     }

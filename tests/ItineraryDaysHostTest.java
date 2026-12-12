@@ -184,6 +184,25 @@ public final class ItineraryDaysHostTest {
         var eachAlone = scheduled.add("第 3 天", null, trip).move("longjing", 2, trip);
         check(RouteEstimate.segments(trip, eachAlone).isEmpty(),
             "issue 195: single-stop days generate no cross-day leg");
+        // Issue #222: the stop timeline shows, under each stop, only its
+        // same-day successor leg — the same list the query and map use.
+        // With lingyin on day 2 the timeline leg under west is
+        // west -> longjing (so its queried 7 minutes land there), and
+        // neither cross-day original leg appears under any stop.
+        var timeline = RouteEstimate.timelineLegs(sameDay);
+        check(timeline.size() == 1 && timeline.get("west") == sameDay.get(0)
+            && timeline.get("west").to() == longjing
+            && !timeline.containsKey("lingyin") && !timeline.containsKey("longjing"),
+            "issue 222: timeline shows same-day successor only, no cross-day leg");
+        // Single-day control: original adjacency, unchanged.
+        var plainTimeline = RouteEstimate.timelineLegs(plain);
+        check(plainTimeline.size() == 2 && plainTimeline.get("west").to() == lingyin
+            && plainTimeline.get("lingyin").to() == longjing
+            && !plainTimeline.containsKey("longjing"),
+            "issue 222: single-day timeline keeps original legs");
+        check(RouteEstimate.timelineLegs(List.of()).isEmpty()
+            && RouteEstimate.timelineLegs(null).isEmpty(),
+            "issue 222: unreadable layout shows no timeline leg");
         System.out.println("PASS_ITINERARY_DAYS " + checks + " assertions");
     }
 }

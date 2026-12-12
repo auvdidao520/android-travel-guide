@@ -346,7 +346,14 @@ public final class TravelMapPanel extends FrameLayout {
         // A recreated panel picks up the retained edited trip; its changed
         // legs still need their fresh roads queried (#123).
         queryPendingRoads(trip);
-        if (mapView == null) return;
+        if (mapView == null) {
+            // Consent may have been granted on another page while this
+            // panel already existed (#268): start now instead of asking
+            // again. startMap re-checks key/ABI/consent, so a panel the
+            // user never consented on stays on the enable prompt.
+            if (AmapGate.hasConsent(host)) startMap(null);
+            return;
+        }
         mapView.onResume();
         drawTrip();
         startLocationIfReady();

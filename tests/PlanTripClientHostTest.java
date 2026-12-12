@@ -120,6 +120,22 @@ final class PlanTripClientHostTest {
         check(rows.stream().map(row -> PlanRow.decode(row.encode())).toList().equals(rows),
             "row kinds survive encode/decode for recreation");
 
+        // Issue #214: a place named with a leading clock time is still
+        // just a name. Only a stop that really carries an arrival time
+        // (legacy text plan) may show a time badge; the badge must come
+        // from the row structure, never from guessing at the name.
+        check(rows.stream().allMatch(row -> row.time() == null),
+            "map draft rows carry no invented arrival time");
+        PlanRow timedName = PlanRow.stop("08:30 西湖晨跑");
+        check(timedName.time() == null && timedName.text().equals("08:30 西湖晨跑"),
+            "time-like place name stays whole with no badge");
+        PlanRow timed = PlanRow.timedStop("09:00–10:30", "西湖");
+        check("09:00–10:30".equals(timed.time()) && timed.text().equals("西湖"),
+            "legacy timed stop keeps its real arrival window separate");
+        check(PlanRow.decode(timedName.encode()).equals(timedName)
+                && PlanRow.decode(timed.encode()).equals(timed),
+            "badge presence survives encode/decode for recreation");
+
         // A lone prefixed stop still yields one numbered row.
         ItineraryRoute single = ItineraryRoute.ordered(List.of(meet), List.of("M"));
         var lone = PlanTripClient.parse(new JSONObject(singleResponse(revision)), single);
@@ -153,6 +169,8 @@ final class PlanTripClientHostTest {
         stalledPostRecoversOnOriginalReceipt();
         droppedPostRecoversOnOriginalReceipt();
         explicitSubmitRejectionIsNotPolled();
+        submit404IsMissingEndpointNotMissingReceipt();
+        poll404ReceiptUnknownStaysReceiptUnknown();
         stalledPostUnknownReceiptIsNotClaimedAccepted();
         rotationResumesOriginalReceipt();
         recreationDuringSubmitDoesNotResendPost();
@@ -837,6 +855,80 @@ final class PlanTripClientHostTest {
                 "explicit submit rejection surfaces immediately");
             check(posts.get() == 1 && gets.get() == 0,
                 "explicit submit rejection is not polled and not resent");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #252: the service does not offer /api/plan-trip at all, so
+     *  the very first POST answers 404 not_found. That is a missing
+     *  endpoint, not a missing receipt: no ticket was accepted, nothing
+     *  is polled or resent, and the failure must not be classified as a
+     *  lost receipt. A bare 404 on the POST means the same. */
+    private static void submit404IsMissingEndpointNotMissingReceipt() throws Exception {
+        for (String body : List.of("{\"error\":\"not_found\"}", "not found")) {
+            AtomicInteger posts = new AtomicInteger();
+            AtomicInteger gets = new AtomicInteger();
+            HttpServer server = server(exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                if ("POST".equals(exchange.getRequestMethod())) {
+                    posts.incrementAndGet();
+                    reply(exchange, 404, body);
+                } else {
+                    gets.incrementAndGet();
+                    reply(exchange, 200, roadDraft());
+                }
+            });
+            try {
+                OvsaClient.Failure failure = null;
+                try {
+                    new AsyncPlanTrip(twoStops(), "慢慢逛").await(
+                        new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+                } catch (OvsaClient.Failure expected) {
+                    failure = expected;
+                }
+                check(failure != null && failure.status == 404
+                        && failure.problem == OvsaClient.Problem.ENDPOINT_NOT_FOUND,
+                    "submit 404 (" + body + ") is a missing endpoint, got "
+                        + (failure == null ? null : failure.problem));
+                check(posts.get() == 1 && gets.get() == 0,
+                    "submit 404 is neither polled nor resent");
+            } finally {
+                server.stop(0);
+            }
+        }
+    }
+
+    /** Issue #252 control: accepted first, then the status GET answers
+     *  404 trip_receipt_unknown -- that one really is a missing receipt
+     *  and must keep its own classification. */
+    private static void poll404ReceiptUnknownStaysReceiptUnknown() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                gets.incrementAndGet();
+                reply(exchange, 404, "{\"error\":\"trip_receipt_unknown\"}");
+            }
+        });
+        try {
+            OvsaClient.Failure failure = null;
+            try {
+                new AsyncPlanTrip(twoStops(), "慢慢逛").await(
+                    new PlanTripClient(endpoint(server), true), () -> true, stage -> { });
+            } catch (OvsaClient.Failure expected) {
+                failure = expected;
+            }
+            check(failure != null && failure.status == 404
+                    && failure.problem == OvsaClient.Problem.RECEIPT_UNKNOWN,
+                "poll 404 trip_receipt_unknown stays a missing receipt, got "
+                    + (failure == null ? null : failure.problem));
+            check(posts.get() == 1 && gets.get() == 1,
+                "unknown receipt is not resent or repolled");
         } finally {
             server.stop(0);
         }

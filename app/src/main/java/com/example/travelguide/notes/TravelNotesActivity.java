@@ -81,6 +81,7 @@ public final class TravelNotesActivity extends Activity {
     private PendingNoteDelete pendingDelete;
     private PendingNoteSave pendingSave;
     private String pendingExport;
+    private PendingExport preparingExport;
     private boolean busy;
     private boolean listRendered;
     private int generation;
@@ -202,13 +203,34 @@ public final class TravelNotesActivity extends Activity {
             PendingPhotoImport restored = PendingPhotoImport.restore(
                     savedImport.getString("draftId"),
                     savedImport.getStringArrayList("uris"),
-                    savedImport.getBoolean("overflow"), NotesStore.MAX_PHOTOS);
+                    savedImport.getBoolean("overflow"), NotesStore.MAX_PHOTOS,
+                    savedImport.getInt("slots"));
             if (restored != null && pendingDelete == null && pendingSave == null && draft != null && !draft.imported
                     && restored.belongsTo(draft.id)) {
                 pendingPhotos = restored;
                 startPhotoImport(restored);
             } else if (restored != null && pendingDelete == null && pendingSave == null) {
                 toast("未能恢复刚选的照片，请重新选择。");
+            }
+        }
+        // An export still being prepared when recreation hit (picker not
+        // yet shown) is re-prepared by this instance so the picker still
+        // opens; the destroyed instance only discards its own token. If
+        // it no longer belongs to the open draft, say so instead of
+        // dropping it silently (#218).
+        preparingExport = savedState == null ? null
+                : PendingExport.restore(savedState.getString("preparingExport"));
+        if (preparingExport != null && (pendingDelete != null || pendingSave != null)) {
+            // A submitted delete/save supersedes the interrupted export.
+            preparingExport = null;
+        } else if (preparingExport != null) {
+            syncFields();
+            if (draft != null && draft.existing && preparingExport.belongsTo(draft.id)
+                    && !draft.dirty()) {
+                prepareExport(preparingExport.noteId);
+            } else {
+                preparingExport = null;
+                toast("导出已中断，请重新点导出游记。");
             }
         }
     }
@@ -221,6 +243,7 @@ public final class TravelNotesActivity extends Activity {
             pending.putString("draftId", pendingPhotos.draftId);
             pending.putStringArrayList("uris", new ArrayList<>(pendingPhotos.uris));
             pending.putBoolean("overflow", pendingPhotos.overflow);
+            pending.putInt("slots", pendingPhotos.slots);
             out.putBundle("pendingPhotos", pending);
         }
         if (pendingDelete != null) out.putString("pendingDelete", pendingDelete.noteId);
@@ -236,6 +259,7 @@ public final class TravelNotesActivity extends Activity {
             out.putBundle("pendingSave", pending);
         }
         out.putString("pendingExport", pendingExport);
+        if (preparingExport != null) out.putString("preparingExport", preparingExport.noteId);
         super.onSaveInstanceState(out);
     }
 
@@ -551,7 +575,17 @@ public final class TravelNotesActivity extends Activity {
         }
         String[] labels = new String[choices.size() + 1];
         labels[0] = "不关联地点";
-        for (int i = 0; i < choices.size(); i++) labels[i + 1] = choices.get(i).label;
+        for (int i = 0; i < choices.size(); i++) {
+            labels[i + 1] = choices.get(i).label;
+            // A previously linked place no longer in the saved list can
+            // share its plain label with a saved candidate; mark it so
+            // the two rows are not identical (#264).
+            if (draft.pin != null && choices.get(i).id.equals(draft.pin.id)
+                    && choices.stream().anyMatch(other -> !other.id.equals(draft.pin.id)
+                        && other.label.equals(draft.pin.label))) {
+                labels[i + 1] += "（当前关联）";
+            }
+        }
         new AlertDialog.Builder(this).setTitle("关联地点").setItems(labels, (dialog, which) -> {
             syncFields();
             draft.pin = which == 0 ? null : choices.get(which - 1);
@@ -620,7 +654,12 @@ public final class TravelNotesActivity extends Activity {
             toast("请先保存修改，再导出游记。");
             return;
         }
-        String noteId = draft.id;
+        preparingExport = PendingExport.begin(draft.id);
+        prepareExport(draft.id);
+    }
+
+    /** Prepare the export snapshot, then hand its token to the picker. */
+    private void prepareExport(String noteId) {
         int request = generation;
         setBusy(true);
         IO.execute(() -> {
@@ -632,11 +671,15 @@ public final class TravelNotesActivity extends Activity {
                         IO.execute(() -> transfer.discard(token));
                         return;
                     }
+                    preparingExport = null;
                     setBusy(false);
                     openExportPicker(token);
                 });
             } catch (IOException | RuntimeException e) {
-                runOnUiThread(() -> fail(request, "无法准备游记，未创建导出文件。"));
+                runOnUiThread(() -> {
+                    preparingExport = null;
+                    fail(request, "无法准备游记，未创建导出文件。");
+                });
             }
         });
     }
@@ -706,22 +749,43 @@ public final class TravelNotesActivity extends Activity {
      */
     private void startPhotoImport(PendingPhotoImport pending) {
         final int request = generation;
+        // Snapshot the draft's photos so a re-picked source file can be
+        // recognised by its copy's content, not by a fresh internal id
+        // (#220); the source URI itself is never stored.
+        final ArrayList<String> alreadyInDraft = draft == null
+                ? new ArrayList<>() : new ArrayList<>(draft.photos);
         setBusy(true);
         IO.execute(() -> {
             ArrayList<String> added = new ArrayList<>();
             int rejected = 0;
+            int duplicateCount = 0;
             try (NotesStore store = new NotesStore(getApplicationContext())) {
                 for (String uri : pending.uris) {
+                    // Slots are spent by successes only (#217): keep
+                    // trying fallbacks after a read failure, stop as
+                    // soon as the free slots are actually filled.
+                    if (pending.full(added.size())) break;
                     try {
                         added.add(store.importPhoto(Uri.parse(uri)));
                     } catch (IOException | RuntimeException e) {
                         rejected++;
                     }
                 }
+                ArrayList<String> draftPrints = new ArrayList<>();
+                for (String id : alreadyInDraft) draftPrints.add(store.photoFingerprint(id));
+                ArrayList<String> addedPrints = new ArrayList<>();
+                for (String id : added) addedPrints.add(store.photoFingerprint(id));
+                PendingPhotoImport.ContentDedup dedup =
+                        PendingPhotoImport.dropAlreadyInDraft(draftPrints, added, addedPrints);
+                duplicateCount = dedup.duplicates.size();
+                store.cleanupPhotos(dedup.duplicates);
+                added.clear();
+                added.addAll(dedup.kept);
             } catch (RuntimeException e) {
                 rejected++;
             }
             final int failed = rejected;
+            final int duplicates = duplicateCount;
             runOnUiThread(() -> {
                 if (!alive() || generation != request || draft == null
                         || !pending.belongsTo(draft.id)) {
@@ -737,10 +801,14 @@ public final class TravelNotesActivity extends Activity {
                 if (pendingPhotos == pending) pendingPhotos = null;
                 setBusy(false);
                 drawEditor();
-                if (attached <= 0 && (failed > 0 || pending.overflow)) {
+                if (attached <= 0 && duplicates > 0 && failed == 0) {
+                    toast("这张照片已在游记中，未重复添加。");
+                } else if (attached <= 0 && (failed > 0 || pending.overflow)) {
                     toast("未能添加照片，请重新选择。");
                 } else if (failed > 0) {
                     toast("有照片未能添加，可重新选择。");
+                } else if (duplicates > 0) {
+                    toast("有照片已在游记中，未重复添加。");
                 } else if (pending.overflow || !attach.discarded.isEmpty()) {
                     toast("有照片未加入（每篇最多六张）。");
                 }
