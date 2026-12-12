@@ -1,7 +1,11 @@
 package com.example.travelguide.itinerary;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -50,6 +54,14 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
     private static final AtomicReference<TripMapPreview> pending=new AtomicReference<>();
     private static final AtomicReference<Listener> listener=new AtomicReference<>();
     private static final AtomicReference<TripMapPreview> retained=new AtomicReference<>();
+    // Edited legs already sent for a fresh road query, keyed by the edited
+    // route instance. This lives with the retained draft, not with a map
+    // panel instance: rotation recreates the panel while a query is in
+    // flight, and a per-panel dedupe let the new panel query the same leg
+    // again, after which the old failure resolved the leg and the new
+    // success was rejected as no longer pending (#161). A later edit is a
+    // new route instance, so its legs query again.
+    private static final Map<ItineraryRoute,Set<String>> roadQueriesStarted=new WeakHashMap<>();
 
     /** A preview without leg bookkeeping (no edit can be derived from it). */
     public TripMapPreview(ItineraryRoute route,List<Line> lines) {
@@ -200,6 +212,22 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
         }
         nextLines.addAll(road);
         return new TripMapPreview(route,List.copyOf(nextLines),List.copyOf(nextLegs));
+    }
+
+    /**
+     * Claims the one fresh-road query for a pending leg of this edit.
+     * Returns false when the same directed leg in the same mode was
+     * already claimed for the same route instance — e.g. by the panel
+     * instance rotation just replaced — so exactly one query settles
+     * the leg and no stale failure can overtake its success (#161).
+     */
+    static boolean claimRoadQuery(TripMapPreview trip,Leg leg) {
+        if(trip==null||trip.route()==null||leg==null)return false;
+        synchronized(roadQueriesStarted){
+            Set<String> started=roadQueriesStarted.computeIfAbsent(
+                trip.route(),route->new HashSet<>());
+            return started.add(leg.fromId()+"->"+leg.toId()+"|"+leg.walking());
+        }
     }
 
     /** Registers the foreground map page and immediately delivers any pending preview. */

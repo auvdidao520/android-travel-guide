@@ -51,11 +51,6 @@ public final class TravelMapPanel extends FrameLayout {
     private final java.util.List<Marker> tripMarkers = new java.util.ArrayList<>();
     private final java.util.List<com.amap.api.maps.model.Polyline> tripLines = new java.util.ArrayList<>();
     private boolean tripPending;
-    // Edited legs already sent for a fresh road query, keyed by the edited
-    // route instance so a later edit of the same stops queries again while
-    // redraws of this edit do not duplicate the request (#123).
-    private final java.util.Map<com.example.travelguide.itinerary.ItineraryRoute, java.util.Set<String>>
-        roadQueriesStarted = new java.util.WeakHashMap<>();
     private static final String MAP_STATE = "home_native_map";
     private static final long LOAD_WAIT_MS = 12_000L;
     private static final String PIN_OPEN = "home_travel_pins_open";
@@ -511,11 +506,11 @@ public final class TravelMapPanel extends FrameLayout {
     private void queryPendingRoads(com.example.travelguide.itinerary.TripMapPreview preview) {
         if (preview == null || preview.route() == null || preview.pendingRoads().isEmpty()) return;
         if (!AmapGate.hasConfiguredKey(host) || !AmapGate.hasConsent(host)) return;
-        java.util.Set<String> started = roadQueriesStarted.computeIfAbsent(
-            preview.route(), route -> new java.util.HashSet<>());
         for (var leg : preview.pendingRoads()) {
-            if (!started.add(leg.fromId() + "->" + leg.toId() + "|" + leg.walking())) continue;
-            // The merged result comes back through the TripMapPreview
+            // TripRoadQuery claims each leg against the retained draft,
+            // so this panel — or one recreated by rotation — never sends
+            // a second query for a leg already in flight (#161). The
+            // merged result comes back through the TripMapPreview
             // foreground listener (or pending on resume), never through a
             // second direct callback into this panel (#147).
             com.example.travelguide.itinerary.TripRoadQuery.query(host, preview, leg);

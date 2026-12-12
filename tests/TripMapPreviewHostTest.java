@@ -353,6 +353,46 @@ final class TripMapPreviewHostTest {
             "issue 147: late result for superseded edit delivers nothing");
         TripMapPreview.clear();
 
+        // Issue #161: rotating while a changed leg's road query is in
+        // flight recreates the map panel, whose per-instance dedupe used
+        // to start a second query for the same leg of the same retained
+        // draft; the old failure then resolved the leg and the new
+        // success was rejected as no longer pending. The claim therefore
+        // lives with the retained draft, not with a panel instance: the
+        // recreated panel cannot claim the same leg again, so exactly
+        // one query settles it.
+        TripMapPreview.clear();
+        TripMapPreview.publish(draft(abc));
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(swapped), "issue 161: edit published");
+        var inFlight = TripMapPreview.take();
+        var pendingBA = new TripMapPreview.Leg("b", "a", true, true);
+        check(TripMapPreview.claimRoadQuery(inFlight, pendingBA),
+            "issue 161: first panel claims the pending leg query");
+        check(!TripMapPreview.claimRoadQuery(inFlight, pendingBA),
+            "issue 161: recreated panel cannot re-query the same leg of the same draft");
+        check(TripMapPreview.claimRoadQuery(inFlight,
+                new TripMapPreview.Leg("a", "c", false, true)),
+            "issue 161: a different pending leg still queries");
+        check(TripMapPreview.claimRoadQuery(inFlight,
+                new TripMapPreview.Leg("a", "b", true, true)),
+            "issue 161: the reverse direction is a different query");
+        check(TripMapPreview.claimRoadQuery(inFlight,
+                new TripMapPreview.Leg("b", "a", false, true)),
+            "issue 161: a different mode is a different query");
+        // The single claimed query's success is the result that lands.
+        check(TripMapPreview.publishRoadResult(inFlight, pendingBA, List.of(lineBA))
+            && TripMapPreview.take().lines().equals(List.of(lineBA)),
+            "issue 161: the one claimed query draws its road");
+        // A later edit is a new draft: its pending leg queries again even
+        // though the same directed leg was claimed for the previous edit.
+        check(TripMapPreview.publishEdited(swapped.move(2, 0)),
+            "issue 161: superseding edit published");
+        var nextEdit = TripMapPreview.take();
+        check(TripMapPreview.claimRoadQuery(nextEdit, pendingBA),
+            "issue 161: a new edit may query the same directed leg again");
+        TripMapPreview.clear();
+
         // Issue #148: replacing only the first stop must not strip the
         // session rows of a leg the edit never touched. The map already
         // keeps the surviving directed road (#123); the conversation must

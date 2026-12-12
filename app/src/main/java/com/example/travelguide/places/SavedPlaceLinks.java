@@ -72,13 +72,9 @@ public final class SavedPlaceLinks {
         try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
             for (Place place : db.list()) {
                 if (!id.equals(place.id) || !place.hasCoordinates()) continue;
-                ArrayList<String> names = new ArrayList<>(), labels = new ArrayList<>();
-                names.add(place.name); labels.add(place.demo ? "本地示例" : place.address);
-                return new Intent(app, PlacesMapActivity.class)
-                    .putStringArrayListExtra("names", names)
-                    .putStringArrayListExtra("labels", labels)
-                    .putExtra("coordinates", new double[]{place.longitude, place.latitude})
-                    .putExtra("configured", AmapGate.hasConfiguredKey(app));
+                // Same factory as the places entry, so the pin keeps its id
+                // and plannable-coordinate flag for AI itinerary (#171).
+                return PlacesMapActivity.intent(app, List.of(place));
             }
         }
         return null;
