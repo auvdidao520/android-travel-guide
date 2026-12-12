@@ -120,6 +120,22 @@ final class PlanTripClientHostTest {
         check(rows.stream().map(row -> PlanRow.decode(row.encode())).toList().equals(rows),
             "row kinds survive encode/decode for recreation");
 
+        // Issue #214: a place named with a leading clock time is still
+        // just a name. Only a stop that really carries an arrival time
+        // (legacy text plan) may show a time badge; the badge must come
+        // from the row structure, never from guessing at the name.
+        check(rows.stream().allMatch(row -> row.time() == null),
+            "map draft rows carry no invented arrival time");
+        PlanRow timedName = PlanRow.stop("08:30 西湖晨跑");
+        check(timedName.time() == null && timedName.text().equals("08:30 西湖晨跑"),
+            "time-like place name stays whole with no badge");
+        PlanRow timed = PlanRow.timedStop("09:00–10:30", "西湖");
+        check("09:00–10:30".equals(timed.time()) && timed.text().equals("西湖"),
+            "legacy timed stop keeps its real arrival window separate");
+        check(PlanRow.decode(timedName.encode()).equals(timedName)
+                && PlanRow.decode(timed.encode()).equals(timed),
+            "badge presence survives encode/decode for recreation");
+
         // A lone prefixed stop still yields one numbered row.
         ItineraryRoute single = ItineraryRoute.ordered(List.of(meet), List.of("M"));
         var lone = PlanTripClient.parse(new JSONObject(singleResponse(revision)), single);
