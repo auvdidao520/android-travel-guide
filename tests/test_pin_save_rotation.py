@@ -44,7 +44,7 @@ class PinSaveRotation(unittest.TestCase):
                          r'private void consumePinSaveOutcome\(\).*?\n    /\*\* Translucent')
         self.assertIn('clearPinDraft()', consume,
                       'success clears the submitted form exactly once')
-        self.assertIn('addPin(', consume,
+        self.assertIn('addPinEditor(', consume,
                       'failure reopens the submitted form for retry')
         self.assertIn('保存失败，请重试', consume)
 
