@@ -80,7 +80,7 @@ public final class ItineraryExchangeHostTest {
         // Malformed or foreign visited payloads are rejected, never silently dropped.
         fails(ItineraryExchange.Problem.VERSION,
             utf8(json(full).put("visited", new JSONArray().put("B")).toString()));
-        fails(ItineraryExchange.Problem.VERSION, utf8(json(marked).put("version", 3).toString()));
+        fails(ItineraryExchange.Problem.VERSION, utf8(json(marked).put("version", 4).toString()));
         fails(ItineraryExchange.Problem.INVALID,
             utf8(json(marked).put("visited", new JSONArray()).toString()));
         fails(ItineraryExchange.Problem.INVALID,
@@ -90,6 +90,82 @@ public final class ItineraryExchangeHostTest {
         fails(ItineraryExchange.Problem.INVALID, utf8(json(marked).put("visited", "A").toString()));
         fails(ItineraryExchange.Problem.INVALID,
             utf8(json(marked).put("stops", JSONObject.NULL).toString()));
+
+        // Issue #35: a day-scheduled trip exports whole (version 3) instead of
+        // being refused, keeping the day layout and visit progress together.
+        var layout = ItineraryDays.initial(dayRoute)
+            .rename(0, "抵达日", java.time.LocalDate.of(2030, 1, 1), dayRoute)
+            .add("次日", java.time.LocalDate.of(2030, 1, 2), dayRoute)
+            .move("B", 1, dayRoute).move("C", 1, dayRoute);
+        byte[] multi = ItineraryExchange.encode(new ItineraryExchange.Trip("多日", "慢一点", snapshot, false,
+            1796896959000L, false, dayRoute, Set.of("A"), layout));
+        var multiTrip = ItineraryExchange.decode(multi);
+        check(json(multi).getInt("version") == 3, "day-scheduled export is format version 3");
+        check(multiTrip.days != null && multiTrip.days.json().equals(layout.json()),
+            "day layout round-trips whole");
+        check(multiTrip.days.dayOf("A") == 0 && multiTrip.days.dayOf("C") == 1
+            && multiTrip.days.days.get(1).date.toString().equals("2030-01-02")
+            && multiTrip.days.days.get(0).name.equals("抵达日"), "day names, dates and stop partition kept");
+        check(multiTrip.visited.equals(Set.of("A")), "multi-day export keeps visit progress");
+        check(Arrays.equals(multi, ItineraryExchange.encode(multiTrip)), "multi-day canonical lossless");
+        // No visit marks yet: still version 3, visited present but empty.
+        byte[] multiUnmarked = ItineraryExchange.encode(new ItineraryExchange.Trip("多日", "", snapshot, false,
+            1796896959000L, false, dayRoute, Set.of(), layout));
+        var multiUnmarkedTrip = ItineraryExchange.decode(multiUnmarked);
+        check(json(multiUnmarked).getInt("version") == 3 && multiUnmarkedTrip.visited.isEmpty()
+            && multiUnmarkedTrip.days.json().equals(layout.json()), "unmarked multi-day round-trips");
+        // A custom single day (named/dated) is a saved layout too and must not
+        // be flattened to version 1.
+        var customDay = ItineraryDays.initial(dayRoute)
+            .rename(0, "西湖日", java.time.LocalDate.of(2030, 1, 1), dayRoute);
+        var customTrip = ItineraryExchange.decode(ItineraryExchange.encode(
+            new ItineraryExchange.Trip("单日自定义", "", snapshot, false, 1796896959000L, false,
+                dayRoute, Set.of(), customDay)));
+        check(customTrip.days != null && customTrip.days.json().equals(customDay.json()),
+            "custom single-day layout round-trips");
+        // The untouched default single day is no layout at all: it stays
+        // version 1/2 and imports without a schedule, exactly as before.
+        byte[] untouched = ItineraryExchange.encode(new ItineraryExchange.Trip("单日", "", snapshot, false,
+            1796896959000L, false, dayRoute, Set.of(), ItineraryDays.initial(dayRoute)));
+        check(json(untouched).getInt("version") == 1
+            && ItineraryExchange.decode(untouched).days == null,
+            "default single day stays version 1 with no layout");
+        check(trip.days == null && markedTrip.days == null && legacy.days == null,
+            "version 1/2 imports carry no day layout");
+        // Malformed day payloads are rejected whole, never partially imported.
+        fails(ItineraryExchange.Problem.VERSION, utf8(json(multi).put("version", 4).toString()));
+        JSONObject noDays = json(multi); noDays.remove("days");
+        fails(ItineraryExchange.Problem.VERSION, utf8(noDays.toString()));
+        JSONObject missingStop = json(multi);
+        missingStop.getJSONArray("days").getJSONObject(1).put("stops", new JSONArray().put("B"));
+        fails(ItineraryExchange.Problem.INVALID, utf8(missingStop.toString()));
+        JSONObject duplicateStop = json(multi);
+        duplicateStop.getJSONArray("days").getJSONObject(1).getJSONArray("stops").put("A");
+        fails(ItineraryExchange.Problem.INVALID, utf8(duplicateStop.toString()));
+        JSONObject unknownStop = json(multi);
+        unknownStop.getJSONArray("days").getJSONObject(1).put("stops",
+            new JSONArray().put("B").put("missing"));
+        fails(ItineraryExchange.Problem.INVALID, utf8(unknownStop.toString()));
+        JSONObject reversedDates = json(multi);
+        reversedDates.getJSONArray("days").getJSONObject(1).put("date", "2029-12-31");
+        fails(ItineraryExchange.Problem.INVALID, utf8(reversedDates.toString()));
+        JSONObject badDate = json(multi);
+        badDate.getJSONArray("days").getJSONObject(1).put("date", "2030-13-02");
+        fails(ItineraryExchange.Problem.INVALID, utf8(badDate.toString()));
+        JSONObject extraDayField = json(multi);
+        extraDayField.getJSONArray("days").getJSONObject(0).put("note", "x");
+        fails(ItineraryExchange.Problem.VERSION, utf8(extraDayField.toString()));
+        JSONObject tooManyDays = json(multi);
+        JSONArray manyDays = tooManyDays.getJSONArray("days");
+        while (manyDays.length() <= ItineraryDays.MAX_DAYS)
+            manyDays.put(new JSONObject().put("name", "空日").put("date", JSONObject.NULL)
+                .put("stops", new JSONArray()));
+        fails(ItineraryExchange.Problem.INVALID, utf8(tooManyDays.toString()));
+        fails(ItineraryExchange.Problem.INVALID,
+            utf8(json(multi).put("stops", JSONObject.NULL).toString()));
+        fails(ItineraryExchange.Problem.INVALID,
+            utf8(json(multi).put("visited", new JSONArray().put("missing")).toString()));
+        fails(ItineraryExchange.Problem.INVALID, utf8(json(multi).put("days", "x").toString()));
 
         fails(ItineraryExchange.Problem.INVALID, new byte[]{(byte)0xC0, (byte)0xAF});
         fails(ItineraryExchange.Problem.INVALID, utf8(text(full) + "{}"));
