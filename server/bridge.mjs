@@ -276,6 +276,27 @@ export function createBridge({
     settle(200, { draft });
   }
 
+  // A validated draft can beat the trusted started notice (#362):
+  // the notice is best-effort, so ordering is not guaranteed. The
+  // draft waits on the slot (enriching, acceptedDraft set, so the
+  // deadline and phone-cancel paths already degrade it) and only a
+  // matching started notice may authorize the road lookup. A notice
+  // naming a different task than the artifact can never authorize
+  // it, so degrade at once instead of waiting out the deadline.
+  function resumeRoadDraft(slot) {
+    if (!slot?.awaitingRoad || pending !== slot) return;
+    const native = slot.receipt?.nativeMilestone;
+    if (native?.state !== 'started') return;
+    const parsed = slot.awaitingRoad;
+    slot.awaitingRoad = undefined;
+    if (native.id !== parsed.taskId) {
+      lastDeliveredId = slot.id;
+      settle(200, { draft: degradedDraft(slot.acceptedDraft) });
+      return;
+    }
+    void finishRoadDraft(slot, parsed, native.id);
+  }
+
   async function handle(req) {
     if (!isConnectorRequest(req)) return;
     let result;
@@ -314,7 +335,17 @@ export function createBridge({
               result = req.payload.input.state === 'failed'
                 ? recordTripFailure(pending, req.payload.input)
                 : recordTripStopped(pending, req.payload.input);
-              if (pending.enriching) {
+              if (pending.awaitingRoad) {
+                // The task ended before any trusted started notice
+                // could authorize roads for the validated draft:
+                // deliver its stops with legs explicitly unavailable
+                // instead of holding the receipt to the deadline.
+                const slot = pending;
+                slot.awaitingRoad = undefined;
+                lastDeliveredId = slot.id;
+                settle(200, { draft: degradedDraft(slot.acceptedDraft) });
+                result = { updated: false };
+              } else if (pending.enriching) {
                 // A validated draft already arrived; it wins over a late
                 // terminal notice and settles through the road lookup.
                 result = { updated: false };
@@ -333,6 +364,7 @@ export function createBridge({
               }
             } else {
               result = recordTripMilestone(pending, req.payload.input);
+              resumeRoadDraft(pending);
             }
             break;
           }
@@ -382,6 +414,19 @@ export function createBridge({
                 // delivers these stops with degraded legs instead of 504.
                 slot.acceptedDraft = parsed.draft;
                 void finishRoadDraft(slot, parsed, native.id);
+              } else if (slot.roadAbort) {
+                // The draft beat the trusted started notice (#362).
+                // Settling now would publish 'pending' legs no query
+                // will ever run, and the late notice could not revive
+                // the receipt. Hold the validated draft on the slot
+                // within the existing deadline: resumeRoadDraft runs
+                // the lookup when the matching notice lands, and
+                // expire() degrades the legs to unavailable if it
+                // never does. The artifact's taskId alone is not
+                // authority, so no provider call starts here.
+                slot.enriching = true;
+                slot.acceptedDraft = parsed.draft;
+                slot.awaitingRoad = parsed;
               } else {
                 lastDeliveredId = id;
                 settle(200, { draft: parsed.draft });

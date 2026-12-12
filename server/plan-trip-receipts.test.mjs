@@ -301,17 +301,121 @@ test('opt-in binds road evidence to the native task and revision; old clients an
   assert.equal(calls.length, 2);
 });
 
-test('opt-in without a provider or without a native started event preserves the validated stop-only result', async (t) => {
-  for (const [opts, mark] of [[{}, true], [{ roadLookup: assert.fail }, false]]) {
-    const s = await scenario(t, opts);
-    const authorization = key();
-    await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
-    const [event] = s.events;
-    if (mark) await s.mark(event);
-    const done = await s.complete(event, { proposal: proposedRoute });
-    assert.equal(done.received.ok, true);
-    await expect(s.status(authorization), 200, { draft: done.draft });
-  }
+test('opt-in without a provider preserves the validated stop-only result', async (t) => {
+  const s = await scenario(t);
+  const authorization = key();
+  await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  await s.mark(event);
+  const done = await s.complete(event, { proposal: proposedRoute });
+  assert.equal(done.received.ok, true);
+  await expect(s.status(authorization), 200, { draft: done.draft });
+});
+
+test('a draft arriving before the trusted started notice still gets its road lookup (#362)', async (t) => {
+  const calls = [];
+  const s = await scenario(t, { roadLookup(binding) {
+    calls.push(binding);
+    return binding.mode === 'walk' ? success(binding) : null;
+  } });
+  const authorization = key();
+  await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  // Draft first: no trusted notice yet, so no road call may run and
+  // the receipt must stay pending instead of settling with legs
+  // that promise a query nobody will execute.
+  const done = await s.complete(event, { proposal: proposedRoute });
+  assert.equal(done.received.ok, true);
+  assert.equal(calls.length, 0);
+  await expect(s.status(authorization), 202, waiting);
+  // A duplicate delivery while waiting stays idempotent.
+  assert.equal((await s.complete(event, { proposal: proposedRoute })).received.ok, true);
+  // The matching trusted started notice resumes the same receipt.
+  assert.equal((await s.mark(event)).ok, true);
+  const { draft } = done;
+  await expect(finished(s, authorization), 200, { draft: { ...draft, legs: [
+    { ...draft.legs[0], status: 'ready', geometry: success({}).geometry, durationSeconds: 420 },
+    { ...draft.legs[1], status: 'unavailable' },
+  ] } });
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((call) => call.taskId === 't1'));
+});
+
+test('a created notice before the draft does not authorize roads; the later started does (#362)', async (t) => {
+  const calls = [];
+  const s = await scenario(t, { roadLookup(binding) {
+    calls.push(binding);
+    return success(binding);
+  } });
+  const authorization = key();
+  await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  const created = await s.bridge.handle(envelope('action', {
+    name: TRIP_PROGRESS_ACTION,
+    input: { message_id: event.message.id, revision: event.data.travel_plan_v1.revision,
+      task_id: 't1', state: 'created' },
+  }));
+  assert.equal(created.ok, true);
+  const done = await s.complete(event, { proposal: proposedRoute });
+  assert.equal(done.received.ok, true);
+  assert.equal(calls.length, 0);
+  await expect(s.status(authorization), 202, waiting);
+  assert.equal((await s.mark(event)).ok, true);
+  const settled = await finished(s, authorization);
+  assert.equal(settled.status, 200);
+  const body = await settled.json();
+  assert.ok(body.draft.legs.every((leg) => leg.status === 'ready'));
+  assert.equal(calls.length, 2);
+});
+
+test('no trusted started notice by the deadline degrades legs to unavailable, never pending (#362)', async (t) => {
+  let calls = 0;
+  const s = await scenario(t, { asyncTimeoutMs: 300, roadLookup() { calls++; return null; } });
+  const authorization = key();
+  await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  const done = await s.complete(event, { proposal: proposedRoute });
+  assert.equal(done.received.ok, true);
+  await expect(s.status(authorization), 202, waiting);
+  await sleep(360);
+  const degraded = { draft: { ...done.draft,
+    legs: done.draft.legs.map((leg) => ({ ...leg, status: 'unavailable' })) } };
+  await expect(s.status(authorization), 200, degraded);
+  assert.equal(calls, 0);
+  // A started notice after the deadline cannot revive the receipt.
+  assert.equal((await s.mark(event)).ok, false);
+  await expect(s.status(authorization), 200, degraded);
+});
+
+test('a started notice for a different task than the artifact degrades without road calls (#362)', async (t) => {
+  let calls = 0;
+  const s = await scenario(t, { roadLookup() { calls++; return null; } });
+  const authorization = key();
+  await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  const done = await s.complete(event, { proposal: proposedRoute });
+  assert.equal(done.received.ok, true);
+  await expect(s.status(authorization), 202, waiting);
+  assert.equal((await s.mark(event, 't2')).ok, true);
+  const degraded = { draft: { ...done.draft,
+    legs: done.draft.legs.map((leg) => ({ ...leg, status: 'unavailable' })) } };
+  await expect(finished(s, authorization), 200, degraded);
+  assert.equal(calls, 0);
+});
+
+test('cancelling while a draft waits for its started notice frees the slot, no roads run (#362)', async (t) => {
+  let calls = 0;
+  const s = await scenario(t, { roadLookup() { calls++; return null; } });
+  const authorization = key();
+  await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  assert.equal((await s.complete(event, { proposal: proposedRoute })).received.ok, true);
+  await expect(s.status(authorization), 202, waiting);
+  await expect(s.status(authorization, 'DELETE'), 200, { state: 'cancelled' });
+  await expect(s.status(authorization), 410, { error: 'trip_receipt_cancelled' });
+  assert.equal((await s.mark(event)).ok, false);
+  assert.equal(calls, 0);
+  await expect(s.start(key(), roadRequest, undefined, optIn), 202, waiting);
 });
 
 test('oversized geometry is omitted per leg, without stripping the other road or the stops', async (t) => {

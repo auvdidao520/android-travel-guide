@@ -15,8 +15,9 @@ import java.util.function.Consumer;
  * Fresh road query for one leg an edit changed (#123). The edited trip is
  * already published without the old-direction line; this queries the new
  * direction in the leg's kept mode and merges the answer back through
- * {@link TripMapPreview#publishRoadResult}, which rejects it if a newer edit
- * or plan superseded this trip meanwhile. A timeout or unavailable answer
+ * {@link TripMapPreview#publishRoadResult}, which rejects it if the leg
+ * changed or another draft superseded this trip meanwhile; a newer
+ * edit that left the leg unchanged keeps this query (#329). A timeout or unavailable answer
  * resolves the leg with no line rather than resurrecting the old road.
  *
  * <p>Only runs once the map page shows the edited trip, under the same
@@ -37,12 +38,14 @@ public final class TripRoadQuery {
             if (stop.id.equals(leg.toId())) to = stop;
         }
         if (from == null || to == null) return;
-        // Exactly one query per pending leg of an edit, claimed against
-        // the retained draft rather than the calling panel: a panel
-        // recreated by rotation must not duplicate the in-flight query,
-        // whose failure could otherwise settle the leg before the
-        // duplicate's success arrives (#161). The timeout below
-        // guarantees the claimed query always settles the leg.
+        // Exactly one query per pending leg of a draft, claimed
+        // against the draft rather than the calling panel: a panel
+        // recreated by rotation (#161), or a second edit that left
+        // the leg unchanged (#329), must not duplicate the in-flight
+        // query, whose failure could otherwise settle the leg before
+        // the duplicate's success arrives. The timeout below
+        // guarantees the claimed query always settles the leg and
+        // releases the claim.
         if (!TripMapPreview.claimRoadQuery(trip, leg)) return;
         Handler main = new Handler(Looper.getMainLooper());
         AtomicBoolean delivered = new AtomicBoolean();
