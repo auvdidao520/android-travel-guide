@@ -251,6 +251,9 @@ public final class ItineraryRouteActivity extends Activity {
             // Fail closed: if the day-layout check itself fails, do not offer
             // edits the trigger may reject; map/directions/visits still work.
             boolean scheduled = true;
+            // A read failure before the trip itself is in hand is not a
+            // route-less record (#353): its coordinates may be intact.
+            boolean readFailed = false;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 found = store.get(id);
                 if (found != null && found.route != null) {
@@ -277,17 +280,23 @@ public final class ItineraryRouteActivity extends Activity {
                         }
                     }
                 }
-            } catch (RuntimeException ignored) { /* Do not present unknown progress as empty. */ }
+            } catch (RuntimeException failed) {
+                /* Do not present unknown progress as empty. */
+                readFailed = found == null;
+            }
             DeviceItineraryStore.Entry result = found;
+            boolean loadFailed = readFailed;
             Set<String> progress = read;
             java.util.List<ItineraryRoute.Stop> schedule = order;
             ItineraryDays days = layoutDays;
             boolean frozen = scheduled;
             runOnUiThread(() -> {
                 if (!active()) return;
-                if (result == null || result.route == null) {
+                HistoryRouteLoad.Outcome outcome = HistoryRouteLoad.decide(
+                    loadFailed, result != null && result.route != null);
+                if (outcome != HistoryRouteLoad.Outcome.SHOW_ROUTE) {
                     map.setVisibility(android.view.View.GONE);
-                    status.setText("没有可编辑的坐标。原始行程仍可在历史页查看。");
+                    status.setText(HistoryRouteLoad.message(outcome));
                     return;
                 }
                 entry = result;

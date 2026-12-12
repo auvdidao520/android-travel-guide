@@ -385,6 +385,13 @@ public final class TravelMapPanel extends FrameLayout {
             trip = null;
             tripPending = false;
             removeTripOverlays();
+            // The next-stop bar belongs to the same superseded draft:
+            // leaving it up showed the old place with a navigation
+            // button that no-ops on trip == null (#326). Re-rendering
+            // with no current trip hides it; collapse it so the next
+            // draft starts closed.
+            tripBarExpanded = false;
+            renderTripBar();
         }
         refreshPins();
         // An import that finished on the pre-rotation panel left its
