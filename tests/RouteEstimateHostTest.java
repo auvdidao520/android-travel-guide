@@ -69,6 +69,29 @@ final class RouteEstimateHostTest {
             n -> n == 600L ? List.of(List.of(one, two)) : List.of(List.of(three, four)));
         check(selected.seconds() == 600 && selected.lines().equals(List.of(List.of(one, two))),
             "time and geometry use same first valid provider path");
+        // Issue #398: first candidate has a duration but no polyline,
+        // a later candidate in the same response is complete. The
+        // drawable candidate wins with its own duration; time and
+        // geometry are never spliced across candidates.
+        var completeLater = RouteEstimate.providerResult(true, List.of(420L, 480L),
+            Long::longValue,
+            n -> n == 480L ? List.of(List.of(one, two)) : List.of());
+        check(completeLater.seconds() == 480
+                && completeLater.lines().equals(List.of(List.of(one, two))),
+            "issue 398: complete later candidate beats duration-only first");
+        // All candidates duration-only: keep the first credible
+        // duration, invent no line.
+        var durationOnly = RouteEstimate.providerResult(true, List.of(420L, 480L),
+            Long::longValue, ignored -> List.of());
+        check(durationOnly.seconds() == 420 && durationOnly.lines().isEmpty(),
+            "issue 398: duration-only candidates keep first duration, no line");
+        // A complete candidate with no usable duration does not beat a
+        // duration-only one.
+        var noDurationComplete = RouteEstimate.providerResult(true, List.of(0L, 420L),
+            Long::longValue,
+            n -> n == 0L ? List.of(List.of(one, two)) : List.of());
+        check(noDurationComplete.seconds() == 420 && noDurationComplete.lines().isEmpty(),
+            "issue 398: geometry without duration is not a usable candidate");
         var source = new ArrayList<>(Arrays.asList(one, one, two, invalid, three, four));
         var geometry = RouteEstimate.providerGeometry(Arrays.asList(source, null, List.of(four, one)),
             Function.identity(), Function.identity());

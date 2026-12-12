@@ -562,7 +562,12 @@ public final class DeviceProfileActivity extends Activity {
             Intent notes = new Intent(this, TravelNotesActivity.class);
             if (noteId != null) notes.putExtra(TravelNotesActivity.EXTRA_OPEN_NOTE, noteId);
             try { TravelNotesActivity.withSavedPins(notes, SavedPlaceLinks.forNotebook(this)); }
-            catch (Exception ignored) { /* Notebook still opens without pins. */ }
+            catch (Exception failed) {
+                // The notebook still opens, but the failure travels with
+                // it (#333): the editor keeps a retryable 关联地点 entry
+                // instead of silently treating this as no saved places.
+                TravelNotesActivity.withSavedPinsFailed(notes);
+            }
             runOnUiThread(() -> {
                 notesLaunch.finish();
                 if (isFinishing() || isDestroyed()) return;
