@@ -507,12 +507,27 @@ public final class TravelNotesActivity extends Activity {
      */
     private void restoreListAnchor() {
         if (!listAnchor.isActive()) return;
+        final NoteListAnchor pending = listAnchor;
         int target = listAnchor.resolveIndex(noteRowIds);
         int offset = listAnchor.offset;
-        listAnchor = NoteListAnchor.none();
-        if (target < 0 || target >= noteRowViews.size()) return;
+        if (target < 0 || target >= noteRowViews.size()) {
+            listAnchor = NoteListAnchor.none();
+            return;
+        }
         View row = noteRowViews.get(target);
-        scroll.post(() -> scroll.scrollTo(0, Math.max(0, row.getTop() - offset)));
+        // Consume the anchor only once the posted scroll actually
+        // applies (#681): clearing it here let a second rotation
+        // in the post window recapture the not-yet-scrolled
+        // viewport (the list top) over the recovered position.
+        // While pending, captureVisibleListAnchor leaves the
+        // active anchor alone and onSaveInstanceState hands it to
+        // the next incarnation untouched. The identity guard
+        // keeps a newer anchor captured after queueing.
+        scroll.post(() -> {
+            if (listAnchor == pending)
+                listAnchor = NoteListAnchor.none();
+            scroll.scrollTo(0, Math.max(0, row.getTop() - offset));
+        });
     }
 
     /** Remember the tapped note's place before the editor resets scroll (#489). */
