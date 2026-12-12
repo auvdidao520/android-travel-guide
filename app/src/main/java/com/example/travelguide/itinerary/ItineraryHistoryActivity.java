@@ -153,8 +153,14 @@ public final class ItineraryHistoryActivity extends Activity {
                             values.add(new DeviceItineraryStore.Entry(e.id, e.title, e.preferences, e.snapshot, e.demo, e.createdAt));
                         // Only trips below the oldest shown are
                         // "older"; a newer save meanwhile is not (#336).
-                        older = values.isEmpty() ? 0 : account.countItinerariesBefore(
-                            values.get(values.size() - 1).id);
+                        // The count fails alone (#449): trips already
+                        // read stay shown, remainder unknown (-1).
+                        try {
+                            older = values.isEmpty() ? 0 : account.countItinerariesBefore(
+                                values.get(values.size() - 1).id);
+                        } catch (RuntimeException countFailed) {
+                            older = -1;
+                        }
                         message = "这个旧账号还没有历史行程。";
                     }
                 } else {
@@ -162,8 +168,14 @@ public final class ItineraryHistoryActivity extends Activity {
                         values = boundaryId >= 0
                             ? store.listLoadedFrom(boundaryId, boundaryCreatedAt)
                             : store.list();
-                        older = values.isEmpty() ? 0
-                            : store.countOlderThan(values.get(values.size() - 1));
+                        // The count fails alone (#449): trips already
+                        // read stay shown, remainder unknown (-1).
+                        try {
+                            older = values.isEmpty() ? 0
+                                : store.countOlderThan(values.get(values.size() - 1));
+                        } catch (RuntimeException countFailed) {
+                            older = -1;
+                        }
                         // The schedule flags only label the cards; their
                         // failure must not hide a list that read fine.
                         // Null marks the state unknown (#225).
@@ -369,6 +381,16 @@ public final class ItineraryHistoryActivity extends Activity {
             TravelUi.soften(this, more, 0x8cd9ecec, TravelUi.BLUE, 16);
             more.setOnClickListener(v -> loadOlder());
             add(more, 14);
+        } else if (older < 0) {
+            // Count failed but the trips above read fine (#449): name
+            // the unknown remainder and offer a recount via refresh,
+            // instead of pretending there is nothing older.
+            Button recount = new Button(this);
+            recount.setText("更早行程数量未知，点按重试");
+            recount.setTextSize(13);
+            TravelUi.soften(this, recount, 0x8cd9ecec, TravelUi.BLUE, 16);
+            recount.setOnClickListener(v -> refresh());
+            add(recount, 14);
         }
         // Timeline rows rise in sequence; delay is capped inside enterStagger.
         TravelUi.enterStagger(list);
