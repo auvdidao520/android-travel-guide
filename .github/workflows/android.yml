@@ -305,6 +305,14 @@ jobs:
             tests/ItinerarySaveIdentityHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.ItinerarySaveIdentityHostTest
+      - name: Check history route save reconciles rotation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/HistoryRouteSave.java \
+            tests/HistoryRouteSaveHostTest.java
+          java -cp "$classes" \
+            com.example.travelguide.itinerary.HistoryRouteSaveHostTest
       - name: Check EXIF orientation correction mapping
         run: |
           classes="$(mktemp -d)"
