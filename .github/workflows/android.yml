@@ -27,6 +27,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.itinerary.PlannablePlacesHostTest
       - name: Check notebook map entry keeps place plannable
         run: python3 tests/test_saved_place_links.py
+      - name: Check single saved map can supplement planner stops
+        run: python3 tests/test_single_saved_map_planner.py
       - name: Check history pages order by original trip date
         run: python3 tests/test_history_order.py
       - name: Check async wait keeps retry text after process death
