@@ -660,7 +660,10 @@ public final class ItineraryActivity extends Activity {
         // The map gets the same edited route (#123): changed legs lose their
         // old-direction road at once and are re-queried when the map shows
         // them. Cancelling returns above, leaving the drawn trip untouched.
-        TripMapPreview.publishEdited(edit);
+        // The edit entry only exists for a confirmed draft (draftRevision),
+        // so after process death the restored stops still reach the map
+        // even though the in-process preview is gone (#238).
+        TripMapPreview.publishEdited(edit, draftRevision != null);
         // Changed legs now show their pending road state in the session
         // too, not only on the map (#162).
         syncRoadRows();
