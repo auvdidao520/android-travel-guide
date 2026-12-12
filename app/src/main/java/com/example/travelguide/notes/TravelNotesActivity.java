@@ -30,6 +30,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.example.travelguide.places.SavedPlaceLinks;
 import com.example.travelguide.ui.GlassDetails;
 import com.example.travelguide.ui.TravelUi;
 
@@ -56,6 +57,7 @@ public final class TravelNotesActivity extends Activity {
     public static final String EXTRA_PIN_LABEL = "com.example.travelguide.notes.PIN_LABEL";
     private static final String EXTRA_PIN_IDS = "com.example.travelguide.notes.PIN_IDS";
     private static final String EXTRA_PIN_LABELS = "com.example.travelguide.notes.PIN_LABELS";
+    private static final String EXTRA_PINS_LOAD_FAILED = "com.example.travelguide.notes.PINS_LOAD_FAILED";
     private static final int CHOOSE_PHOTOS = 808;
     private static final int IMPORT_NOTE = 809;
     private static final int EXPORT_NOTE = 810;
@@ -68,6 +70,9 @@ public final class TravelNotesActivity extends Activity {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
 
     private final ArrayList<NotesStore.Pin> knownPins = new ArrayList<>();
+    // The caller's saved-places read failed (#333): distinct from a
+    // successful read with zero candidates, which hides the entry.
+    private boolean pinsLoadFailed;
     private LinearLayout frame;
     private LinearLayout toolbar;
     private LinearLayout content;
@@ -88,6 +93,14 @@ public final class TravelNotesActivity extends Activity {
     private final PhotoPreviewGate photoPreview = new PhotoPreviewGate();
     private boolean listRendered;
     private int generation;
+    // A note-file import still running (or finished but not yet shown)
+    // across recreation (#400): retained in-process so the recreated
+    // page receives the one run's outcome instead of silence. The
+    // import is never re-run, so a saved note cannot duplicate.
+    private static PendingNoteImport retainedNoteImport;
+    private PendingNoteImport attachedNoteImport;
+    private final Runnable noteImportWakeup =
+        () -> runOnUiThread(this::deliverNoteImportOutcome);
 
     public static Intent newForPin(Context context, String pinId, String pinLabel) {
         NotesStore.Pin pin = new NotesStore.Pin(pinId, pinLabel);
@@ -107,6 +120,15 @@ public final class TravelNotesActivity extends Activity {
         }
         return intent.putStringArrayListExtra(EXTRA_PIN_IDS, ids)
                 .putStringArrayListExtra(EXTRA_PIN_LABELS, labels);
+    }
+
+    /**
+     * The saved-places read failed before opening (#333). The note
+     * still opens; the editor keeps its 关联地点 entry as a retry
+     * instead of presenting the failure as an empty candidate list.
+     */
+    public static Intent withSavedPinsFailed(Intent intent) {
+        return intent.putExtra(EXTRA_PINS_LOAD_FAILED, true);
     }
 
     @Override public void onCreate(Bundle savedState) {
@@ -258,6 +280,30 @@ public final class TravelNotesActivity extends Activity {
                 toast("导出已中断，请重新点导出游记。");
             }
         }
+        // A note-file import was running when recreation hit (#400):
+        // receive that one run's outcome here -- success refreshes the
+        // list, failure is shown -- instead of dropping both. Never
+        // re-import: the first run may already have saved the note.
+        // If the process died first, nothing is retained and the
+        // outcome is honestly unconfirmed.
+        if (savedState != null && savedState.getBoolean("pendingNoteImport")
+                && draft == null && pendingDelete == null) {
+            if (retainedNoteImport != null && !retainedNoteImport.isConsumed()) {
+                attachedNoteImport = retainedNoteImport;
+                setBusy(true);
+                attachedNoteImport.attach(noteImportWakeup);
+            } else {
+                retainedNoteImport = null;
+                toast("导入结果未能确认，请先查看列表，避免重复导入。");
+            }
+        }
+    }
+
+    @Override protected void onDestroy() {
+        // Stop receiving the import outcome; it stays retained for the
+        // recreated instance (#400).
+        if (attachedNoteImport != null) attachedNoteImport.detach(noteImportWakeup);
+        super.onDestroy();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -287,6 +333,8 @@ public final class TravelNotesActivity extends Activity {
             out.putString("pendingOpen", pendingOpen.noteId);
         out.putString("pendingExport", pendingExport);
         if (preparingExport != null) out.putString("preparingExport", preparingExport.noteId);
+        if (attachedNoteImport != null && !attachedNoteImport.isConsumed())
+            out.putBoolean("pendingNoteImport", true);
         super.onSaveInstanceState(out);
     }
 
@@ -297,6 +345,7 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void unpackPins() {
+        pinsLoadFailed = getIntent().getBooleanExtra(EXTRA_PINS_LOAD_FAILED, false);
         ArrayList<String> ids = getIntent().getStringArrayListExtra(EXTRA_PIN_IDS);
         ArrayList<String> labels = getIntent().getStringArrayListExtra(EXTRA_PIN_LABELS);
         if (ids == null || labels == null) return;
@@ -507,9 +556,13 @@ public final class TravelNotesActivity extends Activity {
         editor.addView(bodyField, new LinearLayout.LayoutParams(-1, -2));
         add(editor, -2, 14);
 
-        if (!knownPins.isEmpty() || current.pin != null) {
-            String title = current.pin == null ? "关联地点" : "地点： " + current.pin.label;
-            TextView chip = action(title, ACCENT, v -> choosePin());
+        if (!knownPins.isEmpty() || current.pin != null || pinsLoadFailed) {
+            // A failed candidate read keeps the entry as a retry (#333);
+            // an already-linked place still opens the chooser.
+            boolean retry = pinsLoadFailed && knownPins.isEmpty() && current.pin == null;
+            String title = retry ? "关联地点（收藏读取失败，点按重试）"
+                : current.pin == null ? "关联地点" : "地点： " + current.pin.label;
+            TextView chip = action(title, ACCENT, v -> { if (retry) retryPins(); else choosePin(); });
             chip.setBackground(tappable(PALE_BLUE, 16));
             chip.setMaxLines(2);
             chip.setEllipsize(TextUtils.TruncateAt.END);
@@ -595,6 +648,31 @@ public final class TravelNotesActivity extends Activity {
                 .putExtra(EXTRA_PIN_ID, pin.id)
                 .putExtra(EXTRA_PIN_LABEL, pin.label));
         finish();
+    }
+
+    /** Re-read the saved places in place after a failed open (#333). */
+    private void retryPins() {
+        if (busy || draft == null) return;
+        syncFields();
+        IO.execute(() -> {
+            List<NotesStore.Pin> pins = null;
+            try { pins = SavedPlaceLinks.forNotebook(this); }
+            catch (Exception failed) { /* entry stays, named below */ }
+            List<NotesStore.Pin> loaded = pins;
+            runOnUiThread(() -> {
+                if (!alive() || draft == null) return;
+                if (loaded == null) {
+                    toast("收藏读取失败，请稍后重试。");
+                    return;
+                }
+                knownPins.clear();
+                knownPins.addAll(loaded);
+                pinsLoadFailed = false;
+                syncFields();
+                drawEditor();
+                if (knownPins.isEmpty()) toast("收藏里还没有带坐标的地点。");
+            });
+        });
     }
 
     private void choosePin() {
@@ -857,21 +935,50 @@ public final class TravelNotesActivity extends Activity {
 
     private void importNote(Uri selection) {
         if (busy || draft != null || !"content".equals(selection.getScheme())) return;
-        final int request = generation;
+        // The outcome is retained across recreation (#400): rotating
+        // while the file is read/parsed no longer swallows the result
+        // or the error, and the import itself runs exactly once.
+        PendingNoteImport pending = new PendingNoteImport();
+        retainedNoteImport = pending;
+        attachedNoteImport = pending;
         setBusy(true);
+        pending.attach(noteImportWakeup);
         IO.execute(() -> {
+            PendingNoteImport.Outcome outcome;
             try {
                 new NoteTransfer(getApplicationContext()).importFrom(selection);
+                outcome = PendingNoteImport.Outcome.SUCCESS;
+            } catch (NoteTransfer.SaveFailed e) {
+                // The file was valid; only the local write failed, so
+                // do not send the user to pick another file (#361).
+                // The distinct outcome is retained like any other
+                // (#400), so rotation cannot downgrade it to the
+                // invalid-file advice.
+                outcome = PendingNoteImport.Outcome.SAVE_FAILURE;
             } catch (IOException | RuntimeException e) {
-                runOnUiThread(() -> fail(request, "未能导入。请选择有效的旅行游记 JSON（不超过 4 MB）。"));
-                return;
+                outcome = PendingNoteImport.Outcome.FAILURE;
             }
-            runOnUiThread(() -> {
-                if (!alive() || generation != request) return;
-                showList();
-                toast("游记已导入。");
-            });
+            pending.complete(outcome);
         });
+    }
+
+    /** Show the retained import outcome once, on whichever instance is alive. */
+    private void deliverNoteImportOutcome() {
+        if (!alive() || attachedNoteImport == null) return;
+        PendingNoteImport.Outcome outcome = attachedNoteImport.outcome();
+        if (outcome == null || !attachedNoteImport.tryConsume()) return;
+        if (retainedNoteImport == attachedNoteImport) retainedNoteImport = null;
+        attachedNoteImport = null;
+        if (outcome == PendingNoteImport.Outcome.SUCCESS) {
+            showList();
+            toast("游记已导入。");
+        } else if (outcome == PendingNoteImport.Outcome.SAVE_FAILURE) {
+            setBusy(false);
+            toast("游记文件有效，但未能保存到本机。请检查存储空间后重试。");
+        } else {
+            setBusy(false);
+            toast("未能导入。请选择有效的旅行游记 JSON（不超过 4 MB）。");
+        }
     }
 
     private void exportNote(String token, Uri document) {
