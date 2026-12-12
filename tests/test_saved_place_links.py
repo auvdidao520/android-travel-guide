@@ -118,6 +118,20 @@ class SavedPlaceLinks(unittest.TestCase):
         self.assertIn('.putExtra("coordinates", points)', body)
         self.assertIn('.putExtra("configured", AmapGate.hasConfiguredKey(context))', body)
 
+    def test_profile_saved_total_and_recent_share_one_snapshot(self):
+        # Issue #260: the total and the recent previews were two
+        # separate reads, so a save landing between them showed a
+        # total of 2 above 3 previews. One snapshot call must derive
+        # both from a single store list.
+        refresh = re.search(r'private void refreshCounts\(\).*?\n    }', PROFILE, re.S).group(0)
+        self.assertIn('SavedPlaceLinks.savedSnapshot(this, ProfilePreview.RECENT_LIMIT)', refresh)
+        self.assertNotIn('SavedPlaceLinks.savedCount(this)', refresh)
+        self.assertNotIn('SavedPlaceLinks.recentSaved(this', refresh)
+        body = re.search(r'SavedSnapshot savedSnapshot\(.*?\n    }', LINKS, re.S).group(0)
+        self.assertEqual(1, body.count('new PlaceStore('))
+        self.assertEqual(1, body.count('db.list()'))
+        self.assertIn('all.size()', body)
+
 
 if __name__ == '__main__':
     unittest.main()
