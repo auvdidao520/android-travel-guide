@@ -85,11 +85,17 @@ record PlanRow(Kind kind, String text, String time) {
      * transit, or an original leg the draft never resolved) keep the
      * label they already had, and tips stay where they were. Returns
      * null — syncing nothing — when the preview is not this route
-     * (stale draft) or the rows do not align with it.
+     * (stale draft), the rows do not align with it, or the preview
+     * belongs to a different draft revision than this session's
+     * (#422): identical stops in identical order are still another
+     * plan, and its modes/durations must not rewrite this session's
+     * labels when the page is merely restored. An unconfirmed (null)
+     * session revision owns no preview and syncs nothing.
      */
     static ArrayList<PlanRow> withRoadResults(ItineraryRoute route, List<PlanRow> rows,
-            TripMapPreview preview) {
-        if (route == null || rows == null || preview == null || preview.route() == null) {
+            TripMapPreview preview, String revision) {
+        if (route == null || rows == null || preview == null || preview.route() == null
+                || revision == null || !revision.equals(preview.draftRevision())) {
             return null;
         }
         List<ItineraryRoute.Stop> stops = route.stops();
