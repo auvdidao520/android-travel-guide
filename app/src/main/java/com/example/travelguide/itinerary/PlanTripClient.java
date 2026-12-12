@@ -181,7 +181,15 @@ final class PlanTripClient {
             Reply reply = call(status,authorization,null,deadline,progress);
             return new Poll(reply.json == null ? null : parse(reply.json,route),
                 reply.retryAfterMs);
-        } catch (JSONException | StackOverflowError e) {
+        } catch (JSONException | CharacterCodingException | StackOverflowError e) {
+            // A terminal 200 whose body cannot even be decoded (e.g.
+            // non-ASCII text transcoded to Latin-1 but labelled
+            // UTF-8) is a damaged reply like a structurally broken
+            // draft (#619), not a transient network fault: letting
+            // the coding exception escape as a plain IOException
+            // made the caller repoll the finished receipt until the
+            // deadline and report a timeout. A waiting 202's
+            // unreadable body never reaches here (#168).
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REPLY,200);
         }
     }
