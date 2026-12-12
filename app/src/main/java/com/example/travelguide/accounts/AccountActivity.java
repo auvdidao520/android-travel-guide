@@ -102,6 +102,19 @@ public final class AccountActivity extends Activity {
     private boolean logoutStartedHere;
     private final Runnable logoutWakeup =
         () -> runOnUiThread(this::deliverLogout);
+    // A nickname save still running (or finished but not yet
+    // shown) across recreation (#632): retained in-process so the
+    // recreated page receives the one submitted save's outcome
+    // and re-reads the stored nickname instead of keeping a draft
+    // that cannot prove whether the write landed. The save is
+    // never re-submitted; if the process dies first, nothing is
+    // retained and the recreated page's session re-read settles
+    // the state.
+    private static PendingNicknameSave retainedNicknameSave;
+    private PendingNicknameSave attachedNicknameSave;
+    private boolean nicknameSaveStartedHere;
+    private final Runnable nicknameSaveWakeup =
+        () -> runOnUiThread(this::deliverNicknameSave);
 
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
@@ -151,6 +164,11 @@ public final class AccountActivity extends Activity {
             logoutStartedHere = false;
             attachedLogout.attach(logoutWakeup);
         }
+        if (retainedNicknameSave != null && retainedNicknameSave.isActive()) {
+            attachedNicknameSave = retainedNicknameSave;
+            nicknameSaveStartedHere = false;
+            attachedNicknameSave.attach(nicknameSaveWakeup);
+        }
         if (retainedAvatarSave != null && retainedAvatarSave.isActive()) {
             attachedAvatarSave = retainedAvatarSave;
             avatarSaveStartedHere = false;
@@ -198,6 +216,36 @@ public final class AccountActivity extends Activity {
         // re-read failed. Success is never assumed and the logout
         // is never submitted again.
         if (!logoutStartedHere)
+            enqueue(() -> {}, null);
+    }
+
+    /** Show the retained nickname-save outcome exactly once (#632). */
+    private void deliverNicknameSave() {
+        PendingNicknameSave pending = attachedNicknameSave;
+        if (pending == null || isDestroyed() || isFinishing()) return;
+        if (!pending.tryConsume()) return;
+        if (retainedNicknameSave == pending) retainedNicknameSave = null;
+        String message = pending.message();
+        if (message != null) showToast(message);
+        // On success the stored (normalised) nickname is the
+        // truth: clear the submitted draft so the re-read below
+        // -- or the submitting page's own re-render -- shows it
+        // instead of the raw input. A newer edit typed after
+        // rotation is not the submitted draft and survives; on
+        // failure the draft stays so the user can fix it.
+        String currentDraft = nicknameField == null ? nicknameDraftText
+                : nicknameField.getText().toString();
+        if (pending.succeeded() && nicknameAccountId == pending.accountId
+                && pending.submittedInput.equals(currentDraft)) {
+            nicknameField = null;
+            nicknameDraftText = null;
+        }
+        // The instance that submitted re-renders from its own
+        // callback; a recreated page may have read the old record
+        // before the write landed, so re-read the real profile
+        // once -- stored nickname after a landed save, draft kept
+        // after a failure. The write is never submitted again.
+        if (!nicknameSaveStartedHere)
             enqueue(() -> {}, null);
     }
 
@@ -265,6 +313,14 @@ public final class AccountActivity extends Activity {
         if (attachedLogout != null) attachedLogout.detach(logoutWakeup);
         if (isFinishing() && retainedLogout == attachedLogout)
             retainedLogout = null;
+        // Same for the nickname-save outcome (#632): it stays
+        // retained for the recreated instance; leaving for good
+        // drops it, so a stale notice cannot pop up on the next
+        // visit (whose own session re-read shows the real state).
+        if (attachedNicknameSave != null)
+            attachedNicknameSave.detach(nicknameSaveWakeup);
+        if (isFinishing() && retainedNicknameSave == attachedNicknameSave)
+            retainedNicknameSave = null;
         io.execute(store::close);
         io.shutdown();
         super.onDestroy();
@@ -390,8 +446,26 @@ public final class AccountActivity extends Activity {
         nicknameSaved = account.nickname;
         nicknameDraftText = shownNickname;
         addButton("保存昵称", true, v -> {
+            if (busy) return;
+            // A save submitted before recreation may still be
+            // running; a second submit would race its write while
+            // its outcome is pending.
+            if (retainedNicknameSave != null
+                    && retainedNicknameSave.isActive()) {
+                showToast("正在保存昵称，请稍候。");
+                return;
+            }
             String input = nickname.getText().toString();
-            submit(() -> store.updateNickname(account.id, input), "昵称已保存。");
+            // Retain the outcome (#632) so rotation during the
+            // write cannot strand the recreated page on its draft.
+            PendingNicknameSave pending =
+                    new PendingNicknameSave(account.id, input);
+            retainedNicknameSave = pending;
+            attachedNicknameSave = pending;
+            nicknameSaveStartedHere = true;
+            pending.attach(nicknameSaveWakeup);
+            enqueue(() -> store.updateNickname(account.id, input),
+                    "昵称已保存。", null, null, null, pending);
         });
         form = page;
         addButton("退出登录", false, v -> {
@@ -490,6 +564,14 @@ public final class AccountActivity extends Activity {
                          PendingAvatarSave avatarSave,
                          PendingGuestAuth guestAuth,
                          PendingLogout logout) {
+        enqueue(work, successMessage, avatarSave, guestAuth, logout, null);
+    }
+
+    private void enqueue(Work work, String successMessage,
+                         PendingAvatarSave avatarSave,
+                         PendingGuestAuth guestAuth,
+                         PendingLogout logout,
+                         PendingNicknameSave nicknameSave) {
         pending++;
         busy = true;
         setControlsEnabled(false);
@@ -540,6 +622,9 @@ public final class AccountActivity extends Activity {
             if (guestAuth != null) guestAuth.complete(!workFailed, error);
             // Same retained delivery for logout (#617).
             if (logout != null) logout.complete(!workFailed, error);
+            // Same retained delivery for the nickname save (#632).
+            if (nicknameSave != null)
+                nicknameSave.complete(!workFailed, error);
             runOnUiThread(() -> {
                 pending--;
                 if (isDestroyed() || isFinishing()) {
@@ -568,7 +653,7 @@ public final class AccountActivity extends Activity {
                 busy = pending > 0;
                 setControlsEnabled(!busy);
                 if (error != null && avatarSave == null && guestAuth == null
-                        && logout == null)
+                        && logout == null && nicknameSave == null)
                     showToast(error);
             });
         });

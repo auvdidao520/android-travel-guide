@@ -172,16 +172,31 @@ public final class OvsaClient {
          * nothing about the receipt itself (#151).
          */
         final boolean explicitError;
+        /**
+         * The response's advertised Retry-After delay in
+         * milliseconds (capped, date form anchored on the
+         * response Date), or 0 when absent/unusable. Only a
+         * caller that may re-ask -- the receipt status poll
+         * after a 429 (#631) -- spends it; a submit rejection
+         * stays terminal regardless.
+         */
+        final int retryAfterMs;
 
         Failure(Problem problem, int status) {
             this(problem, status, false);
         }
 
         Failure(Problem problem, int status, boolean explicitError) {
+            this(problem, status, explicitError, 0);
+        }
+
+        Failure(Problem problem, int status, boolean explicitError,
+                int retryAfterMs) {
             super(problem.name());
             this.problem = problem;
             this.status = status;
             this.explicitError = explicitError;
+            this.retryAfterMs = retryAfterMs;
         }
     }
 
@@ -300,7 +315,8 @@ public final class OvsaClient {
                                                String receipt, int budgetMs)
             throws Failure {
         return exchange(target, request, receipt, Math.max(1, Math.min(8_000, budgetMs)),
-            (json, code, retry, taskHeader) -> MapDraftWire.step(json, code, retry, taskHeader, selected));
+            (json, code, retry, taskHeader, responseDateMs) ->
+                MapDraftWire.step(json, code, retry, taskHeader, responseDateMs, selected));
     }
 
     private byte[] mapDraftRequest(ItineraryRoute selected, String goal) throws Failure {
@@ -314,11 +330,13 @@ public final class OvsaClient {
 
     private interface Decoder<T> { T read(String json) throws JSONException, Failure; }
     private interface HttpDecoder<T> {
-        T read(String json, int status, String retryAfter, String taskHeader) throws JSONException, Failure;
+        T read(String json, int status, String retryAfter, String taskHeader,
+               long responseDateMs) throws JSONException, Failure;
     }
 
     private <T> T exchange(byte[] request, Decoder<T> decoder) throws Failure {
-        return exchange(endpoint, request, null, totalMs, (json, status, retryAfter, taskHeader) -> decoder.read(json));
+        return exchange(endpoint, request, null, totalMs,
+            (json, status, retryAfter, taskHeader, responseDateMs) -> decoder.read(json));
     }
 
     private <T> T exchange(URL target, byte[] request, String receipt, int budgetMs, HttpDecoder<T> decoder)
@@ -362,8 +380,12 @@ public final class OvsaClient {
                 // Only a pending GET on the original receipt can carry a native milestone.
                 String taskHeader = request == null && receipt != null && status == 202
                     ? connection.getHeaderField("X-Travel-Native-Task") : null;
+                // The response Date anchors a date-form Retry-After
+                // against gateway/phone clock skew (#633), exactly
+                // as the plan-trip entry already reads it (#364).
                 return decoder.read(readResponse(in, connection, deadline, readMs), status,
-                    connection.getHeaderField("Retry-After"), taskHeader);
+                    connection.getHeaderField("Retry-After"), taskHeader,
+                    connection.getHeaderFieldDate("Date", 0));
             }
         } catch (Failure failure) {
             throw failure;
@@ -500,7 +522,10 @@ public final class OvsaClient {
             code = null;
             explicitError = false;
         }
-        return new Failure(classify(status, code), status, explicitError);
+        return new Failure(classify(status, code), status, explicitError,
+            retryAfterMs(connection.getHeaderField("Retry-After"),
+                connection.getHeaderFieldDate("Date", 0),
+                System.currentTimeMillis()));
     }
 
     private static Plan parse(String json, Set<String> originalIds) throws JSONException, Failure {

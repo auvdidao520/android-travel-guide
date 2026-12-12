@@ -39,6 +39,8 @@ jobs:
         run: python3 tests/test_history_card_day_distance.py
       - name: Check history map camera survives rotation
         run: python3 tests/test_history_map_camera_restore.py
+      - name: Check restored history camera survives first road result
+        run: python3 tests/test_history_map_restored_camera_road.py
       - name: Check visit read failure keeps day labels and road legs
         run: python3 tests/test_history_map_visit_read_failure.py
       - name: Check history map walk/drive mode survives rotation
@@ -61,6 +63,8 @@ jobs:
         run: python3 tests/test_history_count_failure_keeps_list.py
       - name: Check history refresh failure keeps expanded range
         run: python3 tests/test_history_refresh_failure_keeps_expanded.py
+      - name: Check load-older survives a same-content refresh
+        run: python3 tests/test_history_load_older_after_refresh.py
       - name: Check async wait keeps retry text after process death
         run: python3 tests/test_async_retry_draft.py
       - name: Check edit-trip returns to existing chat
@@ -262,6 +266,8 @@ jobs:
             tests/PlanTripClientHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.PlanTripClientHostTest
+      - name: Check legacy 202 date Retry-After anchors on response Date
+        run: python3 tests/test_legacy_202_retry_after_date.py
       - name: Check async map draft polling lifetime
         run: |
           json_jar="$(mktemp -d)/json-20240303.jar"
@@ -278,6 +284,8 @@ jobs:
             tests/AsyncMapDraftHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.AsyncMapDraftHostTest
+      - name: Check legacy receipt poll survives one 429
+        run: python3 tests/test_legacy_receipt_poll_429.py
       - name: Check planner entry priority over legacy receipt config
         run: |
           json_jar="$(mktemp -d)/json-20240303.jar"
@@ -503,6 +511,8 @@ jobs:
             app/src/main/java/com/example/travelguide/ImageOrientation.java \
             tests/ImageOrientationHostTest.java
           java -cp "$classes" com.example.travelguide.ImageOrientationHostTest
+      - name: Check EXIF stream close failure keeps corrected bitmap
+        run: python3 tests/test_exif_stream_close_keeps_bitmap.py
       - name: Check profile card shows the real account
         run: |
           classes="$(mktemp -d)"
@@ -537,6 +547,14 @@ jobs:
           java -cp "$classes" com.example.travelguide.accounts.PendingLogoutHostTest
       - name: Check logout wiring across recreation
         run: python3 tests/test_logout_rotation.py
+      - name: Check nickname save outcome survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/accounts/PendingNicknameSave.java \
+            tests/PendingNicknameSaveHostTest.java
+          java -cp "$classes" com.example.travelguide.accounts.PendingNicknameSaveHostTest
+          python3 tests/test_nickname_save_rotation.py
       - name: Check guest form draft survives recreation
         run: |
           classes="$(mktemp -d)"
@@ -760,6 +778,8 @@ jobs:
         run: python3 tests/test_pin_save_inputs_frozen.py
       - name: Check returning history page adopts in-flight transfer
         run: python3 tests/test_history_resume_adopts_transfer.py
+      - name: Check adopted history transfer releases waiting page
+        run: python3 tests/test_history_adopted_transfer_release.py
       - name: Check chat selection restores names ids and route together
         run: python3 tests/test_itinerary_selection_restore_together.py
       - name: Check text planner accepts multi-line saved name
