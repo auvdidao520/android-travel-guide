@@ -27,7 +27,7 @@ class PlacePhotoExifOrientation(unittest.TestCase):
         self.assertGreater(orient, decode,
                            'place photo must apply EXIF orientation '
                            'after decode (#690)')
-        show = PLACES.index('view.setImageBitmap(bitmap)', decode)
+        show = PLACES.index('view.setImageBitmap(oriented)', decode)
         self.assertLess(orient, show,
                         'orientation must be applied before the '
                         'bitmap reaches the ImageView (#690)')
