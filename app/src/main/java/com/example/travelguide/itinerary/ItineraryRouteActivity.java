@@ -282,7 +282,17 @@ public final class ItineraryRouteActivity extends Activity {
                 found = store.get(id);
                 if (found != null && found.route != null) {
                     scheduled = ItineraryDayStore.hasSchedule(store, id);
-                    read = store.visits(id);
+                    try {
+                        read = store.visits(id);
+                    } catch (RuntimeException visitsUnreadable) {
+                        // Progress unknown (#473): no visit marks and
+                        // no next-stop navigation, but the day layout
+                        // below is still read on its own, so its stop
+                        // labels, same-day distances and road queries
+                        // survive a visits-only failure. Only an
+                        // unreadable layout hides those (#224).
+                        read = null;
+                    }
                     if (scheduled) {
                         // The next stop follows the saved day order (#164).
                         // A layout that cannot be read must not fall back
