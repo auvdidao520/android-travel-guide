@@ -150,7 +150,11 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     private void selectMode(RouteEstimate.Mode next) {
         if (closed || mode == next) return;
         mode = next;
-        if (ready) draw(true);
+        // Comparing modes on the same trip must not yank a manually
+        // zoomed camera back to the whole route, especially when
+        // neither mode has drawn roads yet (#346). First show / map
+        // load still frame the trip.
+        if (ready) draw(false);
     }
 
     @Override public void onRouteQuery(RouteEstimate.Segment segment) {
