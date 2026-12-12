@@ -50,6 +50,17 @@ public final class HistoryDetailHostTest {
             List.of("西湖", "灵隐寺"), true);
         check("readonly label", "地图行程（只读）", scheduled.mapActionLabel);
 
+        // #225: the day-schedule lookup failed while the history list
+        // itself read fine. The trip stays listed and its schedule state
+        // is labelled unknown — never presented as unscheduled/editable.
+        HistoryDetail unknown = HistoryDetail.of(
+            "西湖 · 灵隐寺", "12月3日 09:30", false, "正文", "",
+            List.of("西湖", "灵隐寺"), null);
+        check("unknown map label", "地图行程（分天状态未知）", unknown.mapActionLabel);
+        if (!unknown.caption.contains("分天状态暂时无法读取"))
+            throw new AssertionError("unknown caption: " + unknown.caption);
+        cases++;
+        check("unknown keeps actions", true, unknown.showMapAction && unknown.showDaysAction);
         // Issue #240: a stop name may itself contain the separator.
         // Two stops, one named with an interpunct, must render one arrow
         // between the stops -- not a phantom third stop -- on both the

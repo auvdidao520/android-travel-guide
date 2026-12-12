@@ -299,6 +299,17 @@ public final class ItineraryActivity extends Activity {
             composer.setText(state.getString(DRAFT, ""));
         }
         Object retained = getLastNonConfigurationInstance();
+        boolean resumingReceipt = retained instanceof AsyncMapDraft && lastRequest != null
+                && lastRequest.equals(((AsyncMapDraft) retained).goal)
+            || retained instanceof AsyncPlanTrip && lastRequest != null
+                && lastRequest.equals(((AsyncPlanTrip) retained).goal);
+        if (resumingReceipt && lastRequest.equals(composer.getText().toString())) {
+            // Rotation in the same process: the original receipt resumes,
+            // so the retry copy saved against process death (#237) must
+            // not sit in the composer ready to resend. A different draft
+            // the user typed meanwhile is kept.
+            composer.setText("");
+        }
         if (retained instanceof AsyncMapDraft && lastRequest != null
                 && lastRequest.equals(((AsyncMapDraft) retained).goal)) {
             resumeDraftReceipt((AsyncMapDraft) retained);
@@ -376,8 +387,12 @@ public final class ItineraryActivity extends Activity {
             ? "此设备已无法继续查询上次回执，未重新发送。"
             : loading ? "请求已中断，请重试。" : error);
         String input = composer.getText().toString();
-        state.putString(DRAFT, loading && asyncDraft == null && asyncPlan == null
-            && input.isEmpty() ? lastRequest : input);
+        // Any in-flight request (sync or async ticket) with nothing new
+        // typed: the original preference is the manual-retry text if the
+        // process dies and the receipt can no longer be checked (#237).
+        // A newer draft the user typed meanwhile still wins, and the
+        // receipt itself is never persisted or resent.
+        state.putString(DRAFT, loading && input.isEmpty() ? lastRequest : input);
         super.onSaveInstanceState(state);
     }
 

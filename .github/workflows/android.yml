@@ -29,6 +29,8 @@ jobs:
         run: python3 tests/test_saved_place_links.py
       - name: Check history pages order by original trip date
         run: python3 tests/test_history_order.py
+      - name: Check async wait keeps retry text after process death
+        run: python3 tests/test_async_retry_draft.py
       - name: Check edit-trip returns to existing chat
         run: python3 tests/test_edit_trip_reuse.py
       - name: Check Amap consent granted elsewhere applies on resume
@@ -237,6 +239,13 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacesMapCamera.java \
             tests/PlacesMapCameraHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacesMapCameraHostTest
+      - name: Check map load keeps pin-read failure visible
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/TravelPinStatus.java \
+            tests/TravelPinStatusHostTest.java
+          java -cp "$classes" com.example.travelguide.places.TravelPinStatusHostTest
       - name: Check late road result keeps the user camera
         run: |
           classes="$(mktemp -d)"
@@ -397,6 +406,8 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/NoteExchange.java \
             tests/NoteExchangeHostTest.java
           java -cp "$classes" com.example.travelguide.notes.NoteExchangeHostTest
+      - name: Check failed trip draw retries on resume
+        run: python3 tests/test_trip_draw_retry.py
       - name: Check replacement picker distinguishes same-name places
         run: |
           classes="$(mktemp -d)"
@@ -427,5 +438,12 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryExportGate.java \
             tests/HistoryExportGateHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryExportGateHostTest
+      - name: Check failed place photo drops blank frame
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/PlacePhotoOutcome.java \
+            tests/PlacePhotoOutcomeHostTest.java
+          java -cp "$classes" com.example.travelguide.places.PlacePhotoOutcomeHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
