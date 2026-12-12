@@ -298,6 +298,37 @@ final class TripMapPreviewHostTest {
             && TripMapPreview.take() == null && TripMapPreview.retained() == null,
             "issue 123: edit without a drawn preview publishes nothing");
 
+        // Issue #238: a confirmed draft restored from saved state after
+        // the process was reclaimed has no in-process preview left, yet
+        // applying an edit must still hand the edited order to the map.
+        // The old road geometry is gone with the process, so no lines are
+        // invented and no leg pretends a mode/duration is known; the
+        // stops themselves (the markers) are the restored truth.
+        TripMapPreview.clear();
+        check(TripMapPreview.publishEdited(swapped, true),
+            "issue 238: restored confirmed draft edit published to the map");
+        var restoredTrip = TripMapPreview.take();
+        check(restoredTrip != null && ids(restoredTrip).equals(List.of("b", "a", "c")),
+            "issue 238: map markers follow the edited order after process death");
+        check(TripMapPreview.retained() == restoredTrip,
+            "issue 238: restored edit becomes the retained trip");
+        check(restoredTrip.lines().isEmpty() && restoredTrip.pendingRoads().isEmpty(),
+            "issue 238: no fake road lines for geometry lost with the process");
+        check(restoredTrip.legs().equals(List.of(
+                new TripMapPreview.Leg("b", "a", null, false),
+                new TripMapPreview.Leg("a", "c", null, false))),
+            "issue 238: legs carry no invented mode or duration");
+        // Editing the restored trip again keeps publishing from it.
+        check(TripMapPreview.publishEdited(swapped.move(2, 0), true)
+            && ids(TripMapPreview.take()).equals(List.of("c", "b", "a")),
+            "issue 238: second edit of the restored draft still reaches the map");
+        // Without the confirmed-restored marker, no preview still means
+        // no invented map trip (#123 stands).
+        TripMapPreview.clear();
+        check(!TripMapPreview.publishEdited(swapped, false)
+            && TripMapPreview.take() == null && TripMapPreview.retained() == null,
+            "issue 238: unconfirmed edit without a preview publishes nothing");
+
         // With the map page foreground, the edit is delivered immediately.
         TripMapPreview.publish(draft(abc));
         List<TripMapPreview> foreground = new ArrayList<>();
