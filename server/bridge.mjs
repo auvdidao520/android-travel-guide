@@ -61,6 +61,36 @@ async function bodyJson(req) {
   catch { throw new RequestFault(400, 'invalid_json'); }
 }
 
+// RFC 7240: Prefer is a comma-separated list of preferences whose
+// values may be quoted-strings, so commas and escaped quotes inside
+// a quoted value are not list separators (#363). Only a standalone
+// preference named respond-async (names are case-insensitive, #212)
+// asks for async; parameters after ';' and unknown extensions are
+// ignored.
+function prefersAsync(value) {
+  if (typeof value !== 'string') return false;
+  const preferences = [];
+  let current = '';
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i];
+    if (quoted && char === '\\' && i + 1 < value.length) {
+      current += char + value[++i];
+    } else if (char === '"') {
+      quoted = !quoted;
+      current += char;
+    } else if (char === ',' && !quoted) {
+      preferences.push(current);
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  preferences.push(current);
+  return preferences.some((preference) =>
+    preference.trim().split(/[;=]/, 1)[0].trim().toLowerCase() === 'respond-async');
+}
+
 export function createBridge({
   emit, port = 8789, timeoutMs = 45_000, asyncTimeoutMs = 300_000, artifactTempDir, receiptClock, roadLookup,
 }) {
@@ -117,12 +147,7 @@ export function createBridge({
       if (!draftRequest && req.url !== '/api/itinerary') throw new RequestFault(404, 'not_found');
       if (req.method !== 'POST') throw new RequestFault(405, 'method_not_allowed');
       if (draftRequest && !draftsEnabled) throw new RequestFault(503, 'map_draft_transport_unavailable');
-      // RFC 7240: Prefer is a comma-separated list and preference names
-      // are case-insensitive, so "respond-async, wait=10" still asks for
-      // async; unimplemented companion preferences are ignored (#212).
-      const asyncDraft = draftRequest && typeof req.headers.prefer === 'string'
-        && req.headers.prefer.split(',').some((preference) =>
-          preference.trim().split(/[;=]/, 1)[0].trim().toLowerCase() === 'respond-async');
+      const asyncDraft = draftRequest && prefersAsync(req.headers.prefer);
       const key = asyncDraft ? receiptKey(req.headers.authorization) : undefined;
       if (asyncDraft && !key) throw new RequestFault(400, 'invalid_trip_receipt');
       const roadHeader = draftRequest && req.headers[ROAD_HEADER];
