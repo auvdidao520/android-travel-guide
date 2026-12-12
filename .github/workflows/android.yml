@@ -666,6 +666,8 @@ jobs:
         run: python3 tests/test_days_picker_range.py
       - name: Check history route conflict is not retryable
         run: python3 tests/test_history_route_conflict.py
+      - name: Check places map marker draw failure keeps status and redraw
+        run: python3 tests/test_places_map_marker_draw_failure.py
       - name: Check picker candidate index is built in one pass
         run: |
           json_jar="$(mktemp -d)/json-20240303.jar"
