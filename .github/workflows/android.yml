@@ -317,6 +317,13 @@ jobs:
             app/src/main/java/com/example/travelguide/accounts/ProfileCard.java \
             tests/ProfileCardHostTest.java
           java -cp "$classes" com.example.travelguide.accounts.ProfileCardHostTest
+      - name: Check profile notebook launch cannot double-fire
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/ProfileLaunchGate.java \
+            tests/ProfileLaunchGateHostTest.java
+          java -cp "$classes" com.example.travelguide.ProfileLaunchGateHostTest
       - name: Check profile previews list the newest records
         run: |
           classes="$(mktemp -d)"
