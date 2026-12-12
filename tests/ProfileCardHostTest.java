@@ -68,12 +68,36 @@ public final class ProfileCardHostTest {
         check("unavailable action", "重试", unavailable.action);
         check("unavailable photo", false, unavailable.showPhoto);
 
+        // Issue #236: a profile save that already landed must not be masked
+        // by the avatar re-read failing while the page redraws. The write
+        // result and the refresh result are separate messages: success is
+        // reported as success (with the avatar note appended), a failed
+        // write still reports the write failure, and a refresh failure
+        // with no write result still asks for a retry.
+        check("saved despite avatar read failure",
+            "昵称已保存。头像暂时无法读取，已显示默认头像。",
+            ProfileCard.resultMessage(null, "昵称已保存。", true, false));
+        check("saved and avatar read fine", "昵称已保存。",
+            ProfileCard.resultMessage(null, "昵称已保存。", false, false));
+        check("saved despite profile refresh failure",
+            "头像已保存。个人资料刷新失败，重新打开页面可查看。",
+            ProfileCard.resultMessage(null, "头像已保存。", false, true));
+        check("write failure wins", "昵称不能为空。",
+            ProfileCard.resultMessage("昵称不能为空。", null, true, true));
+        check("refresh failure alone", "暂时无法读取个人资料，请重试。",
+            ProfileCard.resultMessage(null, null, false, true));
+        check("avatar failure alone",
+            "头像暂时无法读取，已显示默认头像。",
+            ProfileCard.resultMessage(null, null, true, false));
+        check("nothing to report", null,
+            ProfileCard.resultMessage(null, null, false, false));
+
         System.out.println("ProfileCardHostTest: " + cases + " cases passed");
     }
 
     private static void check(String name, Object expected, Object actual) {
         cases++;
-        if (!expected.equals(actual))
+        if (!java.util.Objects.equals(expected, actual))
             throw new AssertionError(name + ": expected <" + expected + "> but was <" + actual + ">");
     }
 }
