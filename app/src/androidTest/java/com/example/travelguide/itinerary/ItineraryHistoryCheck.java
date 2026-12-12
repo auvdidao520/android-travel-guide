@@ -424,6 +424,15 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     "export gate refuses day-scheduled trip instead of dropping its layout");
                 require(ItineraryDayStore.save(store, before, before.days) == ItineraryDayStore.Result.CHANGED,
                     "stale editor cannot overwrite");
+                // Issue #196: after a commit whose read-back fails, the
+                // locally rebuilt committed state carries the stored
+                // token, so saving from it is not a bogus conflict.
+                var committed = ItineraryDayStore.committed(before, multi);
+                require(committed.stored != null
+                    && committed.stored.equals(ItineraryDayStore.load(store, id).stored),
+                    "issue 196: committed token matches the stored layout");
+                require(ItineraryDayStore.save(store, committed, multi) == ItineraryDayStore.Result.SAVED,
+                    "issue 196: save from committed state does not hit a version conflict");
                 try {
                     store.updateRoute(id, before.entry.routeJson, route.move(1, 0));
                     throw new AssertionError("old editor cannot change frozen route");

@@ -150,6 +150,18 @@ final class ItineraryDays {
         return true;
     }
 
+    /**
+     * What the store holds for this layout, and the version token a
+     * later save is checked against: the layout JSON, except the
+     * untouched single day, which has no row at all (null). One
+     * definition for the write path and for advancing the page's
+     * token after a commit whose read-back failed (#196).
+     */
+    String storedJson(ItineraryRoute route) {
+        String payload = json();
+        return payload.equals(initial(route).json()) ? null : payload;
+    }
+
     String json() {
         JSONArray value = new JSONArray();
         try {

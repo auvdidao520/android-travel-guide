@@ -35,6 +35,21 @@ public final class ItineraryDaysHostTest {
         var restored = ItineraryDays.parse(ordered.json(), route);
         check(restored != null && restored.json().equals(ordered.json()), "roundtrip dates/order");
         check(route.stops().get(0).id.equals("B"), "no route mutation");
+        // Issue #196: once the save transaction commits, the page must
+        // advance its version token to what was actually stored even if
+        // the read-back fails, instead of retrying with the stale token
+        // and hitting a bogus version conflict. The stored form is the
+        // layout JSON, except the restored single day, whose row is
+        // deleted and whose token is therefore null.
+        check(moved.storedJson(route).equals(moved.json()),
+            "issue 196: committed multi-day token is the stored JSON");
+        check(ItineraryDays.parse(moved.storedJson(route), route).json().equals(moved.json()),
+            "issue 196: committed token round-trips to the saved layout");
+        check(ItineraryDays.initial(route).storedJson(route) == null,
+            "issue 196: restored single day token is null, matching the deleted row");
+        var renamedSingle = ItineraryDays.initial(route).rename(0, "湖边", null, route);
+        check(renamedSingle.storedJson(route).equals(renamedSingle.json()),
+            "issue 196: named single day is a real stored layout, not the initial one");
         check(!moved.keepsVisited(two, Set.of("A")), "visited stop cannot change day");
         check(moved.keepsVisited(two, Set.of("B")), "unrelated visit unaffected");
         check(!two.rename(0, "以前", today.minusDays(1), route).keepsVisited(two, Set.of("A")), "visited date cannot change");
