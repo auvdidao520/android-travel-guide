@@ -304,6 +304,8 @@ jobs:
             app/src/main/java/com/example/travelguide/places/TravelPinStatus.java \
             tests/TravelPinStatusHostTest.java
           java -cp "$classes" com.example.travelguide.places.TravelPinStatusHostTest
+      - name: Check undrawn saved pins stay visible and redraw
+        run: python3 tests/test_travel_pin_draw_partial.py
       - name: Check late road result keeps the user camera
         run: |
           classes="$(mktemp -d)"
