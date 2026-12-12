@@ -326,6 +326,8 @@ jobs:
             tests/CustomPinSourceHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.places.CustomPinSourceHostTest
+      - name: Check photo picker keeps fallback candidates
+        run: python3 tests/test_photo_picker_candidates.py
       - name: Check pending photo import survives editor recreation
         run: |
           classes="$(mktemp -d)"
