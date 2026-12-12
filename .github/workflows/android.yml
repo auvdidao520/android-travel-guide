@@ -398,6 +398,16 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryDetail.java \
             tests/HistoryDetailHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryDetailHostTest
+      - name: Check note exchange file (incl. UTF-8 BOM)
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/NoteRules.java \
+            app/src/main/java/com/example/travelguide/notes/NoteExchange.java \
+            tests/NoteExchangeHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.NoteExchangeHostTest
+      - name: Check failed trip draw retries on resume
+        run: python3 tests/test_trip_draw_retry.py
       - name: Check replacement picker distinguishes same-name places
         run: |
           classes="$(mktemp -d)"

@@ -10,8 +10,16 @@ public final class ItineraryEntry {
     public final String title, preferences, snapshot;
     public final boolean demo;
     public final long createdAt;
+    /** Legacy account row id, the paging cursor (#351); 0 when unknown. */
+    public final long id;
 
     public ItineraryEntry(String title, String preferences, String snapshot, boolean demo, long createdAt) {
+        this(0, title, preferences, snapshot, demo, createdAt);
+    }
+
+    public ItineraryEntry(long id, String title, String preferences, String snapshot,
+                          boolean demo, long createdAt) {
+        this.id = id;
         this.title = title; this.preferences = preferences; this.snapshot = snapshot;
         this.demo = demo; this.createdAt = createdAt;
     }

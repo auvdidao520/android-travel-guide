@@ -43,20 +43,67 @@ final class ItineraryDayStore {
      * {@link #load} under one SQLite read snapshot, for export (#234):
      * route, day layout and visit marks must come from a single
      * committed state, never spliced across a concurrent edit that
-     * commits between the individual SELECTs. A non-exclusive
-     * (deferred) transaction pins the read snapshot without taking
-     * the write lock; if the caller already holds a transaction,
-     * that snapshot governs and load runs inside it directly.
+     * commits between the individual SELECTs.
+     *
+     * <p>One SELECT statement is that snapshot and never asks for the
+     * write lock (#349). The previous beginTransactionNonExclusive
+     * was believed deferred but Android documents it as BEGIN
+     * IMMEDIATE, so this read-only export contended for the write
+     * slot and failed while another write transaction was open, even
+     * though the last committed state was readable. Android offers
+     * no deferred-transaction API (minSdk 26 included), and raw
+     * BEGIN DEFERRED would desync Android's per-thread transaction
+     * tracking on the shared connection, so the join below is the
+     * read path. If the caller already holds a transaction, that
+     * snapshot governs and load runs inside it directly.
      */
     static State loadSnapshot(DeviceItineraryStore store, long id) {
+        if (id <= 0) return null;
         SQLiteDatabase db = store.getReadableDatabase();
         if (db.inTransaction()) return load(store, id);
-        db.beginTransactionNonExclusive();
-        try {
-            State state = load(store, id);
-            db.setTransactionSuccessful();
-            return state;
-        } finally { db.endTransaction(); }
+        // The layout/visits tables are created lazily by their first
+        // write; the statement can only join tables that exist. If
+        // one appears (with its first row) between the check and the
+        // statement, retry so the snapshot includes it instead of
+        // splicing a newer route with a missing layout.
+        for (int attempt = 0; attempt < 3; attempt++) {
+            boolean hasLayout = exists(db, TABLE);
+            boolean hasVisits = exists(db, VISITS);
+            State state = loadSnapshotOnce(db, id, hasLayout, hasVisits);
+            if (exists(db, TABLE) == hasLayout && exists(db, VISITS) == hasVisits)
+                return state;
+        }
+        throw new IllegalStateException("Day layout storage changed while exporting");
+    }
+
+    private static State loadSnapshotOnce(SQLiteDatabase db, long id,
+                                          boolean hasLayout, boolean hasVisits) {
+        String sql = "SELECT t.id, t.title, t.preferences, t.snapshot, t.is_demo,"
+                + " t.created_at, t.route_json, t.route_edited, "
+                + (hasLayout ? "l.layout_json" : "NULL") + ", "
+                + (hasVisits
+                    ? "(SELECT group_concat(stop_id, char(31)) FROM " + VISITS
+                        + " v WHERE v.trip_id=t.id)"
+                    : "NULL")
+                + " FROM trips t"
+                + (hasLayout ? " LEFT JOIN " + TABLE + " l ON l.trip_id=t.id" : "")
+                + " WHERE t.id=?";
+        try (Cursor cursor = db.rawQuery(sql, new String[]{Long.toString(id)})) {
+            if (!cursor.moveToFirst()) return null;
+            DeviceItineraryStore.Entry entry = DeviceItineraryStore.read(cursor);
+            if (entry.route == null) return null;
+            String stored = cursor.getString(8);
+            ItineraryDays layout = stored == null
+                    ? ItineraryDays.initial(entry.route)
+                    : ItineraryDays.parse(stored, entry.route);
+            if (layout == null) return null;
+            Set<String> visited = new HashSet<>();
+            String marks = cursor.getString(9);
+            if (marks != null && !marks.isEmpty()) {
+                for (String stopId : marks.split("\u001f", -1)) visited.add(stopId);
+            }
+            return new State(entry, layout, stored, visited);
+        }
     }
 
     static Set<Long> savedIds(DeviceItineraryStore store) {
