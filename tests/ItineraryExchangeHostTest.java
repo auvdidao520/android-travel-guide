@@ -218,6 +218,30 @@ public final class ItineraryExchangeHostTest {
             check(bad.problem == ItineraryExchange.Problem.TOO_LARGE && read[0] == ItineraryExchange.MAX_BYTES + 1,
                 "oversized stream read stops after one extra byte");
         }
+        // Issue #474: a provider stream that delivers the whole valid
+        // file and then throws only from close() must not lose the
+        // import; the payload was read to EOF and validated.
+        InputStream closeFails = new ByteArrayInputStream(full) {
+            @Override public void close() throws java.io.IOException {
+                throw new java.io.IOException("close failed");
+            }
+        };
+        check(ItineraryExchange.readAndClose(closeFails).title.equals("步行🚶"),
+            "issue 474: close failure after complete read keeps the trip");
+        // A genuinely invalid file still fails as invalid even when
+        // close() also throws; cleanup never masks the read failure.
+        InputStream invalidCloseFails = new ByteArrayInputStream(utf8("{}")) {
+            @Override public void close() throws java.io.IOException {
+                throw new java.io.IOException("close failed");
+            }
+        };
+        try {
+            ItineraryExchange.readAndClose(invalidCloseFails);
+            throw new AssertionError("invalid file accepted");
+        } catch (ItineraryExchange.BadFile bad) {
+            check(bad.problem == ItineraryExchange.Problem.INVALID,
+                "issue 474: invalid file still invalid when close fails");
+        }
         System.out.println("PASS_ITINERARY_EXCHANGE " + checked + " assertions");
     }
 }
