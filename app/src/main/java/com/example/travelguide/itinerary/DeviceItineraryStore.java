@@ -194,12 +194,22 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
      * the whole history.
      */
     List<Entry> listLoadedFrom(Entry oldest) {
-        return query(LOADED_FROM_CURSOR, cursorArgs(oldest), null);
+        return listLoadedFrom(oldest.id, oldest.createdAt);
+    }
+
+    /** As {@link #listLoadedFrom(Entry)} from a boundary restored out of
+     *  saved state, where no Entry instance survived recreation (#239). */
+    List<Entry> listLoadedFrom(long oldestId, long oldestCreatedAt) {
+        return query(LOADED_FROM_CURSOR, cursorArgs(oldestId, oldestCreatedAt), null);
     }
 
     private static String[] cursorArgs(Entry cursor) {
-        String createdAt = Long.toString(cursor.createdAt);
-        return new String[]{createdAt, createdAt, Long.toString(cursor.id)};
+        return cursorArgs(cursor.id, cursor.createdAt);
+    }
+
+    private static String[] cursorArgs(long id, long createdAt) {
+        String created = Long.toString(createdAt);
+        return new String[]{created, created, Long.toString(id)};
     }
 
     private List<Entry> query(String where, String[] args, String limit) {
@@ -293,7 +303,9 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         }
     }
 
-    private Entry read(Cursor c) {
+    /** Row reader shared with the one-statement export snapshot (#349);
+     *  the first eight columns must stay in {@link #FIELDS} order. */
+    static Entry read(Cursor c) {
         boolean demo = c.getInt(4) == 1;
         return new Entry(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), demo, c.getLong(5),
             demo ? null : c.getString(6), c.getInt(7) == 1);
@@ -338,6 +350,13 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
 
         public Entry(String title, String preferences, String snapshot, boolean demo, long createdAt) {
             this(0, title, preferences, snapshot, demo, createdAt, null, false);
+        }
+
+        /** Legacy account row as a history card; id is only its paging
+         *  cursor (#351) — detail/export stay on the legacy extras. */
+        Entry(long id, String title, String preferences, String snapshot, boolean demo,
+              long createdAt) {
+            this(id, title, preferences, snapshot, demo, createdAt, null, false);
         }
 
         private Entry(long id, String title, String preferences, String snapshot, boolean demo, long createdAt,

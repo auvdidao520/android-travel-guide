@@ -50,6 +50,17 @@ public final class HistoryDetailHostTest {
             List.of("西湖", "灵隐寺"), true);
         check("readonly label", "地图行程（只读）", scheduled.mapActionLabel);
 
+        // #225: the day-schedule lookup failed while the history list
+        // itself read fine. The trip stays listed and its schedule state
+        // is labelled unknown — never presented as unscheduled/editable.
+        HistoryDetail unknown = HistoryDetail.of(
+            "西湖 · 灵隐寺", "12月3日 09:30", false, "正文", "",
+            List.of("西湖", "灵隐寺"), null);
+        check("unknown map label", "地图行程（分天状态未知）", unknown.mapActionLabel);
+        if (!unknown.caption.contains("分天状态暂时无法读取"))
+            throw new AssertionError("unknown caption: " + unknown.caption);
+        cases++;
+        check("unknown keeps actions", true, unknown.showMapAction && unknown.showDaysAction);
         // Issue #240: a stop name may itself contain the separator.
         // Two stops, one named with an interpunct, must render one arrow
         // between the stops -- not a phantom third stop -- on both the
@@ -66,6 +77,22 @@ public final class HistoryDetailHostTest {
             HistoryDetail.headline("西湖 · 湖滨码头 · 龙井村", List.of()));
         check("headline blank title", "未命名行程",
             HistoryDetail.headline(" ", null));
+
+        // Issue #324: a finished load must not keep saying it is still
+        // loading. Failure and missing are distinct terminal states;
+        // only the temporary failure offers an in-page retry.
+        check("loading message", "正在读取这份行程…",
+            HistoryDetail.LoadState.LOADING.message());
+        check("loading not retryable", false,
+            HistoryDetail.LoadState.LOADING.retryable());
+        check("failure message", "这份行程暂时读取失败。",
+            HistoryDetail.LoadState.FAILED.message());
+        check("failure retryable", true,
+            HistoryDetail.LoadState.FAILED.retryable());
+        check("missing message", "这份行程已不在本机记录中。",
+            HistoryDetail.LoadState.MISSING.message());
+        check("missing not retryable", false,
+            HistoryDetail.LoadState.MISSING.retryable());
 
         // Blank title falls back honestly.
         check("blank title", "未命名行程", HistoryDetail.of(

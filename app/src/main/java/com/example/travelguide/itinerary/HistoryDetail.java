@@ -9,6 +9,29 @@ import java.util.List;
  * preferences only when saved, route actions only for route trips.
  */
 public final class HistoryDetail {
+    /**
+     * Terminal states of reading one device trip by id (#324). A load
+     * that finished without a record is never still "loading": a
+     * temporary store failure is retryable in place, a record that is
+     * no longer there is stated as missing.
+     */
+    public enum LoadState {
+        LOADING("正在读取这份行程…", false),
+        FAILED("这份行程暂时读取失败。", true),
+        MISSING("这份行程已不在本机记录中。", false);
+
+        private final String message;
+        private final boolean retryable;
+
+        LoadState(String message, boolean retryable) {
+            this.message = message;
+            this.retryable = retryable;
+        }
+
+        public String message() { return message; }
+        public boolean retryable() { return retryable; }
+    }
+
     public final String title;
     public final String caption;
     public final String body;
@@ -21,7 +44,7 @@ public final class HistoryDetail {
 
     private HistoryDetail(String title, String caption, String body,
                           String preferences, String stopChain,
-                          boolean scheduled) {
+                          Boolean scheduled) {
         this.title = title;
         this.caption = caption;
         this.body = body;
@@ -30,7 +53,10 @@ public final class HistoryDetail {
         this.stopChain = stopChain;
         this.showMapAction = !stopChain.isEmpty();
         this.showDaysAction = showMapAction;
-        this.mapActionLabel = scheduled ? "地图行程（只读）" : "地图行程";
+        // Null means the schedule lookup failed (#225): label it unknown
+        // instead of presenting the trip as unscheduled and editable.
+        this.mapActionLabel = scheduled == null ? "地图行程（分天状态未知）"
+            : scheduled ? "地图行程（只读）" : "地图行程";
     }
 
     /**
@@ -48,9 +74,11 @@ public final class HistoryDetail {
 
     public static HistoryDetail of(String title, String dateLabel, boolean demo,
                                    String snapshot, String preferences,
-                                   List<String> stopNames, boolean scheduled) {
+                                   List<String> stopNames, Boolean scheduled) {
         String name = headline(title, stopNames);
-        String caption = dateLabel + (demo ? " · 本地示例" : "");
+        String caption = dateLabel + (demo ? " · 本地示例" : "")
+            + (scheduled == null && stopNames != null && !stopNames.isEmpty()
+                ? " · 分天状态暂时无法读取" : "");
         String body = snapshot == null || snapshot.trim().isEmpty()
             ? "（这份行程没有保存正文。）" : snapshot.trim();
         String prefs = preferences == null ? "" : preferences.trim();

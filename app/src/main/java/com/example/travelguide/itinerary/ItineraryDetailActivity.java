@@ -37,12 +37,15 @@ public final class ItineraryDetailActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private LinearLayout body;
     private long id;
-    private boolean scheduled;
+    private Boolean scheduled;
+    private long loadGeneration;
+    private boolean resumedOnce;
 
     public static Intent open(Activity host, DeviceItineraryStore.Entry entry,
-                              boolean legacy, boolean scheduled) {
-        Intent intent = new Intent(host, ItineraryDetailActivity.class)
-            .putExtra(EXTRA_SCHEDULED, scheduled);
+                              boolean legacy, Boolean scheduled) {
+        Intent intent = new Intent(host, ItineraryDetailActivity.class);
+        // Absent extra = schedule state unknown (#225), not unscheduled.
+        if (scheduled != null) intent.putExtra(EXTRA_SCHEDULED, scheduled);
         if (legacy) {
             intent.putExtra(EXTRA_TITLE, entry.title)
                 .putExtra(EXTRA_SNAPSHOT, entry.snapshot)
@@ -58,7 +61,8 @@ public final class ItineraryDetailActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         id = getIntent().getLongExtra(EXTRA_ID, 0);
-        scheduled = getIntent().getBooleanExtra(EXTRA_SCHEDULED, false);
+        scheduled = getIntent().hasExtra(EXTRA_SCHEDULED)
+            ? getIntent().getBooleanExtra(EXTRA_SCHEDULED, false) : null;
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         ScrollView scroll = new ScrollView(this);
@@ -76,6 +80,21 @@ public final class ItineraryDetailActivity extends Activity {
         else render(legacyEntry());
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        // Returning from the map/days page may have saved a changed
+        // route for this same record: re-read it so the title, stop
+        // chain and map entry show the current version, not the one
+        // first opened (#325). The first resume follows onCreate's
+        // load, and legacy records carried in the Intent have no
+        // device record to re-read.
+        if (!resumedOnce) {
+            resumedOnce = true;
+            return;
+        }
+        if (id > 0) loadDeviceTrip();
+    }
+
     private DeviceItineraryStore.Entry legacyEntry() {
         Intent intent = getIntent();
         return new DeviceItineraryStore.Entry(
@@ -87,20 +106,49 @@ public final class ItineraryDetailActivity extends Activity {
     }
 
     private void loadDeviceTrip() {
-        render(null);
+        long generation = ++loadGeneration;
+        render(null, HistoryDetail.LoadState.LOADING);
         io.execute(() -> {
             DeviceItineraryStore.Entry found = null;
+            Boolean dayScheduled = scheduled;
+            boolean failed = false;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 found = store.get(id);
-            } catch (RuntimeException ignored) { /* Stated below. */ }
+                // The day-schedule state is part of the current
+                // record too: returning from the days page must not
+                // keep the label from first open (#325). A failed
+                // lookup is unknown, never unscheduled (#225).
+                try {
+                    dayScheduled = ItineraryDayStore.hasSchedule(store, id);
+                } catch (RuntimeException unknown) {
+                    dayScheduled = null;
+                }
+            } catch (RuntimeException error) {
+                // A finished-but-failed read is a terminal state with a
+                // retry, never an endless "loading" (#324).
+                failed = true;
+            }
             DeviceItineraryStore.Entry entry = found;
+            Boolean currentScheduled = dayScheduled;
+            boolean loadFailed = failed;
             runOnUiThread(() -> {
-                if (!isFinishing() && !isDestroyed()) render(entry);
+                if (isFinishing() || isDestroyed() || generation != loadGeneration) return;
+                if (entry != null) {
+                    scheduled = currentScheduled;
+                    render(entry);
+                }
+                else render(null, loadFailed
+                    ? HistoryDetail.LoadState.FAILED
+                    : HistoryDetail.LoadState.MISSING);
             });
         });
     }
 
     private void render(DeviceItineraryStore.Entry entry) {
+        render(entry, HistoryDetail.LoadState.MISSING);
+    }
+
+    private void render(DeviceItineraryStore.Entry entry, HistoryDetail.LoadState state) {
         body.removeAllViews();
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -109,11 +157,17 @@ public final class ItineraryDetailActivity extends Activity {
             new LinearLayout.LayoutParams(0, -2, 1));
         body.addView(titleRow);
         if (entry == null) {
-            TextView message = TravelUi.text(this,
-                id > 0 ? "正在读取这份行程…" : "这份行程已不在本机记录中。",
+            TextView message = TravelUi.text(this, state.message(),
                 15, TravelUi.SECONDARY, false);
             message.setPadding(0, dp(18), 0, 0);
             body.addView(message);
+            if (state.retryable()) {
+                Button retry = action("重新读取", true, v -> loadDeviceTrip());
+                LinearLayout.LayoutParams retryParams =
+                    new LinearLayout.LayoutParams(-1, -2);
+                retryParams.topMargin = dp(14);
+                body.addView(retry, retryParams);
+            }
             return;
         }
         List<String> stops = new ArrayList<>();

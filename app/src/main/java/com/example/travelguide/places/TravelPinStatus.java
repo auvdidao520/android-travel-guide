@@ -45,6 +45,35 @@ final class TravelPinStatus {
         return load == Load.FAILED;
     }
 
+    /** Outcome of one pin-file import, handed to the surviving panel. */
+    static final class ImportOutcome {
+        final boolean success;
+        final String message;
+
+        ImportOutcome(boolean success, String message) {
+            this.success = success;
+            this.message = message;
+        }
+    }
+
+    // Process-wide handoff (#350): rotation recreates the panel while
+    // the old panel's import is still reading the file; the old panel
+    // finishes the write but is no longer active, so its outcome is
+    // posted here for the new panel to consume exactly once — live
+    // if it already exists, otherwise on its next resume. The pins
+    // are written once by the old panel; consuming never re-imports.
+    private static ImportOutcome pendingImportOutcome;
+
+    static synchronized void postImportOutcome(boolean success, String message) {
+        pendingImportOutcome = new ImportOutcome(success, message);
+    }
+
+    static synchronized ImportOutcome consumeImportOutcome() {
+        ImportOutcome outcome = pendingImportOutcome;
+        pendingImportOutcome = null;
+        return outcome;
+    }
+
     String text() {
         switch (load) {
             case FAILED:

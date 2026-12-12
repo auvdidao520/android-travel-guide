@@ -106,6 +106,35 @@ final class ItineraryDays {
         return Collections.unmodifiableList(ordered);
     }
 
+    /**
+     * Display label per stop id for map pins and timeline nodes
+     * (#356). With a saved multi-day layout the label is
+     * day-within-day ("1-2" = day 1, second stop) in the layout's
+     * order, never the original route position: numbering by route
+     * order sent the reader to a next-day stop before finishing
+     * today. No layout or a single day keeps plain sequence numbers.
+     * A layout that exists but could not be read claims no number
+     * ("?") instead of falling back to route order.
+     */
+    static java.util.Map<String, String> stopLabels(
+            ItineraryRoute route, ItineraryDays days, boolean layoutUnknown) {
+        java.util.Map<String, String> labels = new java.util.LinkedHashMap<>();
+        if (layoutUnknown) {
+            for (ItineraryRoute.Stop stop : route.stops()) labels.put(stop.id, "?");
+        } else if (days == null || days.days.size() <= 1) {
+            int number = 0;
+            for (ItineraryRoute.Stop stop : route.stops())
+                labels.put(stop.id, Integer.toString(++number));
+        } else {
+            for (int day = 0; day < days.days.size(); day++) {
+                List<String> ids = days.days.get(day).stopIds;
+                for (int within = 0; within < ids.size(); within++)
+                    labels.put(ids.get(within), (day + 1) + "-" + (within + 1));
+            }
+        }
+        return java.util.Collections.unmodifiableMap(labels);
+    }
+
     int dayOf(String id) {
         for (int i = 0; i < days.size(); i++) if (days.get(i).stopIds.contains(id)) return i;
         return -1;
