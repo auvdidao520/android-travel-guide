@@ -18,7 +18,7 @@ package com.example.travelguide.notes;
  * guessing or re-importing.
  */
 final class PendingNoteImport {
-    enum Outcome { SUCCESS, FAILURE }
+    enum Outcome { SUCCESS, FAILURE, SAVE_FAILURE }
 
     private Outcome outcome;
     private boolean consumed;
@@ -43,10 +43,14 @@ final class PendingNoteImport {
 
     /** Record the single run's outcome; later calls never overwrite it. */
     void complete(boolean success) {
+        complete(success ? Outcome.SUCCESS : Outcome.FAILURE);
+    }
+
+    void complete(Outcome result) {
         Runnable wake;
         synchronized (this) {
             if (outcome != null) return;
-            outcome = success ? Outcome.SUCCESS : Outcome.FAILURE;
+            outcome = result;
             wake = consumed ? null : wakeup;
         }
         if (wake != null) wake.run();

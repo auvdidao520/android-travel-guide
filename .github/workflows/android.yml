@@ -27,8 +27,20 @@ jobs:
           java -cp "$classes" com.example.travelguide.itinerary.PlannablePlacesHostTest
       - name: Check notebook map entry keeps place plannable
         run: python3 tests/test_saved_place_links.py
+      - name: Check single saved map can supplement planner stops
+        run: python3 tests/test_single_saved_map_planner.py
       - name: Check history pages order by original trip date
         run: python3 tests/test_history_order.py
+      - name: Check history map camera survives rotation
+        run: python3 tests/test_history_map_camera_restore.py
+      - name: Check trip bar expanded state survives rotation
+        run: python3 tests/test_trip_bar_expanded_restore.py
+      - name: Check pin save offers no fake cancel
+        run: python3 tests/test_pin_save_cancel.py
+      - name: Check add-pin draft survives rotation
+        run: python3 tests/test_pin_draft_restore.py
+      - name: Check history footer counts only older trips
+        run: python3 tests/test_history_older_count.py
       - name: Check async wait keeps retry text after process death
         run: python3 tests/test_async_retry_draft.py
       - name: Check edit-trip returns to existing chat
@@ -39,6 +51,12 @@ jobs:
         run: python3 tests/test_detail_reload_on_resume.py
       - name: Check superseded draft clears the next-stop bar
         run: python3 tests/test_superseded_trip_bar.py
+      - name: Check note import separates invalid file from local save failure
+        run: python3 tests/test_note_import_failure.py
+      - name: Check replacement picker never stacks two dialogs
+        run: python3 tests/test_replacement_picker_single.py
+      - name: Check same-coordinate leg keeps other road queries pending
+        run: python3 tests/test_same_point_estimate.py
       - name: Check profile direct opens selected route-less trip
         run: python3 tests/test_profile_history_direct.py
       - name: Check route map mode switch keeps user camera
@@ -107,6 +125,8 @@ jobs:
             tests/ItineraryDaysHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.ItineraryDaysHostTest
+      - name: Check day editor restores the viewed day on recreation
+        run: python3 tests/test_days_selected_day_restore.py
       - name: Check itinerary road geometry registry
         run: |
           # Same pinned, checksum-verified JSON-java test JAR as above.
@@ -126,6 +146,23 @@ jobs:
             tests/ItineraryRoadsHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.ItineraryRoadsHostTest
+      - name: Check route estimate candidate selection
+        run: |
+          json_jar="$(mktemp -d)/json-20240303.jar"
+          curl -fsSL -o "$json_jar" \
+            https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar
+          echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $json_jar" \
+            | sha256sum -c -
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -cp "$json_jar" -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
+            app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
+            app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
+            tests/RouteEstimateHostTest.java
+          java -cp "$classes:$json_jar" \
+            com.example.travelguide.itinerary.RouteEstimateHostTest
       - name: Check trip map preview handoff
         run: |
           # TripMapPreview/PlanTripClient pull in org.json; reuse the pinned,
@@ -224,6 +261,8 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacesSearchState.java \
             tests/PlacesSearchStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacesSearchStateHostTest
+      - name: Check rejected search is not written to recent searches
+        run: python3 tests/test_search_history_validation.py
       - name: Check closed-detail photos do not block place search
         run: |
           classes="$(mktemp -d)"
@@ -411,6 +450,8 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingNoteImport.java \
             tests/PendingNoteImportHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingNoteImportHostTest
+      - name: Check note pin read failure keeps retryable entry
+        run: python3 tests/test_note_pin_load_failure.py
       - name: Check send and category actions carry icons
         run: python3 tests/test_action_icons.py
       - name: Check next-stop bar summarises verifiable leg time
@@ -488,5 +529,12 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacePhotoOutcome.java \
             tests/PlacePhotoOutcomeHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacePhotoOutcomeHostTest
+      - name: Check notebook pin labels truncate whole characters
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/PinLabels.java \
+            tests/PinLabelsHostTest.java
+          java -cp "$classes" com.example.travelguide.places.PinLabelsHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

@@ -54,6 +54,15 @@ public final class PendingNoteImportHostTest {
         check("first outcome stands", PendingNoteImport.Outcome.SUCCESS,
             once.outcome());
 
+        // A local save failure (#361) is retained as its own outcome,
+        // so the recreated page keeps the storage advice instead of
+        // downgrading it to the invalid-file message.
+        PendingNoteImport saveFailed = new PendingNoteImport();
+        saveFailed.complete(PendingNoteImport.Outcome.SAVE_FAILURE);
+        check("save failure outcome retained",
+            PendingNoteImport.Outcome.SAVE_FAILURE, saveFailed.outcome());
+        check("save failure consumed once", true, saveFailed.tryConsume());
+
         // Still running: attach does not wake, nothing to consume yet.
         PendingNoteImport running = new PendingNoteImport();
         List<String> waitingPage = new ArrayList<>();
