@@ -746,7 +746,7 @@ public final class ItineraryHistoryActivity extends Activity {
 
     private void importCopy(Uri file) {
         importingOrExporting = true;
-        TRANSFER.begin();
+        long transfer = TRANSFER.begin();
         // The outcome is retained across recreation (#450): rotating
         // while the file is read no longer swallows the result or
         // the error, and the import itself runs exactly once.
@@ -769,7 +769,7 @@ public final class ItineraryHistoryActivity extends Activity {
                 else if (bad.problem == ItineraryExchange.Problem.TOO_LARGE)
                     outcome = HistoryPendingImport.Outcome.TOO_LARGE;
                 else outcome = HistoryPendingImport.Outcome.BAD_FILE;
-                pending.complete(outcome);
+                completeImport(pending, transfer, outcome);
                 return;
             } catch (IOException | RuntimeException failed) {
                 pending.complete(HistoryPendingImport.Outcome.FAILED);
@@ -782,8 +782,21 @@ public final class ItineraryHistoryActivity extends Activity {
                 // The file was fine; the local write was not (#474).
                 outcome = HistoryPendingImport.Outcome.SAVE_FAILED;
             }
-            pending.complete(outcome);
+            completeImport(pending, transfer, outcome);
         });
+    }
+
+    /**
+     * Settle one finished import (#616): release its shared
+     * transfer occupation first, then record the retained outcome
+     * that wakes the live page -- so the page that shows the
+     * result, and any history page opened afterwards, can start
+     * the next import/export. The import itself ran exactly once.
+     */
+    private void completeImport(HistoryPendingImport pending, long transfer,
+            HistoryPendingImport.Outcome outcome) {
+        TRANSFER.settle(transfer);
+        pending.complete(outcome);
     }
 
     /** Show the retained import outcome once, on whichever instance is alive. */
@@ -828,7 +841,7 @@ public final class ItineraryHistoryActivity extends Activity {
 
     private void writeExport(Uri file, byte[] payload) {
         importingOrExporting = true;
-        TRANSFER.begin();
+        long transfer = TRANSFER.begin();
         IO.execute(() -> {
             String status;
             try (OutputStream out = getContentResolver().openOutputStream(file, "wt")) {
@@ -838,16 +851,16 @@ public final class ItineraryHistoryActivity extends Activity {
             } catch (IOException | RuntimeException failed) {
                 status = "导出未完成，目标文件可能不完整。";
             }
-            finishTransfer(status, false);
+            finishTransfer(transfer, status, false);
         });
     }
 
-    private void finishTransfer(String status, boolean reload) {
+    private void finishTransfer(long transfer, String status, boolean reload) {
         // Publish through the mailbox (#424): if rotation destroyed
         // this instance mid-write, the restored page still receives
         // the real outcome (e.g. the incomplete-file warning)
         // instead of silence. The write is never repeated.
-        runOnUiThread(() -> TRANSFER.publish(status, reload));
+        runOnUiThread(() -> TRANSFER.publish(transfer, status, reload));
     }
 
     private void deliverTransfer(String status, boolean reload) {
