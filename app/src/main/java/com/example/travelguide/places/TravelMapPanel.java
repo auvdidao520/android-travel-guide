@@ -64,6 +64,7 @@ public final class TravelMapPanel extends FrameLayout {
     private static final String PIN_DRAFT_LNG = "home_pin_draft_lng";
     private static final String PIN_DRAFT_NAME = "home_pin_draft_name";
     private static final String PIN_DRAFT_NOTE = "home_pin_draft_note";
+    private static final String PIN_SAVING = "home_pin_saving";
     private static final String TRIP_CAMERA_USER_MOVED = "home_trip_camera_user_moved";
     private static final String TRIP_BAR_EXPANDED = "home_trip_bar_expanded";
     private static final String LOCATE_PENDING = "home_locate_pending";
@@ -112,6 +113,11 @@ public final class TravelMapPanel extends FrameLayout {
     // recreation and the editor reopens with it. Null lat = no draft.
     private Double pinDraftLat, pinDraftLng;
     private String pinDraftName = "", pinDraftNote = "";
+    // The draft above was submitted and its write has not settled
+    // (#440): distinct from an unsubmitted draft, so recreation waits
+    // for the retained outcome instead of reopening a second editor,
+    // and a failure can hand the same form back for retry.
+    private boolean pinSaving;
     private boolean resumed, destroyed, ready;
     // The panel now on screen, so an import finishing on a panel
     // destroyed by rotation can hand its outcome to its successor
@@ -138,6 +144,7 @@ public final class TravelMapPanel extends FrameLayout {
             pinDraftLng = savedState.getDouble(PIN_DRAFT_LNG);
             pinDraftName = savedState.getString(PIN_DRAFT_NAME, "");
             pinDraftNote = savedState.getString(PIN_DRAFT_NOTE, "");
+            pinSaving = savedState.getBoolean(PIN_SAVING);
         }
         pinStore = new PlaceStore(host.getApplicationContext(), DEVICE_OWNER);
         currentPanel = new java.lang.ref.WeakReference<>(this);
@@ -274,8 +281,14 @@ public final class TravelMapPanel extends FrameLayout {
             state("启用高德地图", v -> askConsent());
         }
         // Rotation dropped the editor window, not the draft: reopen it
-        // with the same position and text, still unsubmitted (#337).
-        if (pinDraftLat != null) {
+        // with the same position and text, still unsubmitted (#337). A
+        // submitted save is different (#440): its outcome is retained
+        // for this panel, so consume that instead of reopening an
+        // editor that could submit the same pin twice.
+        if (pinDraftLat != null && pinSaving) {
+            LatLng draftAt = new LatLng(pinDraftLat, pinDraftLng);
+            post(() -> settleRestoredPinSave(draftAt));
+        } else if (pinDraftLat != null) {
             LatLng draftAt = new LatLng(pinDraftLat, pinDraftLng);
             post(() -> { if (active()) addPin(draftAt); });
         }
@@ -434,6 +447,7 @@ public final class TravelMapPanel extends FrameLayout {
         // outcome here; show it and refresh once, without re-importing
         // or making the user leave and return (#350).
         consumeImportOutcome();
+        consumePinSaveOutcome();
         // A recreated panel picks up the retained edited trip; its changed
         // legs still need their fresh roads queried (#123).
         queryPendingRoads(trip);
@@ -473,6 +487,7 @@ public final class TravelMapPanel extends FrameLayout {
             state.putDouble(PIN_DRAFT_LNG, pinDraftLng);
             state.putString(PIN_DRAFT_NAME, pinDraftName);
             state.putString(PIN_DRAFT_NOTE, pinDraftNote);
+            state.putBoolean(PIN_SAVING, pinSaving);
         }
         state.putBoolean(TRIP_CAMERA_USER_MOVED, tripCamera.userMoved());
         state.putBoolean(TRIP_BAR_EXPANDED, tripBarExpanded);
@@ -1022,14 +1037,32 @@ public final class TravelMapPanel extends FrameLayout {
                 save.setText("正在保存…");
                 cancel.setEnabled(false);
                 editor.setCancelable(false);
-                // Submitted, no longer a draft: rotation during the
-                // write must not reopen the editor for a second save.
-                clearPinDraft();
+                // Submitted, not abandoned (#440): the form stays in
+                // the draft fields, marked saving, so rotation carries
+                // it across; the retained outcome then decides whether
+                // the successor clears it (written) or reopens it
+                // (failed). Clearing it here lost name, note and the
+                // failure notice together.
+                pinDraftLat = position.latitude;
+                pinDraftLng = position.longitude;
+                pinDraftName = name.getText().toString();
+                pinDraftNote = note.getText().toString();
+                pinSaving = true;
+                TravelPinStatus.pinSaveStarted();
+                String formName = pinDraftName;
+                String formNote = pinDraftNote;
                 pinIo.execute(() -> {
                     try {
                         boolean inserted = pinStore.save(point);
                         host.runOnUiThread(() -> {
-                            if (!active()) return;
+                            if (!active()) {
+                                deliverPinSaveOutcome(new TravelPinStatus.PinSaveOutcome(
+                                    true, inserted, position.latitude, position.longitude,
+                                    formName, formNote));
+                                return;
+                            }
+                            pinSaving = false;
+                            clearPinDraft();
                             editor.dismiss();
                             toast(inserted ? "标记点已保存" : "相同标记已存在");
                             togglePins(true);
@@ -1037,11 +1070,13 @@ public final class TravelMapPanel extends FrameLayout {
                         });
                     } catch (Exception error) {
                         host.runOnUiThread(() -> {
-                            if (!active() || !editor.isShowing()) return;
-                            pinDraftLat = position.latitude;
-                            pinDraftLng = position.longitude;
-                            pinDraftName = name.getText().toString();
-                            pinDraftNote = note.getText().toString();
+                            if (!active() || !editor.isShowing()) {
+                                deliverPinSaveOutcome(new TravelPinStatus.PinSaveOutcome(
+                                    false, false, position.latitude, position.longitude,
+                                    formName, formNote));
+                                return;
+                            }
+                            pinSaving = false;
                             save.setEnabled(true);
                             save.setText("保存");
                             cancel.setEnabled(true);
@@ -1133,6 +1168,62 @@ public final class TravelMapPanel extends FrameLayout {
         if (!active()) return;
         TravelPinStatus.ImportOutcome outcome = TravelPinStatus.consumeImportOutcome();
         if (outcome != null) applyImportOutcome(outcome.id, outcome.success, outcome.message);
+    }
+
+    /**
+     * Hands a settled pin save to the successor panel when rotation
+     * destroyed this one mid-write (#440); consuming never re-saves.
+     */
+    private void deliverPinSaveOutcome(TravelPinStatus.PinSaveOutcome outcome) {
+        TravelPinStatus.postPinSaveOutcome(outcome);
+        TravelMapPanel current = currentPanel == null ? null : currentPanel.get();
+        if (current != null && current != this)
+            current.host.runOnUiThread(current::consumePinSaveOutcome);
+    }
+
+    /** Applies a retained pin-save outcome exactly once (#440). */
+    private void consumePinSaveOutcome() {
+        if (!active()) return;
+        TravelPinStatus.PinSaveOutcome outcome = TravelPinStatus.consumePinSaveOutcome();
+        if (outcome == null) return;
+        pinSaving = false;
+        if (outcome.success) {
+            clearPinDraft();
+            toast(outcome.inserted ? "标记点已保存" : "相同标记已存在");
+            togglePins(true);
+            refreshPins();
+        } else {
+            pinDraftLat = outcome.latitude;
+            pinDraftLng = outcome.longitude;
+            pinDraftName = outcome.name;
+            pinDraftNote = outcome.note;
+            toast("保存失败，请重试");
+            addPin(new LatLng(outcome.latitude, outcome.longitude));
+        }
+    }
+
+    /**
+     * A recreated panel inherited a submitted save (#440): apply its
+     * retained outcome if it already settled, wait for the delivery
+     * if the write is still queued, and only when no write can still
+     * arrive (process death) hand the form back as unconfirmed.
+     */
+    private void settleRestoredPinSave(LatLng draftAt) {
+        if (!active() || !pinSaving) return;
+        TravelPinStatus.PinSaveOutcome outcome;
+        boolean running;
+        synchronized (TravelPinStatus.class) {
+            outcome = TravelPinStatus.consumePinSaveOutcome();
+            running = TravelPinStatus.pinSaveRunning();
+        }
+        if (outcome != null) {
+            TravelPinStatus.postPinSaveOutcome(outcome);
+            consumePinSaveOutcome();
+        } else if (!running) {
+            pinSaving = false;
+            toast("上次保存结果未能确认，请确认后重试");
+            addPin(draftAt);
+        }
     }
 
     private void applyImportOutcome(long importId, boolean success, String message) {

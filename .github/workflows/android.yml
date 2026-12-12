@@ -31,10 +31,16 @@ jobs:
         run: python3 tests/test_saved_place_links.py
       - name: Check single saved map can supplement planner stops
         run: python3 tests/test_single_saved_map_planner.py
+      - name: Check saved map keeps multi-line-name place plannable
+        run: python3 tests/test_saved_map_multiline_name_planner.py
       - name: Check history pages order by original trip date
         run: python3 tests/test_history_order.py
+      - name: Check history card distance follows saved day layout
+        run: python3 tests/test_history_card_day_distance.py
       - name: Check history map camera survives rotation
         run: python3 tests/test_history_map_camera_restore.py
+      - name: Check visit read failure keeps day labels and road legs
+        run: python3 tests/test_history_map_visit_read_failure.py
       - name: Check history map walk/drive mode survives rotation
         run: python3 tests/test_history_map_mode_restore.py
       - name: Check history map retries a failed SDK start on return
@@ -55,6 +61,8 @@ jobs:
         run: python3 tests/test_async_retry_draft.py
       - name: Check edit-trip returns to existing chat
         run: python3 tests/test_edit_trip_reuse.py
+      - name: Check context card keeps submitted places after map edit
+        run: python3 tests/test_context_card_original_places.py
       - name: Check Amap consent granted elsewhere applies on resume
         run: python3 tests/test_amap_consent_resume.py
       - name: Check detail refresh failure keeps last readable trip
@@ -330,6 +338,8 @@ jobs:
             app/src/main/java/com/example/travelguide/places/TravelPinStatus.java \
             tests/TravelPinStatusHostTest.java
           java -cp "$classes" com.example.travelguide.places.TravelPinStatusHostTest
+      - name: Check submitted pin save outcome survives rotation
+        run: python3 tests/test_pin_save_rotation.py
       - name: Check undrawn saved pins stay visible and redraw
         run: python3 tests/test_travel_pin_draw_partial.py
       - name: Check late road result keeps the user camera
@@ -398,6 +408,14 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingExport.java \
             tests/PendingExportHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingExportHostTest
+      - name: Check note export write outcome survives recreation
+        run: |
+          python3 tests/test_note_export_write_rotation.py
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/PendingExportWrite.java \
+            tests/PendingExportWriteHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.PendingExportWriteHostTest
       - name: Check photo preview does not stack on double tap
         run: |
           classes="$(mktemp -d)"
@@ -473,6 +491,8 @@ jobs:
             app/src/main/java/com/example/travelguide/ProfileLaunchGate.java \
             tests/ProfileLaunchGateHostTest.java
           java -cp "$classes" com.example.travelguide.ProfileLaunchGateHostTest
+      - name: Check profile saved-map double tap opens once
+        run: python3 tests/test_profile_saved_map_double_tap.py
       - name: Check profile previews list the newest records
         run: |
           classes="$(mktemp -d)"
@@ -594,6 +614,14 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryPendingExport.java \
             tests/HistoryPendingExportHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryPendingExportHostTest
+      - name: Check history import outcome survives recreation
+        run: |
+          python3 tests/test_history_import_rotation.py
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/HistoryPendingImport.java \
+            tests/HistoryPendingImportHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.HistoryPendingImportHostTest
       - name: Check history visible record survives recreation
         run: |
           classes="$(mktemp -d)"
@@ -621,5 +649,7 @@ jobs:
           java -cp "$classes" com.example.travelguide.places.PinLabelsHostTest
       - name: Check late notebook launch waits for profile page
         run: python3 tests/test_profile_notes_deferred.py
+      - name: Check day date picker covers the model year range
+        run: python3 tests/test_days_picker_range.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

@@ -127,6 +127,55 @@ final class TravelPinStatus {
         return outcome;
     }
 
+    /** Outcome of one submitted add-pin save, handed to the surviving panel. */
+    static final class PinSaveOutcome {
+        final boolean success;
+        final boolean inserted;
+        final double latitude;
+        final double longitude;
+        final String name;
+        final String note;
+
+        PinSaveOutcome(boolean success, boolean inserted, double latitude,
+                       double longitude, String name, String note) {
+            this.success = success;
+            this.inserted = inserted;
+            this.latitude = latitude;
+            this.longitude = longitude;
+            this.name = name;
+            this.note = note;
+        }
+    }
+
+    // Process-wide handoff for a submitted pin save (#440), mirroring
+    // the import outcome above: rotation recreates the panel while the
+    // old panel's write is still queued, so the outcome is posted here
+    // for the successor to consume exactly once. pinSaveRunning tells
+    // a still-queued write apart from process death, where no outcome
+    // will ever arrive and the form must be offered back unconfirmed.
+    private static boolean pinSaveRunning;
+    private static PinSaveOutcome pendingPinSaveOutcome;
+
+    static synchronized void pinSaveStarted() {
+        pinSaveRunning = true;
+        pendingPinSaveOutcome = null;
+    }
+
+    static synchronized boolean pinSaveRunning() {
+        return pinSaveRunning;
+    }
+
+    static synchronized void postPinSaveOutcome(PinSaveOutcome outcome) {
+        pinSaveRunning = false;
+        pendingPinSaveOutcome = outcome;
+    }
+
+    static synchronized PinSaveOutcome consumePinSaveOutcome() {
+        PinSaveOutcome outcome = pendingPinSaveOutcome;
+        pendingPinSaveOutcome = null;
+        return outcome;
+    }
+
     String text() {
         switch (load) {
             case FAILED:

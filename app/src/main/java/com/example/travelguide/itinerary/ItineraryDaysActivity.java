@@ -18,6 +18,7 @@ import android.widget.TextView;
 import com.example.travelguide.ui.TravelUi;
 
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -424,6 +425,12 @@ public final class ItineraryDaysActivity extends Activity {
                 choose.setText(ItineraryDays.dateLabel(date[0]));
             }, initial.getYear(), initial.getMonthValue() - 1,
             initial.getDayOfMonth());
+        // Match the model's 1900-2200 range (#446): the system
+        // picker's default year list stops at 2100.
+        picker.getDatePicker().setMinDate(
+            ItineraryDays.pickerMinMillis(ZoneId.systemDefault()));
+        picker.getDatePicker().setMaxDate(
+            ItineraryDays.pickerMaxMillis(ZoneId.systemDefault()));
         openDatePicker = picker;
         picker.setOnDismissListener(d -> {
             if (openDatePicker == picker) openDatePicker = null;
