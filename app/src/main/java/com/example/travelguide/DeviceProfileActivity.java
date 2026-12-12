@@ -452,14 +452,17 @@ public final class DeviceProfileActivity extends Activity {
             }
 
             String historyTotal = history, placesTotal = places, notesTotal = notes;
+            ProfilePreview.Section historyRows = historySection;
+            ProfilePreview.Section savedRows = savedSection;
+            ProfilePreview.Section noteRows = noteSection;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 historyCount.setText(historyTotal);
                 placesCount.setText(placesTotal);
                 notesCount.setText(notesTotal);
-                renderSection(ProfilePreview.Kind.HISTORY, historySection, historyDirect);
-                renderSection(ProfilePreview.Kind.SAVED, savedSection, savedDirect);
-                renderSection(ProfilePreview.Kind.NOTE, noteSection, noteDirect);
+                renderSection(ProfilePreview.Kind.HISTORY, historyRows, historyDirect);
+                renderSection(ProfilePreview.Kind.SAVED, savedRows, savedDirect);
+                renderSection(ProfilePreview.Kind.NOTE, noteRows, noteDirect);
             });
         });
     }
