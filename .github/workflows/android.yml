@@ -35,6 +35,8 @@ jobs:
         run: python3 tests/test_history_order.py
       - name: Check history map camera survives rotation
         run: python3 tests/test_history_map_camera_restore.py
+      - name: Check history map walk/drive mode survives rotation
+        run: python3 tests/test_history_map_mode_restore.py
       - name: Check trip bar expanded state survives rotation
         run: python3 tests/test_trip_bar_expanded_restore.py
       - name: Check pin save offers no fake cancel
@@ -43,6 +45,8 @@ jobs:
         run: python3 tests/test_pin_draft_restore.py
       - name: Check history footer counts only older trips
         run: python3 tests/test_history_older_count.py
+      - name: Check history count failure keeps loaded trips
+        run: python3 tests/test_history_count_failure_keeps_list.py
       - name: Check async wait keeps retry text after process death
         run: python3 tests/test_async_retry_draft.py
       - name: Check edit-trip returns to existing chat
@@ -131,6 +135,13 @@ jobs:
             tests/ItineraryDaysHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.ItineraryDaysHostTest
+      - name: Check transient day-layout read failure is retryable
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryDaysLoad.java \
+            tests/ItineraryDaysLoadHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.ItineraryDaysLoadHostTest
       - name: Check day editor restores the viewed day on recreation
         run: python3 tests/test_days_selected_day_restore.py
       - name: Check itinerary road geometry registry
@@ -290,6 +301,13 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PendingLocate.java \
             tests/PendingLocateHostTest.java
           java -cp "$classes" com.example.travelguide.places.PendingLocateHostTest
+      - name: Check planner supplement open survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/PendingPlannerOpen.java \
+            tests/PendingPlannerOpenHostTest.java
+          java -cp "$classes" com.example.travelguide.places.PendingPlannerOpenHostTest
       - name: Check places map preview keeps restored camera on rotation
         run: |
           classes="$(mktemp -d)"
@@ -414,6 +432,15 @@ jobs:
             app/src/main/java/com/example/travelguide/accounts/ProfileCard.java \
             tests/ProfileCardHostTest.java
           java -cp "$classes" com.example.travelguide.accounts.ProfileCardHostTest
+      - name: Check avatar save outcome survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/accounts/PendingAvatarSave.java \
+            tests/PendingAvatarSaveHostTest.java
+          java -cp "$classes" com.example.travelguide.accounts.PendingAvatarSaveHostTest
+      - name: Check avatar save notice wiring across recreation
+        run: python3 tests/test_avatar_save_rotation.py
       - name: Check guest form draft survives recreation
         run: |
           classes="$(mktemp -d)"
@@ -446,6 +473,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.accounts.NicknameDraftHostTest
       - name: Check unsaved nickname draft rides in saved state
         run: python3 tests/test_nickname_draft_restore.py
+      - name: Check legacy saved-marks entry opens local marks
+        run: python3 tests/test_legacy_saved_marks_entry.py
       - name: Check pending note open survives recreation
         run: |
           classes="$(mktemp -d)"
@@ -534,6 +563,15 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryPendingExport.java \
             tests/HistoryPendingExportHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryPendingExportHostTest
+      - name: Check history visible record survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/HistoryScrollAnchor.java \
+            tests/HistoryScrollAnchorHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.HistoryScrollAnchorHostTest
+      - name: Check history scroll anchor wiring
+        run: python3 tests/test_history_scroll_anchor.py
       - name: Check failed place photo drops blank frame
         run: |
           classes="$(mktemp -d)"
@@ -548,5 +586,7 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PinLabels.java \
             tests/PinLabelsHostTest.java
           java -cp "$classes" com.example.travelguide.places.PinLabelsHostTest
+      - name: Check late notebook launch waits for profile page
+        run: python3 tests/test_profile_notes_deferred.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

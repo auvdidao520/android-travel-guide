@@ -75,6 +75,11 @@ public final class DeviceProfileActivity extends Activity {
     private boolean resumed;
     private Runnable pendingSavedMap;
     private Runnable pendingSavedMapRelease;
+    // Same rule for the notebook launch (#443): the saved-pins read
+    // may finish after the user switched tab, so a paused page holds
+    // the launch until onResume instead of covering the front page.
+    // The launch gate stays held while pending, so it fires once.
+    private Runnable pendingNotes;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -115,6 +120,9 @@ public final class DeviceProfileActivity extends Activity {
         pendingSavedMap = null;
         pendingSavedMapRelease = null;
         if (pending != null) pending.run();
+        Runnable notes = pendingNotes;
+        pendingNotes = null;
+        if (notes != null) notes.run();
     }
 
     @Override protected void onPause() {
@@ -593,10 +601,26 @@ public final class DeviceProfileActivity extends Activity {
                 TravelNotesActivity.withSavedPinsFailed(notes);
             }
             runOnUiThread(() -> {
-                notesLaunch.finish();
-                if (isFinishing() || isDestroyed()) return;
-                if (trigger != null) trigger.setEnabled(true);
-                startActivityForResult(notes, NOTE_SCREEN);
+                // Deliver like the saved-map entry (#354/#443): only a
+                // resumed page launches at once; a paused page (user
+                // already on another tab) defers to onResume, and a
+                // gone page drops it. Gate and trigger are released
+                // on delivery/drop, never while deferred.
+                Runnable deliver = () -> {
+                    notesLaunch.finish();
+                    if (trigger != null) trigger.setEnabled(true);
+                    if (!isFinishing() && !isDestroyed())
+                        startActivityForResult(notes, NOTE_SCREEN);
+                };
+                switch (ProfilePreview.savedMapDelivery(
+                        isFinishing() || isDestroyed(), resumed)) {
+                    case DELIVER: deliver.run(); break;
+                    case DEFER: pendingNotes = deliver; break;
+                    default: // DROP: page is gone.
+                        notesLaunch.finish();
+                        if (trigger != null) trigger.setEnabled(true);
+                        break;
+                }
             });
         });
     }
@@ -662,6 +686,9 @@ public final class DeviceProfileActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        pendingSavedMap = null;
+        pendingSavedMapRelease = null;
+        pendingNotes = null;
         links.shutdownNow();
         if (shownAvatar != null) shownAvatar.recycle();
         super.onDestroy();
