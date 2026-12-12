@@ -557,6 +557,8 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacePhotoOutcome.java \
             tests/PlacePhotoOutcomeHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacePhotoOutcomeHostTest
+      - name: Check place photo falls through to next candidate
+        run: python3 tests/test_place_photo_fallback.py
       - name: Check notebook pin labels truncate whole characters
         run: |
           classes="$(mktemp -d)"
