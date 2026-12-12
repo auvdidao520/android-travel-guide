@@ -31,10 +31,19 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+        // minSdk 26 (#569): the startup chain and the rest of the
+        // app use post-API-26 java.* APIs the platform only ships
+        // later (List.of/List.copyOf/Set.of/Map.of from API 30,
+        // String.strip/isBlank later still). Core-library
+        // desugaring rewrites those calls to the bundled backport
+        // so Android 8-10 can cold-start instead of hitting a
+        // missing method on the travel home.
+        coreLibraryDesugaringEnabled true
     }
 }
 
 dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
     implementation 'com.qmdeve.liquidglass:core:1.0.3'
     implementation 'com.amap.api:3dmap-location-search:10.1.200_loc6.4.9_sea9.7.4'
 }
