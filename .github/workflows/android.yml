@@ -597,6 +597,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.notes.OrphanPhotoPruneHostTest
       - name: Check itinerary export reads one snapshot
         run: python3 tests/test_itinerary_export_snapshot.py
+      - name: Check history map order and progress read one snapshot
+        run: python3 tests/test_history_map_snapshot.py
       - name: Check direct note open failure reloads the list
         run: |
           classes="$(mktemp -d)"
