@@ -55,6 +55,8 @@ jobs:
         run: python3 tests/test_amap_consent_resume.py
       - name: Check detail refresh failure keeps last readable trip
         run: python3 tests/test_detail_stale_on_reload_failure.py
+      - name: Check detail keeps last readable trip across recreation
+        run: python3 tests/test_detail_retained_on_recreation.py
       - name: Check detail page re-reads trip on return
         run: python3 tests/test_detail_reload_on_resume.py
       - name: Check pending visit write replays after recreation
@@ -344,6 +346,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
             app/src/main/java/com/example/travelguide/places/Place.java \
+            app/src/main/java/com/example/travelguide/places/PlacePhotoOutcome.java \
             app/src/main/java/com/example/travelguide/places/MapPinCodec.java \
             tests/CustomPinSourceHostTest.java
           java -cp "$classes:$json_jar" \
@@ -588,6 +591,8 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacePhotoOutcome.java \
             tests/PlacePhotoOutcomeHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacePhotoOutcomeHostTest
+      - name: Check place photo falls through to next candidate
+        run: python3 tests/test_place_photo_fallback.py
       - name: Check notebook pin labels truncate whole characters
         run: |
           classes="$(mktemp -d)"
