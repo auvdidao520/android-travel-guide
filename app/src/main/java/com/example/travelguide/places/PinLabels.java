@@ -18,6 +18,17 @@ final class PinLabels {
         if (detail.isEmpty()) detail = String.format(java.util.Locale.US,
             "%.5f, %.5f", latitude, longitude);
         String suffix = " · " + detail;
+        if (suffix.length() > 119) {
+            // The distinguishing part of a long address is its tail
+            // (door number), but pin() caps from the end, so two
+            // branches sharing a prefix rendered identically (#462).
+            // Keep the tail plus coordinates instead of the head.
+            String tail = detail.substring(detail.length() - 80);
+            if (Character.isLowSurrogate(tail.charAt(0))) tail = tail.substring(1);
+            detail = "…" + tail + " · " + String.format(java.util.Locale.US,
+                "%.5f, %.5f", latitude, longitude);
+            suffix = " · " + detail;
+        }
         if (name.length() + suffix.length() > 120) {
             int keep = Math.max(1, 120 - suffix.length());
             int end = Math.min(keep, name.length());

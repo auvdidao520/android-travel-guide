@@ -5,6 +5,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -20,6 +21,25 @@ final class ItineraryDays {
             + date.getDayOfMonth() + "日";
     }
 
+    /** Public date range: form, model, exchange file and the date
+     *  picker all share these bounds (#446). */
+    static final int MIN_YEAR = 1900;
+    static final int MAX_YEAR = 2200;
+
+    /** DatePicker min/max millis for the model range, computed in
+     *  the picker's own zone so 1900-01-01 and 2200-12-31 are
+     *  pickable everywhere -- the system default cap is 2100, which
+     *  hid 2101-2200 although those dates save and round-trip. */
+    static long pickerMinMillis(ZoneId zone) {
+        return LocalDate.of(MIN_YEAR, 1, 1).atStartOfDay(zone)
+            .toInstant().toEpochMilli();
+    }
+
+    static long pickerMaxMillis(ZoneId zone) {
+        return LocalDate.of(MAX_YEAR, 12, 31).atStartOfDay(zone)
+            .toInstant().toEpochMilli();
+    }
+
     static final int MAX_DAYS = 7;
     static final int MAX_NAME = 40;
     private static final int MAX_BYTES = 8192;
@@ -33,7 +53,7 @@ final class ItineraryDays {
         Day(String name, LocalDate date, List<String> stopIds) {
             String trimmed = name == null ? "" : name.trim();
             if (trimmed.isEmpty() || trimmed.length() > MAX_NAME || !validName(trimmed)
-                    || (date != null && (date.getYear() < 1900 || date.getYear() > 2200)))
+                    || (date != null && (date.getYear() < MIN_YEAR || date.getYear() > MAX_YEAR)))
                 throw new IllegalArgumentException("Invalid day metadata");
             this.name = trimmed;
             this.date = date;
@@ -56,7 +76,7 @@ final class ItineraryDays {
 
         DayEditDraft(int index, String name, LocalDate date) {
             if (index < -1 || name == null || name.length() > MAX_NAME
-                    || (date != null && (date.getYear() < 1900 || date.getYear() > 2200)))
+                    || (date != null && (date.getYear() < MIN_YEAR || date.getYear() > MAX_YEAR)))
                 throw new IllegalArgumentException("Invalid day edit draft");
             this.index = index;
             this.name = name;
@@ -141,7 +161,7 @@ final class ItineraryDays {
             : next != null ? next.minusDays(1) : null;
         if (candidate == null) return null;
         if (next != null && !candidate.isBefore(next)) return null;
-        if (candidate.getYear() < 1900 || candidate.getYear() > 2200) return null;
+        if (candidate.getYear() < MIN_YEAR || candidate.getYear() > MAX_YEAR) return null;
         return candidate;
     }
 

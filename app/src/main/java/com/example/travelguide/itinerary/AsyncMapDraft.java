@@ -78,7 +78,7 @@ final class AsyncMapDraft {
             started = true;
             try { initial = client.beginDraftReceipt(selected, goal, receipt, budgetMs()); }
             catch (OvsaClient.Failure failure) {
-                if (!transientNetwork(failure)) submitFailure = failure;
+                if (!uncertainSubmit(failure)) submitFailure = failure;
             }
         }
         if (submitFailure != null) throw submitFailure;
@@ -106,6 +106,25 @@ final class AsyncMapDraft {
         return left;
     }
 
+    /**
+     * Whether a failed submission POST is uncertain rather than a
+     * definite rejection (#479): the gateway may have forwarded it
+     * and the backend may already hold this receipt, so the caller
+     * polls the original receipt within the same deadline instead
+     * of ending -- and never resubmits. A bare gateway 502/503/504
+     * with no explicit Connector error body is exactly that case,
+     * mirroring the new entry's rule (#341); an explicit error
+     * body, a definite status, a stopped/failed task all stay
+     * terminal. Only the submit path gets this grace; receipt
+     * polling keeps {@link #transientNetwork}.
+     */
+    static boolean uncertainSubmit(OvsaClient.Failure failure) {
+        return transientNetwork(failure)
+            || (!failure.explicitError
+                && (failure.status == 502 || failure.status == 503
+                    || failure.status == 504));
+    }
+
     private static boolean transientNetwork(OvsaClient.Failure failure) {
         if ((failure.status == 0 || failure.status == 200 || failure.status == 202)
                 && (failure.problem == OvsaClient.Problem.UNAVAILABLE
@@ -119,7 +138,15 @@ final class AsyncMapDraft {
         // (#151/#397, here #465). An explicit terminal body (native
         // failure, stopped, cancelled) still ends the wait at once,
         // and the POST is never resent: startOnce already ran.
-        return !failure.explicitError
-            && (failure.status == 502 || failure.status == 503 || failure.status == 504);
+        if (!failure.explicitError
+                && (failure.status == 502 || failure.status == 503 || failure.status == 504))
+            return true;
+        // An unreadable 202 at the exchange layer (wrong content type,
+        // truncated bytes) is the same still-awaiting ticket (#480):
+        // repoll the original receipt within the deadline, on the
+        // acceptance POST as well as on polls — never resubmit, and
+        // never confuse it with a damaged final 200 draft.
+        return failure.status == 202
+            && failure.problem == OvsaClient.Problem.INVALID_REPLY;
     }
 }

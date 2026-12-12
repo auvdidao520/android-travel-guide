@@ -369,9 +369,17 @@ public final class TravelNotesActivity extends Activity {
         }
     }
 
+    /** An import still running (or undelivered) bars another import (#478). */
+    private boolean importGateHeld() {
+        return attachedNoteImport != null && attachedNoteImport.blocksNewImport();
+    }
+
     private void showList() {
         draft = null;
-        busy = false;
+        // Refreshing/retrying the list must not release an import
+        // still in flight: busy stays held by the pending import
+        // until its own outcome is delivered (#478).
+        busy = importGateHeld();
         listRendered = false;
         noteRowViews.clear();
         noteRowIds.clear();
@@ -380,6 +388,7 @@ public final class TravelNotesActivity extends Activity {
         final int request = ++generation;
         newNoteFab.setVisibility(View.VISIBLE);
         header("返回", v -> finish(), "导入游记", v -> chooseImport());
+        setBusy(busy); // rebuilt header inherits the import gate
         showListTitle();
         add(GlassDetails.skeletonCard(this, "正在读取笔记"), -2, 0);
         IO.execute(() -> {
@@ -718,6 +727,9 @@ public final class TravelNotesActivity extends Activity {
     /** Re-read the saved places in place after a failed open (#333). */
     private void retryPins() {
         if (busy || draft == null) return;
+        // Bind the re-read to this draft (#439): a late result must not
+        // redraw a different editor the user opened meanwhile.
+        final Draft current = draft;
         syncFields();
         IO.execute(() -> {
             List<NotesStore.Pin> pins = null;
@@ -725,7 +737,7 @@ public final class TravelNotesActivity extends Activity {
             catch (Exception failed) { /* entry stays, named below */ }
             List<NotesStore.Pin> loaded = pins;
             runOnUiThread(() -> {
-                if (!alive() || draft == null) return;
+                if (!alive() || draft != current) return;
                 if (loaded == null) {
                     toast("收藏读取失败，请稍后重试。");
                     return;
@@ -733,6 +745,12 @@ public final class TravelNotesActivity extends Activity {
                 knownPins.clear();
                 knownPins.addAll(loaded);
                 pinsLoadFailed = false;
+                // A save submitted while the re-read ran owns the editor
+                // until it settles (#439): keep the candidates, but do
+                // not redraw over it — the redraw bumped the generation
+                // and stranded the landed write in a busy editor. The
+                // save outcome redraws or leaves as it normally does.
+                if (pendingSave != null) return;
                 syncFields();
                 drawEditor();
                 if (knownPins.isEmpty()) toast("收藏里还没有带坐标的地点。");
@@ -821,7 +839,7 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void chooseImport() {
-        if (busy || draft != null) return;
+        if (busy || importGateHeld() || draft != null) return;
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain",
@@ -1018,7 +1036,8 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void importNote(Uri selection) {
-        if (busy || draft != null || !"content".equals(selection.getScheme())) return;
+        if (busy || importGateHeld() || draft != null
+                || !"content".equals(selection.getScheme())) return;
         // The outcome is retained across recreation (#400): rotating
         // while the file is read/parsed no longer swallows the result
         // or the error, and the import itself runs exactly once.
@@ -1174,38 +1193,52 @@ public final class TravelNotesActivity extends Activity {
      */
     private void runSave() {
         final PendingNoteSave pending = pendingSave;
-        final int request = generation;
         setBusy(true);
         IO.execute(() -> {
             try (NotesStore store = new NotesStore(getApplicationContext())) {
                 store.save(pending.noteId, pending.existing, pending.title, pending.body,
                         pinOrNull(pending.pinId, pending.pinLabel), pending.photos);
                 runOnUiThread(() -> {
-                    if (!alive() || generation != request) return;
+                    if (!alive() || pendingSave != pending) return;
                     pendingSave = null;
                     showList();
                 });
             } catch (NotesStore.DeletedException deleted) {
                 runOnUiThread(() -> {
-                    if (!alive() || generation != request) return;
+                    if (!alive() || pendingSave != pending) return;
                     pendingSave = null;
                     showList();
                     toast(deleted.getMessage());
                 });
             } catch (IllegalArgumentException invalid) {
                 runOnUiThread(() -> {
-                    if (!alive() || generation != request) return;
+                    if (!alive() || pendingSave != pending) return;
                     pendingSave = null;
-                    fail(request, invalid.getMessage());
+                    failSave(pending, invalid.getMessage());
                 });
             } catch (IOException | RuntimeException e) {
                 runOnUiThread(() -> {
-                    if (!alive() || generation != request) return;
+                    if (!alive() || pendingSave != pending) return;
                     pendingSave = null;
-                    fail(request, "未能保存笔记，请重试。");
+                    failSave(pending, "未能保存笔记，请重试。");
                 });
             }
         });
+    }
+
+    /**
+     * A submitted save failed: keep the content, unbusy the editor and
+     * redraw it so candidates a pins retry loaded during the save are
+     * offered too (#439). Bound to the save's own draft, never to a
+     * redraw generation.
+     */
+    private void failSave(PendingNoteSave pending, String message) {
+        if (draft != null && pending.belongsTo(draft.id) && !draft.imported) {
+            syncFields();
+            drawEditor();
+        }
+        setBusy(false);
+        toast(message);
     }
 
     private void confirmDelete() {

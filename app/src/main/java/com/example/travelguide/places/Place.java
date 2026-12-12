@@ -44,18 +44,26 @@ final class Place {
         return longitude >= -180 && longitude <= 180 && latitude >= -90 && latitude <= 90;
     }
 
-    ItineraryRoute.Stop routeStop() {
-        if (demo || !hasCoordinates()) return null;
-        // Rescue names saved before import normalization (#219): a stored
-        // newline must not make a real coordinate read as missing. The
-        // stop carries the one-line form; coordinates are untouched.
+    /**
+     * One-line form of a stored name for planning. Rescue names saved
+     * before import normalization (#219): a stored newline must not
+     * make a real coordinate read as missing. Shared by every entry
+     * that rebuilds a Stop from a stored name (#472), so the saved
+     * list and the place's own map accept the same place.
+     */
+    static String routeName(String stored) {
         // Same blank rule as the planner backend (#445): full-width
         // and other Unicode spaces count as blank, so a stored
         // blank-only name yields no stop instead of sinking the trip.
-        String routeName = name == null ? null
-            : name.replaceAll(
+        return stored == null ? null
+            : stored.replaceAll(
                 "[\\s\\p{Cc}\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+",
                 " ").strip();
+    }
+
+    ItineraryRoute.Stop routeStop() {
+        if (demo || !hasCoordinates()) return null;
+        String routeName = routeName(name);
         if (routeName == null || routeName.isEmpty()) return null;
         try { return new ItineraryRoute.Stop(id, routeName, longitude, latitude); }
         catch (IllegalArgumentException invalid) { return null; }
