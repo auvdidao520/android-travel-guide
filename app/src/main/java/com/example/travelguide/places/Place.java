@@ -52,8 +52,13 @@ final class Place {
      * list and the place's own map accept the same place.
      */
     static String routeName(String stored) {
+        // Same blank rule as the planner backend (#445): full-width
+        // and other Unicode spaces count as blank, so a stored
+        // blank-only name yields no stop instead of sinking the trip.
         return stored == null ? null
-            : stored.replaceAll("[\\s\\p{Cc}]+", " ").trim();
+            : stored.replaceAll(
+                "[\\s\\p{Cc}\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+",
+                " ").strip();
     }
 
     ItineraryRoute.Stop routeStop() {

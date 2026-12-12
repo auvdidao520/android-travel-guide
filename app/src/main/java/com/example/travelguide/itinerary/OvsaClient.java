@@ -574,7 +574,11 @@ public final class OvsaClient {
     }
 
     static boolean text(String value, int max) {
-        if (value == null || value.length() > max || value.trim().isEmpty()) return false;
+        // Mirror the backend's Unicode trim (#445): a name of only
+        // full-width spaces is blank here too, not just ASCII-blank.
+        if (value == null || value.length() > max || value.replaceAll(
+                "[\\s\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+",
+                "").isEmpty()) return false;
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
             if (c < 32 || c == 127) return false;
