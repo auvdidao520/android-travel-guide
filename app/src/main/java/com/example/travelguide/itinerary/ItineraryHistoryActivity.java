@@ -624,11 +624,30 @@ public final class ItineraryHistoryActivity extends Activity {
             java.util.Map<Long, ItineraryDays> knownOlderLayouts = olderLayouts;
             runOnUiThread(() -> {
                 loadingOlder = false;
-                // A refresh meanwhile replaced the list; it is authoritative and
-                // still offers the older page, so drop this stale append.
-                if (!active() || shown != shownAtStart) return;
+                if (!active()) return;
                 if (older == null) {
                     notifyUser("暂时无法读取更早的行程。");
+                    return;
+                }
+                // A refresh meanwhile may have replaced the list
+                // instance (#636): returning to this page queues one,
+                // and the tap can land on the old list before it
+                // renders. A new instance holding the same trips is
+                // not a moved boundary, so validate the boundary
+                // itself -- the cursor trip must still be the oldest
+                // shown -- instead of dropping the fetched page on
+                // reference inequality. If the boundary really moved
+                // and the page is not already presented, say so
+                // rather than discarding the accepted load silently.
+                if (shown == null || shown.isEmpty()
+                        || shown.get(shown.size() - 1).id != cursor.id
+                        || shown.get(shown.size() - 1).createdAt != cursor.createdAt) {
+                    java.util.Set<Long> presented = new java.util.HashSet<>();
+                    if (shown != null)
+                        for (DeviceItineraryStore.Entry e : shown) presented.add(e.id);
+                    if (!older.isEmpty()
+                            && !older.stream().allMatch(e -> presented.contains(e.id)))
+                        notifyUser("列表已更新，请再点一次「加载更早行程」。");
                     return;
                 }
                 scheduled = knownSchedules;
@@ -639,7 +658,10 @@ public final class ItineraryHistoryActivity extends Activity {
                     dayLayouts = mergedLayouts;
                 }
                 List<DeviceItineraryStore.Entry> merged = new ArrayList<>(shown);
-                merged.addAll(older);
+                java.util.Set<Long> presented = new java.util.HashSet<>();
+                for (DeviceItineraryStore.Entry e : merged) presented.add(e.id);
+                for (DeviceItineraryStore.Entry e : older)
+                    if (presented.add(e.id)) merged.add(e);
                 render(merged, "还没有保存过行程。", displayOlder);
             });
         });
