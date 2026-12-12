@@ -469,6 +469,13 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryExportGate.java \
             tests/HistoryExportGateHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryExportGateHostTest
+      - name: Check history export preparation survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/HistoryPendingExport.java \
+            tests/HistoryPendingExportHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.HistoryPendingExportHostTest
       - name: Check failed place photo drops blank frame
         run: |
           classes="$(mktemp -d)"
