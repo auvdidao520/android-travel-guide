@@ -694,5 +694,7 @@ jobs:
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.ItineraryCandidateIndexHostTest
           python3 tests/test_picker_candidate_index.py
+      - name: Check pin import survives close failure
+        run: python3 tests/test_pin_import_close_failure.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

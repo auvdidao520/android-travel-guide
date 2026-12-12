@@ -1125,10 +1125,12 @@ public final class TravelMapPanel extends FrameLayout {
     private void importPins(Uri uri, long importId) {
         List<Place> incoming;
         try {
-            try (InputStream in = host.getContentResolver().openInputStream(uri)) {
-                if (in == null) throw new IOException("无法打开文件");
-                incoming = MapPinCodec.read(in);
-            }
+            InputStream in = host.getContentResolver().openInputStream(uri);
+            if (in == null) throw new IOException("无法打开文件");
+            // readAndClose (#564): a close() failure after the file
+            // was fully read and validated must not discard the
+            // import as an unreadable file.
+            incoming = MapPinCodec.readAndClose(in);
         } catch (MapPinCodec.InvalidFile error) {
             deliverImportOutcome(importId, false, "未导入：" + error.getMessage());
             return;
