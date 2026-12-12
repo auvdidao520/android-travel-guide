@@ -226,7 +226,12 @@ public final class PlacesMapActivity extends Activity {
     private void openPlanner() {
         if (isFinishing() || isDestroyed()) return;
         ArrayList<ItineraryRoute.Stop> own = routeCandidates();
-        if (own.size() >= 3) {
+        // Distinct plannable ids, not raw rows (#622): the same
+        // POI listed twice ([A, B, B]) is two stops, and counting
+        // rows skipped the supplement only for the picker to
+        // dedupe to two and strand the user at its three-stop
+        // notice. This is the picker's own plannableIds rule.
+        if (ItineraryRoute.plannableIds(own).size() >= 3) {
             plannerOpen.finished();
             // labels already carries each place's address (marker snippet).
             ItineraryActivity.chooseFrom(this, names, ids, labels, routeCandidates(),

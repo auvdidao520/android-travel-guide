@@ -397,9 +397,27 @@ public final class TravelNotesActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (draft == null && importGateHeld()) {
+            // Same rule as the toolbar back (#618): leaving now
+            // would strand the retained import's outcome on a page
+            // nobody reopens, and a fresh list could resubmit the
+            // same file unaware. Wait for the one run to land.
+            toast("正在导入游记，请等待导入完成。");
+            return;
+        }
         if (busy) return;
         if (draft == null) super.onBackPressed();
         else closeEditor();
+    }
+
+    /** The list's one guarded exit, shared by toolbar and system back (#618). */
+    private void leaveList() {
+        if (importGateHeld()) {
+            toast("正在导入游记，请等待导入完成。");
+            return;
+        }
+        if (busy) return;
+        finish();
     }
 
     private void unpackPins() {
@@ -446,7 +464,7 @@ public final class TravelNotesActivity extends Activity {
         bodyField = null;
         final int request = ++generation;
         newNoteFab.setVisibility(View.VISIBLE);
-        header("返回", v -> finish(), "导入游记", v -> chooseImport());
+        header("返回", v -> leaveList(), "导入游记", v -> chooseImport());
         setBusy(busy); // rebuilt header inherits the import gate
         showListTitle();
         add(GlassDetails.skeletonCard(this, "正在读取笔记"), -2, 0);

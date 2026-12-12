@@ -369,11 +369,26 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
     }
 
     private Bitmap orientJpeg(Uri uri, Bitmap source) {
-        try (InputStream stream = open(uri)) {
-            return OrientedBitmap.fromJpeg(source, stream);
+        // Keep the corrected bitmap in a variable, not a return value
+        // inside try-with-resources (#630): orientation recycles the
+        // source, so if the provider stream then fails only on
+        // close(), discarding the corrected result and falling back
+        // to the source would hand back a recycled bitmap that can
+        // no longer be compressed. Failing to open the EXIF stream
+        // still falls back to the decoded image as-is.
+        Bitmap oriented = source;
+        try {
+            InputStream stream = open(uri);
+            try {
+                oriented = OrientedBitmap.fromJpeg(source, stream);
+            } finally {
+                try { stream.close(); }
+                catch (IOException ignoredClose) { /* Corrected bitmap stands. */ }
+            }
         } catch (IOException e) {
-            return source; // The decoded image is usable even without EXIF.
+            return oriented;
         }
+        return oriented;
     }
     private InputStream open(Uri uri) throws IOException {
         InputStream stream = context.getContentResolver().openInputStream(uri);

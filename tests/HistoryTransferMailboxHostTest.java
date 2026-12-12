@@ -99,6 +99,32 @@ public final class HistoryTransferMailboxHostTest {
         overlapped.settle(second);
         check(!overlapped.inFlight(), "newer transfer releases by token");
 
+        // Issue #635: page A adopted page B's import occupation
+        // while it ran. The import outcome travels elsewhere, so
+        // settle must still notify the resumed waiting page --
+        // by token -- or A's copied occupation never releases.
+        HistoryTransferMailbox waiting = new HistoryTransferMailbox();
+        List<Long> settledTokens = new ArrayList<>();
+        waiting.attach(new HistoryTransferMailbox.Listener() {
+            @Override public void onOutcome(String status, boolean reload) { }
+            @Override public void onSettled(long token) {
+                settledTokens.add(token);
+            }
+        });
+        long adopted = waiting.begin();
+        check(waiting.activeToken() == adopted,
+            "waiting page can record the adopted token");
+        waiting.settle(adopted);
+        check(settledTokens.equals(List.of(adopted)),
+            "settling an import notifies the waiting page by token");
+        check(waiting.activeToken() == 0, "no token owns a settled mailbox");
+        // An export publish notifies settlement the same way, so
+        // an adopted export occupation releases by token too.
+        long exported = waiting.begin();
+        waiting.publish(exported, "整份行程已导出。", false);
+        check(settledTokens.equals(List.of(adopted, exported)),
+            "publishing an export notifies settlement by token");
+
         System.out.println("HistoryTransferMailboxHostTest: " + cases + " cases passed");
     }
 

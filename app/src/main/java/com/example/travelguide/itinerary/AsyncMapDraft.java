@@ -52,9 +52,14 @@ final class AsyncMapDraft {
             try {
                 step = client.checkDraftReceipt(selected, receipt, budgetMs());
             } catch (OvsaClient.Failure error) {
-                if (!transientNetwork(error)) throw error;
+                if (!transientNetwork(error) && !rateLimitedPoll(error))
+                    throw error;
                 report.accept(Progress.RECONNECTING);
-                pause(retryMs);
+                // A rate-limited status query waits the advertised
+                // delay (#631); pause() still caps it at what is
+                // left of the original deadline. Without a usable
+                // hint the usual backoff paces the re-poll.
+                pause(error.retryAfterMs > 0 ? error.retryAfterMs : retryMs);
                 retryMs = Math.min(8_000, retryMs * 2);
                 step = null;
             }
@@ -123,6 +128,25 @@ final class AsyncMapDraft {
             || (!failure.explicitError
                 && (failure.status == 502 || failure.status == 503
                     || failure.status == 504));
+    }
+
+    /**
+     * Whether a failed status GET was rate-limited rather than
+     * answered (#631): the ticket is already accepted, so a 429
+     * here is the gateway throttling the query, not the
+     * submit-time queue rejecting a new ticket -- keep polling
+     * the same receipt after Retry-After until the deadline
+     * instead of reporting the service busy and dropping a draft
+     * the receipt can still deliver, mirroring the plan-trip
+     * entry (#494). Only a busy classification earns this: a 429
+     * carrying an explicit terminal code (classified otherwise,
+     * e.g. plan_trip_failed) stays terminal, and a POST 429
+     * remains a definite submit rejection -- uncertainSubmit
+     * deliberately does not include this grace.
+     */
+    static boolean rateLimitedPoll(OvsaClient.Failure failure) {
+        return failure.status == 429
+            && failure.problem == OvsaClient.Problem.BUSY;
     }
 
     private static boolean transientNetwork(OvsaClient.Failure failure) {
