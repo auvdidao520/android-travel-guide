@@ -535,13 +535,13 @@ public final class ItineraryRouteActivity extends Activity {
         if (saving || readOnly || route == null) return;
         ItineraryRoute before = route;
         io.execute(() -> {
-            List<ItineraryRoute.Stop> choices = new ArrayList<>();
+            List<SavedPlaceLinks.Replacement> choices = new ArrayList<>();
             boolean failed = false;
             try {
-                for (ItineraryRoute.Stop candidate : SavedPlaceLinks.forItinerary(this)) {
+                for (SavedPlaceLinks.Replacement candidate : SavedPlaceLinks.forReplacement(this)) {
                     boolean present = false;
                     for (ItineraryRoute.Stop stop : before.stops()) {
-                        if (stop.id.equals(candidate.id)) { present = true; break; }
+                        if (stop.id.equals(candidate.stop.id)) { present = true; break; }
                     }
                     if (!present) choices.add(candidate);
                 }
@@ -553,11 +553,19 @@ public final class ItineraryRouteActivity extends Activity {
                     status.setText(readFailed ? "暂时无法读取本机收藏。" : "先收藏一个不在此行程中的真实地图地点。");
                     return;
                 }
-                String[] names = new String[choices.size()];
-                for (int i = 0; i < choices.size(); i++) names[i] = choices.get(i).name;
+                // Same-name收藏 must be tellable apart (#229): labels
+                // add address/coordinates; submission keeps the
+                // original stop id and coordinates.
+                List<ReplacementLabels.Candidate> labelled = new ArrayList<>();
+                for (SavedPlaceLinks.Replacement choice : choices) {
+                    labelled.add(new ReplacementLabels.Candidate(choice.stop.name,
+                            choice.address, choice.stop.longitude, choice.stop.latitude));
+                }
+                String[] names = ReplacementLabels.of(labelled).toArray(new String[0]);
                 new AlertDialog.Builder(this).setTitle("从本机收藏替换")
                     .setItems(names, (dialog, picked) -> {
-                        if (!saving && route == before) change(before.replace(index, choices.get(picked)));
+                        if (!saving && route == before)
+                            change(before.replace(index, choices.get(picked).stop));
                     }).setNegativeButton("取消", null).show();
             });
         });
