@@ -310,5 +310,12 @@ jobs:
             app/src/main/java/com/example/travelguide/ImageOrientation.java \
             tests/ImageOrientationHostTest.java
           java -cp "$classes" com.example.travelguide.ImageOrientationHostTest
+      - name: Check profile card shows the real account
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/accounts/ProfileCard.java \
+            tests/ProfileCardHostTest.java
+          java -cp "$classes" com.example.travelguide.accounts.ProfileCardHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
