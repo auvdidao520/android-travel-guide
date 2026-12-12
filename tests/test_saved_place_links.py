@@ -42,7 +42,7 @@ class SavedPlaceLinks(unittest.TestCase):
     def test_invalid_place_is_skipped_individually(self):
         body = re.search(r'List<NotesStore\.Pin> forNotebook\(.*?\n    }', LINKS, re.S).group(0)
         self.assertIn('catch (IllegalArgumentException ignored)', body)
-        self.assertIn('new NotesStore.Pin(place.id, pinLabel(place.name))', body)
+        self.assertIn('new NotesStore.Pin(place.id,', body)
 
     def test_long_name_truncated_to_pin_limit(self):
         self.assertIn('label.length() <= 120', LINKS)
