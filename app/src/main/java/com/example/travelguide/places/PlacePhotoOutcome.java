@@ -1,5 +1,12 @@
 package com.example.travelguide.places;
 
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+
 /**
  * Whether a place-detail photo may be shown. Pure Java so the failure
  * classification can be host-tested without Android or the network.
@@ -21,6 +28,38 @@ enum PlacePhotoOutcome {
     UNAVAILABLE;
 
     static final int MAX_BYTES = 2_000_000;
+    /** Fallback candidates tried per detail (#454), first included. */
+    static final int MAX_CANDIDATES = 5;
+
+    /**
+     * The compliant photo candidates among {@code urls}, in order:
+     * HTTPS on an Amap/Autonavi host only -- the same source rule the
+     * search applied to the single photo before #454, now keeping
+     * every candidate so a dead first photo can fall through to the
+     * next. Duplicates collapse; the list is capped so a detail
+     * never downloads unbounded fallbacks.
+     */
+    static List<String> candidates(Collection<String> urls) {
+        LinkedHashSet<String> kept = new LinkedHashSet<>();
+        if (urls != null) {
+            for (String url : urls) {
+                if (kept.size() >= MAX_CANDIDATES) break;
+                String candidate = url == null ? "" : url.trim();
+                if (candidate.isEmpty()) continue;
+                URI uri;
+                try { uri = new URI(candidate); }
+                catch (Exception invalid) { continue; }
+                String host = uri.getHost() == null ? ""
+                    : uri.getHost().toLowerCase(Locale.ROOT);
+                if ("https".equalsIgnoreCase(uri.getScheme())
+                        && (host.equals("amap.com") || host.endsWith(".amap.com")
+                            || host.equals("autonavi.com")
+                            || host.endsWith(".autonavi.com")))
+                    kept.add(candidate);
+            }
+        }
+        return new ArrayList<>(kept);
+    }
 
     static PlacePhotoOutcome ofResponse(int statusCode, String contentType) {
         if (statusCode != 200 || contentType == null
