@@ -43,5 +43,20 @@ class NoteImportFailure(unittest.TestCase):
         self.assertIn('请选择有效的旅行游记 JSON（不超过 4 MB）', body)
 
 
+    def test_provider_read_failure_is_a_distinct_outcome(self):
+        # Issue #467: the document provider interrupting the transfer
+        # (or refusing to open) is not an invalid file. It must fail
+        # as its own outcome advising a retry of the same file once
+        # the provider recovers.
+        exchange = (ROOT / 'app/src/main/java/com/example/travelguide/notes'
+                    / 'NoteExchange.java').read_text(encoding='utf-8')
+        self.assertIn('class ReadFailed extends IOException', exchange)
+        self.assertIn('ReadFailed', TRANSFER)
+        body = re.search(r'private void importNote\(Uri selection\).*?'
+                         r'\n    private void exportNote', ACTIVITY, re.S).group(0)
+        self.assertIn('READ_FAILURE', body)
+        self.assertIn('同一个文件', body)
+
+
 if __name__ == '__main__':
     unittest.main()
