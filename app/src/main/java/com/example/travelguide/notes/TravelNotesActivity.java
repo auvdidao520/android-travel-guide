@@ -553,7 +553,17 @@ public final class TravelNotesActivity extends Activity {
         }
         String[] labels = new String[choices.size() + 1];
         labels[0] = "不关联地点";
-        for (int i = 0; i < choices.size(); i++) labels[i + 1] = choices.get(i).label;
+        for (int i = 0; i < choices.size(); i++) {
+            labels[i + 1] = choices.get(i).label;
+            // A previously linked place no longer in the saved list can
+            // share its plain label with a saved candidate; mark it so
+            // the two rows are not identical (#264).
+            if (draft.pin != null && choices.get(i).id.equals(draft.pin.id)
+                    && choices.stream().anyMatch(other -> !other.id.equals(draft.pin.id)
+                        && other.label.equals(draft.pin.label))) {
+                labels[i + 1] += "（当前关联）";
+            }
+        }
         new AlertDialog.Builder(this).setTitle("关联地点").setItems(labels, (dialog, which) -> {
             syncFields();
             draft.pin = which == 0 ? null : choices.get(which - 1);
