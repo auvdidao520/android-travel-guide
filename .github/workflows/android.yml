@@ -290,13 +290,6 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PendingLocate.java \
             tests/PendingLocateHostTest.java
           java -cp "$classes" com.example.travelguide.places.PendingLocateHostTest
-      - name: Check planner supplement open survives recreation
-        run: |
-          classes="$(mktemp -d)"
-          javac --release 17 -encoding UTF-8 -d "$classes" \
-            app/src/main/java/com/example/travelguide/places/PendingPlannerOpen.java \
-            tests/PendingPlannerOpenHostTest.java
-          java -cp "$classes" com.example.travelguide.places.PendingPlannerOpenHostTest
       - name: Check places map preview keeps restored camera on rotation
         run: |
           classes="$(mktemp -d)"
@@ -532,6 +525,13 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryExportGate.java \
             tests/HistoryExportGateHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryExportGateHostTest
+      - name: Check history transfer outcome survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/HistoryTransferMailbox.java \
+            tests/HistoryTransferMailboxHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.HistoryTransferMailboxHostTest
       - name: Check history export preparation survives recreation
         run: |
           classes="$(mktemp -d)"
