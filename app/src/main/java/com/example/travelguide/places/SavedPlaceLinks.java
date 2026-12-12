@@ -55,20 +55,52 @@ public final class SavedPlaceLinks {
     }
 
     public static List<NotesStore.Pin> forNotebook(Context app) throws JSONException {
-        List<NotesStore.Pin> pins = new ArrayList<>();
+        List<Place> places = new ArrayList<>();
         try (PlaceStore db = new PlaceStore(app, DeviceItineraryStore.PLACE_OWNER)) {
             for (Place place : db.list()) {
-                if (!place.hasCoordinates()) continue;
-                // One non-conforming saved place must not hide the whole list:
-                // truncate an over-long name, skip only the invalid entry.
-                try {
-                    pins.add(new NotesStore.Pin(place.id, pinLabel(place.name)));
-                } catch (IllegalArgumentException ignored) {
-                    continue;
-                }
+                if (place.hasCoordinates()) places.add(place);
+            }
+        }
+        // Same-name branches must be distinguishable before choosing
+        // (#264): count names first so duplicates can carry their address.
+        java.util.Map<String, Integer> nameCounts = new java.util.HashMap<>();
+        for (Place place : places) {
+            String name = place.name == null ? "" : place.name.trim();
+            nameCounts.merge(name, 1, Integer::sum);
+        }
+        List<NotesStore.Pin> pins = new ArrayList<>();
+        for (Place place : places) {
+            String name = place.name == null ? "" : place.name.trim();
+            // One non-conforming saved place must not hide the whole list:
+            // truncate an over-long name, skip only the invalid entry.
+            try {
+                pins.add(new NotesStore.Pin(place.id,
+                    candidateLabel(place, nameCounts.getOrDefault(name, 0) > 1)));
+            } catch (IllegalArgumentException ignored) {
+                continue;
             }
         }
         return pins;
+    }
+
+    /**
+     * Chooser label for one candidate. A unique name stays plain; a
+     * duplicate name gains its address (coordinates when no address is
+     * saved) so two branches never render identically (#264). The pin id
+     * is untouched, so selection still saves the chosen place itself.
+     */
+    static String candidateLabel(Place place, boolean duplicateName) {
+        String name = place.name == null ? null : place.name.trim();
+        if (!duplicateName || name == null || name.isEmpty()) return pinLabel(place.name);
+        String detail = place.address == null ? "" : place.address.trim();
+        if (detail.isEmpty()) detail = String.format(java.util.Locale.US,
+            "%.5f, %.5f", place.latitude, place.longitude);
+        String suffix = " · " + detail;
+        if (name.length() + suffix.length() > 120) {
+            int keep = Math.max(1, 120 - suffix.length());
+            name = name.substring(0, Math.min(keep, name.length())).trim();
+        }
+        return pinLabel(name + suffix);
     }
 
     public static List<ItineraryRoute.Stop> forItinerary(Context app) throws JSONException {

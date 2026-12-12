@@ -10,12 +10,23 @@ import java.util.List;
  * render as a numbered stop (#113), while real transport suggestions and
  * tips stay unnumbered detail rows.
  */
-record PlanRow(Kind kind, String text) {
+record PlanRow(Kind kind, String text, String time) {
     enum Kind { STOP, TRANSPORT, TIP }
 
-    static PlanRow stop(String text) { return new PlanRow(Kind.STOP, text); }
-    static PlanRow transport(String text) { return new PlanRow(Kind.TRANSPORT, text); }
-    static PlanRow tip(String text) { return new PlanRow(Kind.TIP, text); }
+    static PlanRow stop(String text) { return new PlanRow(Kind.STOP, text, null); }
+
+    /**
+     * A stop whose plan really returned an arrival window (legacy text
+     * plan). The window travels as its own field so rendering never has
+     * to guess a badge out of a place name that merely starts with a
+     * clock time, e.g. 「08:30 西湖晨跑」 (#214).
+     */
+    static PlanRow timedStop(String time, String text) {
+        return new PlanRow(Kind.STOP, text, time);
+    }
+
+    static PlanRow transport(String text) { return new PlanRow(Kind.TRANSPORT, text, null); }
+    static PlanRow tip(String text) { return new PlanRow(Kind.TIP, text, null); }
 
     boolean numbered() { return kind == Kind.STOP; }
 
@@ -33,6 +44,7 @@ record PlanRow(Kind kind, String text) {
         for (PlanRow row : rows) {
             if (row.kind() == Kind.TRANSPORT) continue;
             if (text.length() > 0) text.append('\n');
+            if (row.time() != null) text.append(row.time()).append(' ');
             text.append(row.text());
         }
         return text.toString();
@@ -179,6 +191,7 @@ record PlanRow(Kind kind, String text) {
     // Saved-state form: a control-char marker plus a kind code, so the kind
     // survives recreation without ever being re-derived from the text.
     String encode() {
+        if (time != null) return "\u0001T" + time + "\u0002" + text;
         char code = switch (kind) {
             case STOP -> 'S';
             case TRANSPORT -> 'R';
@@ -190,6 +203,11 @@ record PlanRow(Kind kind, String text) {
     static PlanRow decode(String stored) {
         if (stored.length() >= 2 && stored.charAt(0) == '\u0001') {
             String text = stored.substring(2);
+            if (stored.charAt(1) == 'T') {
+                int split = text.indexOf('\u0002');
+                if (split > 0) return timedStop(text.substring(0, split), text.substring(split + 1));
+                return stop(text);
+            }
             return switch (stored.charAt(1)) {
                 case 'S' -> stop(text);
                 case 'R' -> transport(text);
