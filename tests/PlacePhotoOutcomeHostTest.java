@@ -32,6 +32,16 @@ public final class PlacePhotoOutcomeHostTest {
             PlacePhotoOutcome.ofResponse(200, "image/jpeg"));
         equal(PlacePhotoOutcome.LOADABLE,
             PlacePhotoOutcome.ofResponse(200, "image/png; charset=binary"));
+        // Issue #455: media type/subtype are case-insensitive
+        // (RFC 9110 section 8.3.1); the same JPEG spelled
+        // "Image/JPEG" must reach the same decode checks, while a
+        // non-image type stays unavailable in any case.
+        equal(PlacePhotoOutcome.LOADABLE,
+            PlacePhotoOutcome.ofResponse(200, "Image/JPEG"));
+        equal(PlacePhotoOutcome.LOADABLE,
+            PlacePhotoOutcome.ofResponse(200, "IMAGE/PNG; charset=binary"));
+        equal(PlacePhotoOutcome.UNAVAILABLE,
+            PlacePhotoOutcome.ofResponse(200, "Text/HTML"));
         cases++;
 
         // Downloaded bytes still have to decode within the size cap:

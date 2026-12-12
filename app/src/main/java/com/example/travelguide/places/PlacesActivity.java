@@ -206,9 +206,14 @@ public final class PlacesActivity extends Activity {
         weight(actions, mapButton);
         itineraryButton = action("从当前列表选地点排行程", () -> {
             // Belt and braces beside the disabled state: never open
-            // the planner on the cleared list mid-search (#246).
+            // the planner on the cleared list mid-search (#246), and
+            // never pass a failed search off as an empty result
+            // (#487); only a successful settle may open it.
             if (!pageState.plannerEntryEnabled()) {
-                notice("正在搜索", "等这次结果出来，再从当前列表选地点排行程。");
+                if (pageState.queryFailed())
+                    notice("搜索未成功", "先重试搜索，拿到地点结果后再排行程。");
+                else
+                    notice("正在搜索", "等这次结果出来，再从当前列表选地点排行程。");
                 return;
             }
             ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
@@ -247,7 +252,7 @@ public final class PlacesActivity extends Activity {
         // the boxes above show the draft, recreation re-runs the
         // committed query without recording it in recent searches again.
         if (pageState.saved) loadSaved();
-        else if (state != null) searchCommitted();
+        else if (state != null) searchCommitted(false);
         else search();
     }
 
@@ -281,7 +286,12 @@ public final class PlacesActivity extends Activity {
                 }).setNegativeButton("不同意", null)
                 .setPositiveButton("同意并搜索", (d, w) -> {
                     AmapGate.grantConsent(this);
-                    searchCommitted();
+                    // This dispatch is the committed query's first
+                    // real submission — it was blocked, not sent,
+                    // before consent — so it earns its recent-search
+                    // entry here (#429). runSearch still records
+                    // only after key/consent/city checks pass (#332).
+                    searchCommitted(true);
                 }).show();
     }
 
@@ -333,11 +343,17 @@ public final class PlacesActivity extends Activity {
      * to recent searches. Category selection always searches
      * immediately, so it is never a draft; align the selected tab with
      * the committed category.
+     *
+     * <p>{@code recordHistory} is true only for the consent dispatch
+     * (#429): that query was committed but never sent while consent
+     * was missing, so sending it now is its first submission and it
+     * belongs in recent searches. Recreation and retry re-send an
+     * already-dispatched query and must not record it again.
      */
-    private void searchCommitted() {
+    private void searchCommitted(boolean recordHistory) {
         try { category = PoiSearch.Category.valueOf(pageState.committedCategory); }
         catch (IllegalArgumentException ignored) { /* keep the restored tab */ }
-        runSearch(pageState.committedCity, pageState.committedKeyword, category, false);
+        runSearch(pageState.committedCity, pageState.committedKeyword, category, recordHistory);
     }
 
     private void runSearch(String wantedCity, String words,
@@ -347,19 +363,19 @@ public final class PlacesActivity extends Activity {
         if (suggestions != null) suggestions.setVisibility(View.GONE);
         if (!AmapGate.hasConfiguredKey(this)) {
             status.setText("高德地点搜索未配置。");
-            settleQuery(token);
+            settleQuery(token, false);
             return;
         }
         if (!sdkConsent()) {
             status.setText("启用高德后才能搜索真实地点。");
             results.addView(GlassDetails.emptyCard(this, "", "搜索会发送您输入的城市和关键词。",
                     "启用高德搜索", v -> askSearchConsent()), cardParams());
-            settleQuery(token);
+            settleQuery(token, false);
             return;
         }
         if (wantedCity.isEmpty()) {
             status.setText("请输入城市");
-            settleQuery(token);
+            settleQuery(token, false);
             return;
         }
         // Only a search that passed every local check and is about to
@@ -382,11 +398,14 @@ public final class PlacesActivity extends Activity {
     }
 
     private void searchFailed(String reason, int token) {
-        settleQuery(token);
+        // Explicit failure (#487): the planner entry stays disabled
+        // until a retry succeeds, instead of opening on the empty
+        // list as if the search had found no matching places.
+        settleQuery(token, false);
         results.removeAllViews();
         status.setText(reason);
         results.addView(GlassDetails.emptyCard(this, "", "本次没有拿到地点结果。",
-                "重试搜索", v -> searchCommitted()), cardParams());
+                "重试搜索", v -> searchCommitted(false)), cardParams());
     }
 
     private int newRevision() {
@@ -397,14 +416,19 @@ public final class PlacesActivity extends Activity {
         int token = pageState.beginQuery();
         // The list is cleared while results load: the planner entry
         // must not open on zero candidates and claim there are no
-        // places to pick (#246). settleQuery re-enables it.
+        // places to pick (#246). Only a successful settle
+        // re-enables it; a failure keeps it disabled (#487).
         itineraryButton.setEnabled(pageState.plannerEntryEnabled());
         return token;
     }
 
-    /** The current query settled; the planner entry may open again. */
-    private void settleQuery(int token) {
-        pageState.finishQuery(token);
+    /**
+     * The current query settled. Only a successful settle (results
+     * rendered, even zero of them) re-enables the planner entry; a
+     * failure keeps it disabled until a retry succeeds (#487).
+     */
+    private void settleQuery(int token, boolean success) {
+        pageState.finishQuery(token, success);
         itineraryButton.setEnabled(pageState.plannerEntryEnabled());
     }
 
@@ -429,7 +453,7 @@ public final class PlacesActivity extends Activity {
     }
 
     private void savedLoadFailed(int token) {
-        settleQuery(token);
+        settleQuery(token, false);
         // End the loading state like searchFailed() does: without this the
         // two skeleton cards stayed under the failure status, and the
         // selected saved tab is disabled, so there was no in-place retry
@@ -441,7 +465,7 @@ public final class PlacesActivity extends Activity {
     }
 
     private void render(List<Place> places, String title, int token) {
-        settleQuery(token);
+        settleQuery(token, true);
         // Drop the loading skeletons search()/loadSaved() put in results;
         // without this they stayed stacked above the real cards.
         results.removeAllViews();

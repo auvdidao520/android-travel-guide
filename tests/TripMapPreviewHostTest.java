@@ -523,7 +523,7 @@ final class TripMapPreviewHostTest {
         TripMapPreview.retain(TripMapPreview.take());
         check(TripMapPreview.publishEdited(replacedFirst, "rev"), "issue 162: edit published");
         var editedPreview = TripMapPreview.take();
-        check(PlanRow.withRoadResults(replacedFirst, afterReplace, editedPreview).equals(List.of(
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, editedPreview, "rev").equals(List.of(
                 PlanRow.stop("杭州植物园"),
                 PlanRow.transport("建议步行 · 路线待查询"),
                 PlanRow.stop("灵隐寺"),
@@ -537,7 +537,7 @@ final class TripMapPreviewHostTest {
                 editedPreview.pendingRoads().get(0), List.of(lineGarden), 420),
             "issue 162: queried road with duration accepted");
         TripMapPreview.take();
-        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained(), "rev")
                 .equals(List.of(
                     PlanRow.stop("杭州植物园"),
                     PlanRow.transport("建议步行 · 高德约 7 分钟"),
@@ -546,7 +546,7 @@ final class TripMapPreviewHostTest {
                     PlanRow.stop("龙井村"))),
             "issue 162: session rows gain the new leg mode and real duration");
         check(PlanRow.withRoadResults(westRoute, taxiDraft.rows(),
-                TripMapPreview.retained()) == null,
+                TripMapPreview.retained(), "rev") == null,
             "issue 162: a stale draft's rows are not synced from the edited preview");
 
         // Same edit, query finds no road: explicit unavailable, no time.
@@ -559,7 +559,7 @@ final class TripMapPreviewHostTest {
                 failedPreview.pendingRoads().get(0), List.of(), 0),
             "issue 162: unavailable road result accepted");
         TripMapPreview.take();
-        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained(), "rev")
                 .contains(PlanRow.transport("建议步行 · 暂无高德路线")),
             "issue 162: failed query is labelled unavailable without a fabricated duration");
         // Issue #227: provider confirms a duration but returns no
@@ -574,13 +574,34 @@ final class TripMapPreviewHostTest {
                 noGeometryPreview.pendingRoads().get(0), List.of(), 420),
             "issue 227: duration without geometry accepted");
         TripMapPreview.take();
-        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained())
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained(), "rev")
                 .contains(PlanRow.transport("建议步行 · 高德约 7 分钟")),
             "issue 227: confirmed duration shown despite empty geometry");
         check(TripMapPreview.retained().lines().stream()
                 .noneMatch(line -> line.fromId().equals("garden")),
             "issue 227: no geometry means no drawn line for the leg");
         TripMapPreview.clear();
+
+        // Issue #422: two drafts over the very same stops/coords are
+        // still different plans. Session A walked (~5 min); draft B,
+        // shown on the map meanwhile, taxis (~14 min). Restoring A
+        // without any edit must not rewrite A's labels from B's
+        // retained preview: only the same draft revision may sync.
+        var walkRowsA = List.of(
+            PlanRow.stop("西湖"), PlanRow.transport("建议步行 · 高德约 5 分钟"),
+            PlanRow.stop("灵隐寺"), PlanRow.transport("建议步行 · 高德约 5 分钟"),
+            PlanRow.stop("龙井村"));
+        var previewB = new TripMapPreview(westRoute, List.of(), List.of(
+            new TripMapPreview.Leg("west", "lingyin", false, false, 840),
+            new TripMapPreview.Leg("lingyin", "longjing", false, false, 840)), "rev-b");
+        check(PlanRow.withRoadResults(westRoute, walkRowsA, previewB, "rev-a") == null,
+            "issue 422: another draft revision over identical stops syncs nothing");
+        check(PlanRow.withRoadResults(westRoute, walkRowsA, previewB, null) == null,
+            "issue 422: an unconfirmed session revision syncs nothing");
+        var syncedB = PlanRow.withRoadResults(westRoute, walkRowsA, previewB, "rev-b");
+        check(syncedB != null && syncedB.contains(
+                PlanRow.transport("建议打车 · 高德约 14 分钟")),
+            "issue 422: the same draft revision still syncs its road labels");
 
         // Rows that do not align with the pre-edit route (or are absent) are
         // never trusted to attribute a label to a leg: names only.

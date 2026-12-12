@@ -61,20 +61,52 @@ final class TravelPinStatus {
         mapReady = true;
     }
 
-    /** Whether tapping the status line should retry (read or redraw). */
+    /** Whether tapping the status line should retry the pin read. */
     boolean retryable() {
         return load == Load.FAILED || drawRetryable();
     }
 
     /** Outcome of one pin-file import, handed to the surviving panel. */
     static final class ImportOutcome {
+        /** The import operation this outcome settles (#427). */
+        final long id;
         final boolean success;
         final String message;
 
-        ImportOutcome(boolean success, String message) {
+        ImportOutcome(long id, boolean success, String message) {
+            this.id = id;
             this.success = success;
             this.message = message;
         }
+    }
+
+    // One pin import at a time, process-wide (#427): rotation
+    // recreates the panel while the old panel's import is still
+    // reading, and the successor's fresh button used to admit a
+    // second import whose disabled state the first import's
+    // handed-over outcome then released, admitting a third. The
+    // gate is held from beginImport until that same operation's
+    // outcome is applied, so an outcome only ever settles its own
+    // import and no panel can start another meanwhile.
+    private static long activeImportId;
+    private static long nextImportId;
+
+    /** Begin an import; returns its id, or 0 while one is in flight. */
+    static synchronized long beginImport() {
+        if (activeImportId != 0) return 0;
+        activeImportId = ++nextImportId;
+        return activeImportId;
+    }
+
+    static synchronized boolean importInFlight() {
+        return activeImportId != 0;
+    }
+
+    /** Settle import {@code id}; false if it is not the active one. */
+    static synchronized boolean finishImport(long id) {
+        if (id == 0 || id != activeImportId) return false;
+        activeImportId = 0;
+        return true;
     }
 
     // Process-wide handoff (#350): rotation recreates the panel while
@@ -85,8 +117,8 @@ final class TravelPinStatus {
     // are written once by the old panel; consuming never re-imports.
     private static ImportOutcome pendingImportOutcome;
 
-    static synchronized void postImportOutcome(boolean success, String message) {
-        pendingImportOutcome = new ImportOutcome(success, message);
+    static synchronized void postImportOutcome(long id, boolean success, String message) {
+        pendingImportOutcome = new ImportOutcome(id, success, message);
     }
 
     static synchronized ImportOutcome consumeImportOutcome() {
