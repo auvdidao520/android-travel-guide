@@ -344,7 +344,6 @@ public final class PlacesActivity extends Activity {
                            PoiSearch.Category wantedCategory, boolean recordHistory) {
         selectScreen(false);
         int token = newRevision();
-        if (recordHistory && !words.isEmpty()) recordSearch(words);
         if (suggestions != null) suggestions.setVisibility(View.GONE);
         if (!AmapGate.hasConfiguredKey(this)) {
             status.setText("高德地点搜索未配置。");
@@ -363,6 +362,10 @@ public final class PlacesActivity extends Activity {
             settleQuery(token);
             return;
         }
+        // Only a search that passed every local check and is about to
+        // be submitted earns a recent-search entry (#332): an empty
+        // city / missing key / missing consent never sent a request.
+        if (recordHistory && !words.isEmpty()) recordSearch(words);
         status.setText("正在搜索高德地点…");
         results.addView(GlassDetails.skeletonCard(this, "正在搜索高德地点…"), cardParams());
         results.addView(GlassDetails.skeletonCard(this, "正在搜索高德地点…"), cardParams());

@@ -94,7 +94,7 @@ public final class ItineraryRouteActivity extends Activity {
         TravelUi.inset(this, root);
         // Stage: map on top, white sheet floating up over its lower edge.
         FrameLayout stage = new FrameLayout(this);
-        map = new ItineraryRouteMap(this);
+        map = new ItineraryRouteMap(this, state);
         boolean landscape = getResources().getConfiguration().orientation
             == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         map.addTo(stage, landscape ? 220 : 340);
@@ -734,6 +734,7 @@ public final class ItineraryRouteActivity extends Activity {
         super.onStop();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
+        if (map != null) map.saveMap(state);
         if (dirty()) {
             if (entry != null) state.putString(ORIGINAL, entry.routeJson);
             state.putString(DRAFT, route.toJson());
