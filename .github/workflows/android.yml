@@ -135,6 +135,8 @@ jobs:
             com.example.travelguide.itinerary.ItineraryDaysHostTest
       - name: Check day editor restores the viewed day on recreation
         run: python3 tests/test_days_selected_day_restore.py
+      - name: Check day date picker tentative date survives recreation
+        run: python3 tests/test_days_date_picker_restore.py
       - name: Check itinerary road geometry registry
         run: |
           # Same pinned, checksum-verified JSON-java test JAR as above.
