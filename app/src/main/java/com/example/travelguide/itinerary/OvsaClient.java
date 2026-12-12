@@ -172,16 +172,31 @@ public final class OvsaClient {
          * nothing about the receipt itself (#151).
          */
         final boolean explicitError;
+        /**
+         * The response's advertised Retry-After delay in
+         * milliseconds (capped, date form anchored on the
+         * response Date), or 0 when absent/unusable. Only a
+         * caller that may re-ask -- the receipt status poll
+         * after a 429 (#631) -- spends it; a submit rejection
+         * stays terminal regardless.
+         */
+        final int retryAfterMs;
 
         Failure(Problem problem, int status) {
             this(problem, status, false);
         }
 
         Failure(Problem problem, int status, boolean explicitError) {
+            this(problem, status, explicitError, 0);
+        }
+
+        Failure(Problem problem, int status, boolean explicitError,
+                int retryAfterMs) {
             super(problem.name());
             this.problem = problem;
             this.status = status;
             this.explicitError = explicitError;
+            this.retryAfterMs = retryAfterMs;
         }
     }
 
@@ -500,7 +515,10 @@ public final class OvsaClient {
             code = null;
             explicitError = false;
         }
-        return new Failure(classify(status, code), status, explicitError);
+        return new Failure(classify(status, code), status, explicitError,
+            retryAfterMs(connection.getHeaderField("Retry-After"),
+                connection.getHeaderFieldDate("Date", 0),
+                System.currentTimeMillis()));
     }
 
     private static Plan parse(String json, Set<String> originalIds) throws JSONException, Failure {

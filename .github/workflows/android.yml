@@ -278,6 +278,8 @@ jobs:
             tests/AsyncMapDraftHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.AsyncMapDraftHostTest
+      - name: Check legacy receipt poll survives one 429
+        run: python3 tests/test_legacy_receipt_poll_429.py
       - name: Check planner entry priority over legacy receipt config
         run: |
           json_jar="$(mktemp -d)/json-20240303.jar"
