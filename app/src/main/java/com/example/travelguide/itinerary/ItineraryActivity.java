@@ -432,7 +432,7 @@ public final class ItineraryActivity extends Activity {
                     formatted = draftRows(reply);
                     for (String note : reply.notes) formatted.add(PlanRow.tip("提示：" + note));
                 } else {
-                    OvsaClient client = endpoint.regionMatches(true, 0, "http://", 0, 7)
+                    OvsaClient client = OvsaClient.hasHttpScheme(endpoint)
                         ? OvsaClient.forDemo(endpoint, BuildConfig.DEBUG) : OvsaClient.forHttps(endpoint);
                     OvsaClient.Plan plan = client.plan(pois, text);
                     formatted = planRows(plan, pois);
