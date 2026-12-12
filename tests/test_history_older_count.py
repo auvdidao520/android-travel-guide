@@ -54,6 +54,9 @@ class OlderCount(unittest.TestCase):
         self.assertNotIn('store.count()', ACTIVITY,
                          'total-minus-shown mislabels newer saves as older (#336)')
         self.assertNotIn('total - entries.size()', ACTIVITY)
+        self.assertIn('countItinerariesBefore', ACTIVITY,
+                      'legacy footer counts below its cursor too')
+        self.assertNotIn('countItineraries()', ACTIVITY)
 
 
 if __name__ == '__main__':

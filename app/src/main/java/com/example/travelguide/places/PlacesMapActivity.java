@@ -40,7 +40,14 @@ public final class PlacesMapActivity extends Activity {
     private TextView status;
     private FrameLayout mapSurface;
     private View consentWrap;
+    private View retryWrap;
     private boolean resumed;
+    // Load generation (#348): bumped on every (re)load and on
+    // destroy, so a late callback from a superseded MapView is
+    // ignored instead of overwriting the reload in progress.
+    private int mapGeneration;
+    private boolean mapLoaded;
+    private final Runnable loadTimeout = this::slowLoad;
     private ArrayList<String> names, labels, ids;
     private static final String STATE_PICKER_SELECTION = "places_map_picker_selection";
     // Unsubmitted picker checks (place IDs), saved across recreation (#241).
@@ -241,6 +248,54 @@ public final class PlacesMapActivity extends Activity {
         bottomBar.addView(consentWrap, 0, params);
     }
 
+    /** In-place retry after a load timeout (#348); external open stays. */
+    private void addRetryButton() {
+        if (page.findViewWithTag("amapRetry") != null) return;
+        Button button = pill("重试加载地图", 0x00ffffff, TravelUi.BLUE, v -> retryMap());
+        button.setTag("amapRetry");
+        button.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+        button.setMinHeight(dp(44));
+        button.setPadding(dp(18), 0, dp(18), 0);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(44));
+        params.gravity = Gravity.END;
+        params.bottomMargin = dp(10);
+        retryWrap = TravelUi.glassWrap(this, mapSurface, button, 22);
+        bottomBar.addView(retryWrap, 0, params);
+    }
+
+    private void removeRetryButton() {
+        if (retryWrap != null) {
+            bottomBar.removeView(retryWrap);
+            retryWrap = null;
+        }
+    }
+
+    private void retryMap() {
+        if (page != null) page.removeCallbacks(loadTimeout);
+        removeRetryButton();
+        MapView old = mapView;
+        mapView = null;
+        if (old != null) {
+            mapSurface.removeView(old);
+            try { old.onDestroy(); } catch (RuntimeException | LinkageError ignored) { }
+        }
+        initMap(null);
+    }
+
+    /** The SDK never reported loaded within the finite wait (#348). */
+    private void slowLoad() {
+        if (mapLoaded || mapView == null || isDestroyed() || !resumed) return;
+        status.setText("应用内地图加载超时，底图暂不可用。可重试，或在高德地图打开。");
+        addRetryButton();
+    }
+
+    private void scheduleLoadTimeout() {
+        if (page == null) return;
+        page.removeCallbacks(loadTimeout);
+        if (resumed && !mapLoaded && mapView != null)
+            page.postDelayed(loadTimeout, PlacesMapCamera.LOAD_WAIT_MS);
+    }
+
     private void initMap(Bundle state) {
         if (mapView != null) return;
         // A non-null state alone is not a restored camera: recreation
@@ -261,8 +316,15 @@ public final class PlacesMapActivity extends Activity {
                 consentWrap = null;
             }
             status.setText("正在加载应用内高德地图 · " + names.size() + " 个点");
+            final int generation = ++mapGeneration;
+            mapLoaded = false;
+            scheduleLoadTimeout();
             map.setOnMapLoadedListener(() -> {
-                if (mapView == null || isDestroyed()) return;
+                if (mapView == null || isDestroyed()
+                        || !PlacesMapCamera.isCurrentLoad(generation, mapGeneration)) return;
+                mapLoaded = true;
+                if (page != null) page.removeCallbacks(loadTimeout);
+                removeRetryButton();
                 LatLngBounds.Builder bounds = LatLngBounds.builder();
                 LatLng first = null;
                 boolean hasDifferentPoint = false;
@@ -303,6 +365,7 @@ public final class PlacesMapActivity extends Activity {
                 if (drawn > 0) cameraPositioned = true;
             });
         } catch (RuntimeException | LinkageError e) {
+            if (page != null) page.removeCallbacks(loadTimeout);
             if (mapView != null) {
                 mapSurface.removeView(mapView);
                 try { mapView.onDestroy(); } catch (RuntimeException | LinkageError ignored) { }
@@ -323,8 +386,18 @@ public final class PlacesMapActivity extends Activity {
         catch (ActivityNotFoundException e) { Toast.makeText(this, "没有可打开高德地图的应用", Toast.LENGTH_SHORT).show(); }
     }
 
-    @Override protected void onResume() { super.onResume(); resumed = true; if (mapView != null) mapView.onResume(); }
-    @Override protected void onPause() { resumed = false; if (mapView != null) mapView.onPause(); super.onPause(); }
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (mapView != null) mapView.onResume();
+        scheduleLoadTimeout();
+    }
+    @Override protected void onPause() {
+        resumed = false;
+        if (page != null) page.removeCallbacks(loadTimeout);
+        if (mapView != null) mapView.onPause();
+        super.onPause();
+    }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putStringArrayList(STATE_PICKER_SELECTION, new ArrayList<>(pickerSelection));
         super.onSaveInstanceState(state);
@@ -337,5 +410,10 @@ public final class PlacesMapActivity extends Activity {
             state.putBoolean(KEY_CAMERA_POSITIONED, cameraPositioned);
         }
     }
-    @Override protected void onDestroy() { if (mapView != null) mapView.onDestroy(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        mapGeneration++;
+        if (page != null) page.removeCallbacks(loadTimeout);
+        if (mapView != null) mapView.onDestroy();
+        super.onDestroy();
+    }
 }

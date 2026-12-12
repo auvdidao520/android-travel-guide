@@ -367,6 +367,13 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
             this(0, title, preferences, snapshot, demo, createdAt, null, false);
         }
 
+        /** Legacy account row as a history card; id is only its paging
+         *  cursor (#351) — detail/export stay on the legacy extras. */
+        Entry(long id, String title, String preferences, String snapshot, boolean demo,
+              long createdAt) {
+            this(id, title, preferences, snapshot, demo, createdAt, null, false);
+        }
+
         private Entry(long id, String title, String preferences, String snapshot, boolean demo, long createdAt,
                 String routeJson, boolean routeEdited) {
             this.id = id;

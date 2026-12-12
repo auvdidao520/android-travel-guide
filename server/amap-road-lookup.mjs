@@ -82,15 +82,23 @@ export function createAmapRoadLookup({ apiKey, fetchImpl = globalThis.fetch } = 
     });
     try {
       const result = await limitedJson(await fetchImpl(url, { redirect: 'error', signal }));
-      const route = result?.route, path = route?.paths?.[0];
-      if (result?.status !== '1' || !path
+      const route = result?.route;
+      if (result?.status !== '1' || !Array.isArray(route?.paths)
           || typeof route.origin !== 'string' || !same(point(route.origin), point(origin))
           || typeof route.destination !== 'string' || !same(point(route.destination), point(destination))) return null;
-      const duration = path.cost?.duration;
-      const line = geometry(path.steps, allowMultipart);
-      if (!line || typeof duration !== 'string' || !/^\d{1,10}$/.test(duration) || Number(duration) <= 0) return null;
-      // Binding comes from the current validated task/request, never from response fields.
-      return { ...binding, ...line, durationSeconds: Number(duration) };
+      // One response may carry several candidates for the same leg
+      // (#355): an undrawable first candidate must not discard a usable
+      // later one. Each candidate is judged whole -- its own geometry
+      // with its own duration, never spliced across candidates.
+      for (const path of route.paths) {
+        const duration = path?.cost?.duration;
+        const line = geometry(path?.steps, allowMultipart);
+        if (!line || typeof duration !== 'string' || !/^\d{1,10}$/.test(duration)
+            || Number(duration) <= 0) continue;
+        // Binding comes from the current validated task/request, never from response fields.
+        return { ...binding, ...line, durationSeconds: Number(duration) };
+      }
+      return null;
     } catch {
       // Provider errors and URLs may contain the key. No raw details go to the client.
       return null;

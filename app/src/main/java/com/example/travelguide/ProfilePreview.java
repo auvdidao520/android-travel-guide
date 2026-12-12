@@ -83,6 +83,22 @@ public final class ProfilePreview {
         return found ? SavedMapOutcome.OPEN : SavedMapOutcome.REMOVED;
     }
 
+    /** When a finished saved-map read may act on its outcome (#354). */
+    public enum SavedMapDelivery { DELIVER, DEFER, DROP }
+
+    /**
+     * The read is async: by the time it finishes the user may already
+     * have switched from 「我的」 to another tab, leaving this page
+     * paused but alive. Launching then would cover the page now in
+     * front, so a paused page defers the outcome until it resumes;
+     * a finishing/destroyed page drops it. Only a resumed page
+     * delivers (opens the map or shows the toast) at once.
+     */
+    public static SavedMapDelivery savedMapDelivery(boolean gone, boolean resumed) {
+        if (gone) return SavedMapDelivery.DROP;
+        return resumed ? SavedMapDelivery.DELIVER : SavedMapDelivery.DEFER;
+    }
+
     /** Toast for a non-opening outcome; null when the map opens. */
     public static String savedMapMessage(SavedMapOutcome outcome) {
         switch (outcome) {

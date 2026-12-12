@@ -64,6 +64,30 @@ public final class TravelPinStatusHostTest {
             throw new AssertionError("post-map hint: " + ok.text());
         cases++;
 
+        // #350: pin import finishing after rotation recreated the
+        // panel: the old panel wrote the pins but its callback saw
+        // itself inactive and dropped the result, so the new panel
+        // kept the pre-import list with no outcome shown. The outcome
+        // is handed over process-wide and consumed exactly once by
+        // the surviving panel (live, or on its next resume).
+        equal(null, TravelPinStatus.consumeImportOutcome());
+        TravelPinStatus.postImportOutcome(true, "新增 1 个，已存在 0 个");
+        TravelPinStatus.ImportOutcome handed = TravelPinStatus.consumeImportOutcome();
+        equal(true, handed.success);
+        equal("新增 1 个，已存在 0 个", handed.message);
+        equal(null, TravelPinStatus.consumeImportOutcome());
+        cases++;
+
+        // Failure outcomes hand over too, and a newer outcome
+        // replaces an unconsumed older one instead of stacking.
+        TravelPinStatus.postImportOutcome(true, "旧结果");
+        TravelPinStatus.postImportOutcome(false, "未导入：保存标记失败");
+        TravelPinStatus.ImportOutcome failed = TravelPinStatus.consumeImportOutcome();
+        equal(false, failed.success);
+        equal("未导入：保存标记失败", failed.message);
+        equal(null, TravelPinStatus.consumeImportOutcome());
+        cases++;
+
         System.out.println("TravelPinStatusHostTest: " + cases + " cases passed");
     }
 
