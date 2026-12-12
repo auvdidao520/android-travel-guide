@@ -8,8 +8,9 @@ import java.util.List;
  * so it is host-testable: the map panel feeds it the draft route's stop
  * names and the queried leg durations from {@link TripMapPreview}.
  *
- * The next stop is the second stop when the route has one (the leg into
- * it is the one whose road time can be verified), else the only stop.
+ * The bar is fed a fresh draft with no visit progress, so the next stop
+ * is the first stop (#269): a verifiable first leg does not mean the
+ * first stop was visited, and its arrival time reads as unknown.
  * A leg duration is shown only when a road query verified it
  * ({@code roadSeconds > 0}); zero (never queried) and negative (query
  * found no road) both read as 用时未知， never an invented time.
@@ -32,7 +33,7 @@ public final class NextStopBar {
         this.legs = legs;
         this.visible = !stops.isEmpty();
         this.stopCount = stops.size();
-        this.nextIndex = stops.size() > 1 ? 1 : 0;
+        this.nextIndex = 0;
         this.nextStop = visible ? stops.get(nextIndex) : "";
         this.summary = visible
             ? "下一站 " + nextStop + " · " + legLabel(nextIndex - 1)
