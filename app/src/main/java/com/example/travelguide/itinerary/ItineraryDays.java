@@ -183,6 +183,31 @@ final class ItineraryDays {
     }
 
     /**
+     * Row order for the history timeline (#423): with a saved layout
+     * the rows group same-day stops together (day 1's stops, then
+     * day 2's), so a same-day leg arrow under a stop points at the
+     * row below it instead of sitting beside a next-day stop in the
+     * original route order. Without a layout the route order stands.
+     * The route itself and visit progress are untouched.
+     */
+    static List<ItineraryRoute.Stop> timelineOrder(
+            ItineraryRoute route, ItineraryDays days) {
+        return days == null ? route.stops() : days.orderedStops(route);
+    }
+
+    /**
+     * Whether the timeline connector may join two displayed
+     * neighbours (#423): only same-day stops get the straight
+     * vertical line; a day boundary breaks it. No layout keeps the
+     * plain route connector.
+     */
+    static boolean connectorAfter(ItineraryDays days, String fromId, String toId) {
+        if (days == null) return true;
+        int from = days.dayOf(fromId);
+        return from >= 0 && from == days.dayOf(toId);
+    }
+
+    /**
      * Display label per stop id for map pins and timeline nodes
      * (#356). With a saved multi-day layout the label is
      * day-within-day ("1-2" = day 1, second stop) in the layout's
