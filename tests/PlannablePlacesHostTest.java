@@ -92,6 +92,26 @@ public final class PlannablePlacesHostTest {
         equal(List.of("甲地", "乙地", "丙地"), blanks.names());
         equal(0, blanks.excludedNoCoordinate());
 
+        // Issue #241: two places checked in the picker, then rotation.
+        // The unsubmitted selection is restored by place ID when the
+        // picker reopens over the same candidates, so checking the third
+        // place completes the 3 instead of starting over. IDs no longer
+        // offered are dropped, duplicates collapse, and the cap of 3
+        // still holds for a restored selection.
+        equal(List.of(0, 1),
+            PlaceSelection.restoredChosen(List.of("A", "B", "C"), List.of("A", "B")));
+        equal(List.of(2, 0),
+            PlaceSelection.restoredChosen(List.of("A", "B", "C"), List.of("C", "A")));
+        equal(List.of(1),
+            PlaceSelection.restoredChosen(List.of("A", "B", "C"), List.of("gone", "B", "B")));
+        equal(List.of(0, 1, 2),
+            PlaceSelection.restoredChosen(List.of("A", "B", "C", "D"),
+                List.of("A", "B", "C", "D")));
+        equal(List.of(),
+            PlaceSelection.restoredChosen(List.of("A", "B", "C"), List.of()));
+        equal(List.of(),
+            PlaceSelection.restoredChosen(List.of("A", "B", "C"), null));
+
         System.out.println("PASS_PLANNABLE_PLACES " + assertions + " assertions");
     }
 
