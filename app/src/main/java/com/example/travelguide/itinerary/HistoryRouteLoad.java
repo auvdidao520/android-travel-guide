@@ -25,6 +25,34 @@ final class HistoryRouteLoad {
         return readFailed ? Outcome.READ_FAILED : Outcome.NO_COORDINATES;
     }
 
+    /** Whether a saved day layout exists, as far as this read knows. */
+    enum Schedule { SCHEDULED, UNSCHEDULED, UNKNOWN }
+
+    /**
+     * @param hasSchedule the stored day-layout flag, or null when
+     *                    reading it failed: existence itself is then
+     *                    unknown (issue #426), which is neither
+     *                    "scheduled" nor "unscheduled". The page
+     *                    stays safely read-only, but must not claim
+     *                    a saved layout exists.
+     */
+    static Schedule schedule(Boolean hasSchedule) {
+        if (hasSchedule == null) return Schedule.UNKNOWN;
+        return hasSchedule ? Schedule.SCHEDULED : Schedule.UNSCHEDULED;
+    }
+
+    /** Status line for a schedule state; null when editing is open. */
+    static String scheduleMessage(Schedule schedule) {
+        switch (schedule) {
+            case SCHEDULED:
+                return "已保存分天安排，地图行程只读；调整顺序或地点请前往「分天安排」。";
+            case UNKNOWN:
+                return "分天状态暂无法读取，地图行程暂只读；请返回后重试。";
+            default:
+                return null;
+        }
+    }
+
     /** Status line for a non-showing outcome; null when the map shows. */
     static String message(Outcome outcome) {
         switch (outcome) {

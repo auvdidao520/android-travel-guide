@@ -153,6 +153,10 @@ public final class TravelNotesActivity extends Activity {
         setTitle("旅行笔记");
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         unpackPins();
+        // A pins retry that already settled in the previous instance
+        // outranks the launch intent (#442): rotation must not revive
+        // the original read failure over a successful retry.
+        restorePins(savedState);
 
         frame = new LinearLayout(this);
         frame.setOrientation(LinearLayout.VERTICAL);
@@ -372,6 +376,18 @@ public final class TravelNotesActivity extends Activity {
         if (preparingExport != null) out.putString("preparingExport", preparingExport.noteId);
         if (attachedNoteImport != null && !attachedNoteImport.isConsumed())
             out.putBoolean("pendingNoteImport", true);
+        // The settled pins outcome rides along (#442), so recreation
+        // keeps a successful retry's candidates (or an honest failure)
+        // instead of falling back to the launch intent.
+        out.putBoolean("pinsLoadFailed", pinsLoadFailed);
+        ArrayList<String> pinIds = new ArrayList<>();
+        ArrayList<String> pinLabels = new ArrayList<>();
+        for (NotesStore.Pin pin : knownPins) {
+            pinIds.add(pin.id);
+            pinLabels.add(pin.label);
+        }
+        out.putStringArrayList("knownPinIds", pinIds);
+        out.putStringArrayList("knownPinLabels", pinLabels);
         if (attachedExportWrite != null && !attachedExportWrite.isConsumed())
             out.putBoolean("pendingExportWrite", true);
         out.putString("listAnchorId", listAnchor.noteId);
@@ -394,6 +410,21 @@ public final class TravelNotesActivity extends Activity {
         for (int i = 0; i < Math.min(ids.size(), labels.size()); i++) {
             NotesStore.Pin pin = pinOrNull(ids.get(i), labels.get(i));
             if (pin != null && knownPins.stream().noneMatch(old -> old.id.equals(pin.id))) knownPins.add(pin);
+        }
+    }
+
+    /** Saved pins outcome wins over the launch intent (#442). */
+    private void restorePins(Bundle savedState) {
+        if (savedState == null || !savedState.containsKey("pinsLoadFailed")) return;
+        pinsLoadFailed = savedState.getBoolean("pinsLoadFailed");
+        ArrayList<String> ids = savedState.getStringArrayList("knownPinIds");
+        ArrayList<String> labels = savedState.getStringArrayList("knownPinLabels");
+        knownPins.clear();
+        if (ids == null || labels == null) return;
+        for (int i = 0; i < Math.min(ids.size(), labels.size()); i++) {
+            NotesStore.Pin pin = pinOrNull(ids.get(i), labels.get(i));
+            if (pin != null && knownPins.stream().noneMatch(old -> old.id.equals(pin.id)))
+                knownPins.add(pin);
         }
     }
 

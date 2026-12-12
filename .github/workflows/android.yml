@@ -513,6 +513,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.accounts.NicknameDraftHostTest
       - name: Check unsaved nickname draft rides in saved state
         run: python3 tests/test_nickname_draft_restore.py
+      - name: Check pin retry outcome survives note editor recreation
+        run: python3 tests/test_note_pin_retry_restore.py
       - name: Check legacy saved-marks entry opens local marks
         run: python3 tests/test_legacy_saved_marks_entry.py
       - name: Check pending note open survives recreation
@@ -611,6 +613,13 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryExportGate.java \
             tests/HistoryExportGateHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryExportGateHostTest
+      - name: Check history transfer outcome survives recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/HistoryTransferMailbox.java \
+            tests/HistoryTransferMailboxHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.HistoryTransferMailboxHostTest
       - name: Check history export preparation survives recreation
         run: |
           classes="$(mktemp -d)"
