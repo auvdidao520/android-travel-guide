@@ -42,6 +42,7 @@ public final class AccountActivity extends Activity {
     private static final String NICKNAME_ACCOUNT = "nickname_account";
     private static final String NICKNAME_SAVED = "nickname_saved";
     private static final String NICKNAME_DRAFT = "nickname_draft";
+    private static final String PENDING_AVATAR_SAVE = "pending_avatar_save";
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private AccountStore store;
@@ -65,6 +66,17 @@ public final class AccountActivity extends Activity {
     // profile first renders in a recreated instance (#345). While a
     // field is visible its live text is authoritative instead.
     private String nicknameDraftText;
+    // An avatar save still running (or finished but not yet shown)
+    // across recreation (#485): retained in-process so the recreated
+    // page receives the one submitted save's outcome instead of
+    // silence. The image is never re-read or re-written to recover
+    // the notice. If the process dies first, nothing is retained and
+    // the saved-state flag lets the new page say so honestly.
+    private static PendingAvatarSave retainedAvatarSave;
+    private PendingAvatarSave attachedAvatarSave;
+    private boolean avatarSaveStartedHere;
+    private final Runnable avatarSaveWakeup =
+        () -> runOnUiThread(this::deliverAvatarSave);
 
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
@@ -104,6 +116,34 @@ public final class AccountActivity extends Activity {
         page.addView(GlassDetails.skeletonCard(this, "正在加载账号"), row());
         enterPage("loading");
         submit(() -> {}, null);
+        if (retainedAvatarSave != null && retainedAvatarSave.isActive()) {
+            attachedAvatarSave = retainedAvatarSave;
+            avatarSaveStartedHere = false;
+            attachedAvatarSave.attach(avatarSaveWakeup);
+        } else if (savedState != null
+                && savedState.getBoolean(PENDING_AVATAR_SAVE)) {
+            // The process died while the save ran: its outcome is
+            // unconfirmed, and re-saving could repeat a write that
+            // already landed.
+            retainedAvatarSave = null;
+            showToast("头像保存结果未能确认，请查看当前头像，避免重复选择。");
+        }
+    }
+
+    /** Show the retained avatar-save outcome exactly once (#485). */
+    private void deliverAvatarSave() {
+        PendingAvatarSave pending = attachedAvatarSave;
+        if (pending == null || isDestroyed() || isFinishing()) return;
+        if (!pending.tryConsume()) return;
+        if (retainedAvatarSave == pending) retainedAvatarSave = null;
+        String message = pending.message();
+        if (message != null) showToast(message);
+        // The instance that submitted the save re-renders from its
+        // own callback; a recreated page refreshed before the write
+        // landed, so refresh once more to show the saved avatar.
+        // A failure keeps the old avatar already on screen.
+        if (pending.succeeded() && !avatarSaveStartedHere)
+            enqueue(() -> {}, null);
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -119,6 +159,8 @@ public final class AccountActivity extends Activity {
         out.putLong(NICKNAME_ACCOUNT, nicknameAccountId);
         out.putString(NICKNAME_SAVED, nicknameSaved);
         out.putString(NICKNAME_DRAFT, nicknameDraftText);
+        out.putBoolean(PENDING_AVATAR_SAVE,
+            retainedAvatarSave != null && retainedAvatarSave.isActive());
         super.onSaveInstanceState(out);
     }
 
@@ -132,6 +174,12 @@ public final class AccountActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        // Stop receiving the save outcome; it stays retained for the
+        // recreated instance (#485). Leaving for good drops it, so a
+        // stale notice cannot pop up on the next visit.
+        if (attachedAvatarSave != null) attachedAvatarSave.detach(avatarSaveWakeup);
+        if (isFinishing() && retainedAvatarSave == attachedAvatarSave)
+            retainedAvatarSave = null;
         io.execute(store::close);
         io.shutdown();
         super.onDestroy();
@@ -253,6 +301,12 @@ public final class AccountActivity extends Activity {
 
     private void pickAvatar(long accountId) {
         if (busy) return;
+        // A save submitted before recreation may still be running;
+        // a second pick would race its write and lose its outcome.
+        if (retainedAvatarSave != null && retainedAvatarSave.isActive()) {
+            showToast("正在保存头像，请稍候。");
+            return;
+        }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("image/*");
@@ -273,8 +327,16 @@ public final class AccountActivity extends Activity {
         if (result != RESULT_OK || data == null || accountId < 0) return;
         Uri uri = data.getData();
         if (uri != null) {
-            // A recreated activity is already refreshing; enqueue the result behind that refresh.
-            enqueue(() -> store.updateAvatar(accountId, uri), "头像已保存。");
+            // A recreated activity is already refreshing; enqueue the
+            // result behind that refresh. The outcome is retained
+            // (#485) so rotation during the write cannot swallow the
+            // failure (or success) notice.
+            PendingAvatarSave pending = new PendingAvatarSave();
+            retainedAvatarSave = pending;
+            attachedAvatarSave = pending;
+            avatarSaveStartedHere = true;
+            pending.attach(avatarSaveWakeup);
+            enqueue(() -> store.updateAvatar(accountId, uri), "头像已保存。", pending);
         }
     }
 
@@ -286,6 +348,11 @@ public final class AccountActivity extends Activity {
     private int pending;
 
     private void enqueue(Work work, String successMessage) {
+        enqueue(work, successMessage, null);
+    }
+
+    private void enqueue(Work work, String successMessage,
+                         PendingAvatarSave avatarSave) {
         pending++;
         busy = true;
         setControlsEnabled(false);
@@ -328,6 +395,10 @@ public final class AccountActivity extends Activity {
             // Write result and refresh result stay separate (#236).
             String error = ProfileCard.resultMessage(
                     failure, successMessage, avatarFailed, refreshFailed);
+            // The avatar outcome goes through the retained holder
+            // (#485): whichever instance is alive shows it once,
+            // even if this instance was destroyed by rotation.
+            if (avatarSave != null) avatarSave.complete(!workFailed, error);
             runOnUiThread(() -> {
                 pending--;
                 if (isDestroyed() || isFinishing()) {
@@ -345,7 +416,7 @@ public final class AccountActivity extends Activity {
                 }
                 busy = pending > 0;
                 setControlsEnabled(!busy);
-                if (error != null) showToast(error);
+                if (error != null && avatarSave == null) showToast(error);
             });
         });
     }
