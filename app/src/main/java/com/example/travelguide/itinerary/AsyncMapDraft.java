@@ -107,7 +107,19 @@ final class AsyncMapDraft {
     }
 
     private static boolean transientNetwork(OvsaClient.Failure failure) {
-        return (failure.status == 0 || failure.status == 200 || failure.status == 202)
-            && (failure.problem == OvsaClient.Problem.UNAVAILABLE || failure.problem == OvsaClient.Problem.TIMED_OUT);
+        if ((failure.status == 0 || failure.status == 200 || failure.status == 202)
+                && (failure.problem == OvsaClient.Problem.UNAVAILABLE
+                    || failure.problem == OvsaClient.Problem.TIMED_OUT)) return true;
+        // A bare gateway 502/503/504 with no recognised terminal
+        // error body says nothing about the accepted receipt: the
+        // gateway in front of the Connector answered for itself
+        // (e.g. 503 {"error":"service_unavailable"}). Keep polling
+        // the same receipt inside the original deadline instead of
+        // discarding the draft, mirroring the plan-trip entry
+        // (#151/#397, here #465). An explicit terminal body (native
+        // failure, stopped, cancelled) still ends the wait at once,
+        // and the POST is never resent: startOnce already ran.
+        return !failure.explicitError
+            && (failure.status == 502 || failure.status == 503 || failure.status == 504);
     }
 }
