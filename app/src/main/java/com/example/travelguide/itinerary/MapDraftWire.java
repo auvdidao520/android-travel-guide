@@ -109,9 +109,20 @@ final class MapDraftWire {
             throws JSONException, OvsaClient.Failure {
         if (status == 200) return new Step(parse(raw, selected), 0, null);
         if (status != 202) throw badPlan();
-        JSONObject root = parseObject(raw);
-        fields(root, "state");
-        if (!"awaiting_reply".equals(root.get("state"))) throw badPlan();
+        try {
+            JSONObject root = parseObject(raw);
+            fields(root, "state");
+            if (!"awaiting_reply".equals(root.get("state"))) throw badPlan();
+        } catch (JSONException | OvsaClient.Failure unreadable) {
+            // The 202 itself says the accepted ticket is not done; the
+            // waiting body only confirms it. A truncated or otherwise
+            // unreadable waiting body is still awaiting, never a
+            // terminal invalid reply (#480, mirroring #168 for the
+            // legacy receipt): the caller repolls the same receipt
+            // until the deadline. Explicit failure/cancellation
+            // arrive as non-202 statuses, and a damaged final 200
+            // draft above stays terminal.
+        }
         int waitMs = OvsaClient.retryAfterMs(retryAfter, 0, System.currentTimeMillis());
         return new Step(null, waitMs > 0 ? waitMs : 2_000, NativeTask.parse(taskHeader));
     }

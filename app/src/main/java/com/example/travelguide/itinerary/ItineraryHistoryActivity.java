@@ -37,6 +37,10 @@ public final class ItineraryHistoryActivity extends Activity {
     private static final String LOADED_OLDEST_CREATED_AT = "history_loaded_oldest_created_at";
     private static final String HELD_EXPORT = "history_held_export";
     private static final String HELD_EXPORT_FAILED = "history_held_export_failed";
+    private static final String PENDING_HISTORY_IMPORT = "history_pending_import";
+    private static final String ANCHOR_ID = "history_anchor_id";
+    private static final String ANCHOR_INDEX = "history_anchor_index";
+    private static final String ANCHOR_OFFSET = "history_anchor_offset";
     private boolean legacy, importingOrExporting, loadingOlder;
     private List<DeviceItineraryStore.Entry> shown;
     /** Trips older than the oldest shown; -1 while unknown. */
@@ -59,6 +63,21 @@ public final class ItineraryHistoryActivity extends Activity {
     // the whole interval the old instance had expanded, not page one.
     private long restoredOldestId = -1;
     private long restoredOldestCreatedAt;
+    // A history import still running (or finished but not yet shown)
+    // across recreation (#450): retained in-process so the recreated
+    // page receives the one run's outcome instead of silence. The
+    // import is never re-run, so a saved trip cannot duplicate.
+    private static HistoryPendingImport retainedHistoryImport;
+    private HistoryPendingImport attachedHistoryImport;
+    private final Runnable historyImportWakeup =
+        () -> runOnUiThread(this::deliverHistoryImportOutcome);
+    // Visible-record anchor restored from saved state (#488): the
+    // first render with entries scrolls back to that record (or its
+    // nearest surviving neighbour), then the anchor is consumed.
+    // Same-instance re-renders keep using the parked scroll offset.
+    private HistoryScrollAnchor restoredAnchor = HistoryScrollAnchor.none();
+    private final List<View> rowViews = new ArrayList<>();
+    private final List<Long> rowIds = new ArrayList<>();
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -68,6 +87,10 @@ public final class ItineraryHistoryActivity extends Activity {
             // legacy history too (#351); export state is guest-only.
             restoredOldestId = state.getLong(LOADED_OLDEST_ID, -1);
             restoredOldestCreatedAt = state.getLong(LOADED_OLDEST_CREATED_AT);
+            restoredAnchor = HistoryScrollAnchor.restore(
+                state.getLong(ANCHOR_ID, -1),
+                state.getInt(ANCHOR_INDEX, -1),
+                state.getInt(ANCHOR_OFFSET));
         }
         if (state != null && !legacy) {
             pendingExport = state.getByteArray(PENDING_EXPORT);
@@ -98,6 +121,29 @@ public final class ItineraryHistoryActivity extends Activity {
         // same confirmed export; the destroyed instance drops its own
         // payload, so the picker still opens at most once (#342).
         if (preparingExport != null) prepareExport(preparingExport.tripId);
+        // An import was running when recreation hit (#450): receive
+        // that one run's outcome here instead of dropping it. Never
+        // re-import: the first run may already have saved the trip.
+        // If the process died first, nothing is retained and the
+        // outcome is honestly unconfirmed.
+        if (state != null && !legacy && state.getBoolean(PENDING_HISTORY_IMPORT)) {
+            if (retainedHistoryImport != null && !retainedHistoryImport.isConsumed()) {
+                attachedHistoryImport = retainedHistoryImport;
+                importingOrExporting = true;
+                attachedHistoryImport.attach(historyImportWakeup);
+            } else {
+                retainedHistoryImport = null;
+                notifyUser("导入结果未能确认，请先查看列表，避免重复导入。");
+            }
+        }
+    }
+
+    @Override protected void onDestroy() {
+        // Stop receiving the import outcome; it stays retained for
+        // the recreated instance (#450).
+        if (attachedHistoryImport != null)
+            attachedHistoryImport.detach(historyImportWakeup);
+        super.onDestroy();
     }
 
     @Override protected void onResume() {
@@ -153,8 +199,14 @@ public final class ItineraryHistoryActivity extends Activity {
                             values.add(new DeviceItineraryStore.Entry(e.id, e.title, e.preferences, e.snapshot, e.demo, e.createdAt));
                         // Only trips below the oldest shown are
                         // "older"; a newer save meanwhile is not (#336).
-                        older = values.isEmpty() ? 0 : account.countItinerariesBefore(
-                            values.get(values.size() - 1).id);
+                        // The count fails alone (#449): trips already
+                        // read stay shown, remainder unknown (-1).
+                        try {
+                            older = values.isEmpty() ? 0 : account.countItinerariesBefore(
+                                values.get(values.size() - 1).id);
+                        } catch (RuntimeException countFailed) {
+                            older = -1;
+                        }
                         message = "这个旧账号还没有历史行程。";
                     }
                 } else {
@@ -162,8 +214,14 @@ public final class ItineraryHistoryActivity extends Activity {
                         values = boundaryId >= 0
                             ? store.listLoadedFrom(boundaryId, boundaryCreatedAt)
                             : store.list();
-                        older = values.isEmpty() ? 0
-                            : store.countOlderThan(values.get(values.size() - 1));
+                        // The count fails alone (#449): trips already
+                        // read stay shown, remainder unknown (-1).
+                        try {
+                            older = values.isEmpty() ? 0
+                                : store.countOlderThan(values.get(values.size() - 1));
+                        } catch (RuntimeException countFailed) {
+                            older = -1;
+                        }
                         // The schedule flags only label the cards; their
                         // failure must not hide a list that read fine.
                         // Null marks the state unknown (#225).
@@ -200,7 +258,8 @@ public final class ItineraryHistoryActivity extends Activity {
     private void render(List<DeviceItineraryStore.Entry> entries, String empty, int older) {
         int parkedY = scrollView == null ? 0 : scrollView.getScrollY();
         renderContent(entries, empty, older);
-        if (parkedY > 0 && scrollView != null) {
+        if (scrollView == null) return;
+        if (parkedY > 0) {
             scrollView.getViewTreeObserver().addOnGlobalLayoutListener(
                 new ViewTreeObserver.OnGlobalLayoutListener() {
                     @Override public void onGlobalLayout() {
@@ -208,12 +267,58 @@ public final class ItineraryHistoryActivity extends Activity {
                         scrollView.scrollTo(0, parkedY);
                     }
                 });
+            return;
         }
+        // Recreated instance (#488): the new ScrollView starts at the
+        // top even though the expanded range was restored. Scroll to
+        // the record that was visible, at its old viewport offset;
+        // the already loaded pages are not re-paged.
+        if (entries != null && entries.isEmpty())
+            restoredAnchor = HistoryScrollAnchor.none();
+        if (restoredAnchor.isActive() && entries != null && !entries.isEmpty()) {
+            int target = restoredAnchor.resolveIndex(rowIds);
+            int offset = restoredAnchor.offset;
+            // Consumed in the layout listener below, so rotating
+            // again before layout re-saves this same anchor.
+            if (target >= 0 && target < rowViews.size()) {
+                View row = rowViews.get(target);
+                scrollView.getViewTreeObserver().addOnGlobalLayoutListener(
+                    new ViewTreeObserver.OnGlobalLayoutListener() {
+                        @Override public void onGlobalLayout() {
+                            scrollView.getViewTreeObserver()
+                                .removeOnGlobalLayoutListener(this);
+                            restoredAnchor = HistoryScrollAnchor.none();
+                            scrollView.scrollTo(0,
+                                Math.max(0, row.getTop() - offset));
+                        }
+                    });
+            }
+        }
+    }
+
+    /** The first (partly) visible record, for recreation restore (#488). */
+    private HistoryScrollAnchor captureAnchor() {
+        // A restored anchor not yet scrolled to is still the
+        // position to keep; the fresh list sits at the top.
+        if (restoredAnchor.isActive()) return restoredAnchor;
+        if (scrollView == null || rowViews.isEmpty() || rowIds.isEmpty())
+            return restoredAnchor;
+        int scrollY = scrollView.getScrollY();
+        for (int i = 0; i < rowViews.size(); i++) {
+            View row = rowViews.get(i);
+            if (row.getBottom() > scrollY)
+                return HistoryScrollAnchor.of(rowIds.get(i), i, row.getTop() - scrollY);
+        }
+        int last = rowViews.size() - 1;
+        return HistoryScrollAnchor.of(rowIds.get(last), last,
+            rowViews.get(last).getTop() - scrollY);
     }
 
     private void renderContent(List<DeviceItineraryStore.Entry> entries, String empty, int older) {
         shown = entries;
         shownOlder = older;
+        rowViews.clear();
+        rowIds.clear();
         list.removeAllViews();
         // Shared glass back disc (#46), same as notes and route pages.
         LinearLayout titleRow = new LinearLayout(this);
@@ -360,6 +465,8 @@ public final class ItineraryHistoryActivity extends Activity {
             LinearLayout.LayoutParams cardSpace = new LinearLayout.LayoutParams(0, -2, 1);
             cardSpace.leftMargin = dp(12);
             row.addView(card, cardSpace);
+            rowViews.add(row);
+            rowIds.add(item.id);
             add(row, position == 0 ? 18 : 14);
         }
         if (older > 0) {
@@ -369,6 +476,19 @@ public final class ItineraryHistoryActivity extends Activity {
             TravelUi.soften(this, more, 0x8cd9ecec, TravelUi.BLUE, 16);
             more.setOnClickListener(v -> loadOlder());
             add(more, 14);
+        } else if (older < 0) {
+            // Count failed but the trips above read fine (#449), or a
+            // page appended and its recount failed (#432): name the
+            // unknown remainder and offer a recount via refresh --
+            // which re-reads the expanded interval, appended trips
+            // included -- instead of inventing a number or pretending
+            // there is nothing older. A successful zero removes this.
+            Button recount = new Button(this);
+            recount.setText("更早行程数量未知，点按重试");
+            recount.setTextSize(13);
+            TravelUi.soften(this, recount, 0x8cd9ecec, TravelUi.BLUE, 16);
+            recount.setOnClickListener(v -> refresh());
+            add(recount, 14);
         }
         // Timeline rows rise in sequence; delay is capped inside enterStagger.
         TravelUi.enterStagger(list);
@@ -379,11 +499,13 @@ public final class ItineraryHistoryActivity extends Activity {
         if (loadingOlder || shown == null || shown.isEmpty()) return;
         loadingOlder = true;
         List<DeviceItineraryStore.Entry> shownAtStart = shown;
-        int olderAtStart = shownOlder;
         DeviceItineraryStore.Entry cursor = shownAtStart.get(shownAtStart.size() - 1);
         IO.execute(() -> {
             List<DeviceItineraryStore.Entry> page = null;
-            int olderRemaining = olderAtStart;
+            // Unknown until the recount below actually reads it: if the
+            // page appends but counting then fails, the pre-append count
+            // must not pose as the remainder (#432).
+            int olderRemaining = -1;
             Set<Long> layouts = scheduled;
             if (legacy) {
                 // Legacy paging stays inside the active account and
@@ -535,9 +657,15 @@ public final class ItineraryHistoryActivity extends Activity {
 
     private void importCopy(Uri file) {
         importingOrExporting = true;
+        // The outcome is retained across recreation (#450): rotating
+        // while the file is read no longer swallows the result or
+        // the error, and the import itself runs exactly once.
+        HistoryPendingImport pending = new HistoryPendingImport();
+        retainedHistoryImport = pending;
+        attachedHistoryImport = pending;
+        pending.attach(historyImportWakeup);
         IO.execute(() -> {
-            String status = "无法读取该文件，未导入。";
-            boolean imported = false;
+            HistoryPendingImport.Outcome outcome;
             ItineraryExchange.Trip trip = null;
             try {
                 InputStream input = getContentResolver().openInputStream(file);
@@ -547,25 +675,65 @@ public final class ItineraryHistoryActivity extends Activity {
                 trip = ItineraryExchange.readAndClose(input);
             } catch (ItineraryExchange.BadFile bad) {
                 if (bad.problem == ItineraryExchange.Problem.VERSION)
-                    status = "此文件有不支持的格式版本，未导入。";
+                    outcome = HistoryPendingImport.Outcome.VERSION;
                 else if (bad.problem == ItineraryExchange.Problem.TOO_LARGE)
-                    status = "文件超过 96 KB，未导入。";
-                else status = "文件不是有效的行程，未导入。";
+                    outcome = HistoryPendingImport.Outcome.TOO_LARGE;
+                else outcome = HistoryPendingImport.Outcome.BAD_FILE;
+                pending.complete(outcome);
+                return;
             } catch (IOException | RuntimeException failed) {
-                status = "无法读取该文件，未导入。";
+                pending.complete(HistoryPendingImport.Outcome.FAILED);
+                return;
             }
-            if (trip != null) {
-                try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                    store.importCopy(trip);
-                    status = "已导入为新的本机行程，原有记录未更改。";
-                    imported = true;
-                } catch (RuntimeException failed) {
-                    // The file was fine; the local write was not.
-                    status = "文件已读取，但无法保存到本机，未导入。请检查存储后重试。";
-                }
+            try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
+                store.importCopy(trip);
+                outcome = HistoryPendingImport.Outcome.SUCCESS;
+            } catch (RuntimeException failed) {
+                // The file was fine; the local write was not (#474).
+                outcome = HistoryPendingImport.Outcome.SAVE_FAILED;
             }
-            finishTransfer(status, imported);
+            pending.complete(outcome);
         });
+    }
+
+    /** Show the retained import outcome once, on whichever instance is alive. */
+    private void deliverHistoryImportOutcome() {
+        if (!active() || attachedHistoryImport == null) return;
+        HistoryPendingImport.Outcome outcome = attachedHistoryImport.outcome();
+        if (outcome == null || !attachedHistoryImport.tryConsume()) return;
+        if (retainedHistoryImport == attachedHistoryImport)
+            retainedHistoryImport = null;
+        attachedHistoryImport = null;
+        importingOrExporting = false;
+        switch (outcome) {
+            case SUCCESS:
+                notifyUser("已导入为新的本机行程，原有记录未更改。");
+                // An import keeps its original date (#200): reload
+                // the date-ordered first page instead of refreshing
+                // from the loaded-interval anchor, which would hide
+                // a trip older than everything shown behind
+                // 「加载更早行程」 even when the whole history fits
+                // one page.
+                shown = null;
+                restoredOldestId = -1;
+                refresh();
+                break;
+            case VERSION:
+                notifyUser("此文件有不支持的格式版本，未导入。");
+                break;
+            case TOO_LARGE:
+                notifyUser("文件超过 96 KB，未导入。");
+                break;
+            case BAD_FILE:
+                notifyUser("文件不是有效的行程，未导入。");
+                break;
+            case SAVE_FAILED:
+                notifyUser("文件已读取，但无法保存到本机，未导入。请检查存储后重试。");
+                break;
+            default:
+                notifyUser("无法读取该文件，未导入。");
+                break;
+        }
     }
 
     private void writeExport(Uri file, byte[] payload) {
@@ -596,6 +764,7 @@ public final class ItineraryHistoryActivity extends Activity {
                 // the whole history fits one page.
                 shown = null;
                 restoredOldestId = -1;
+                restoredAnchor = HistoryScrollAnchor.none();
                 refresh();
             }
         });
@@ -608,6 +777,8 @@ public final class ItineraryHistoryActivity extends Activity {
         // showing is not held, its result clears the payload instead.
         state.putBoolean(HELD_EXPORT, exportGate.held());
         state.putBoolean(HELD_EXPORT_FAILED, heldExportFailed);
+        if (attachedHistoryImport != null && !attachedHistoryImport.isConsumed())
+            state.putBoolean(PENDING_HISTORY_IMPORT, true);
         {
             // Keep the expanded range across recreation (#239, legacy
             // #351): save the
@@ -623,6 +794,13 @@ public final class ItineraryHistoryActivity extends Activity {
                 state.putLong(LOADED_OLDEST_CREATED_AT, restoredOldestCreatedAt);
             }
         }
+        // Keep the visible record across recreation (#488), not only
+        // the loaded range. Before the first refresh lands,
+        // captureAnchor re-saves the restored anchor untouched.
+        HistoryScrollAnchor anchor = captureAnchor();
+        state.putLong(ANCHOR_ID, anchor.tripId);
+        state.putInt(ANCHOR_INDEX, anchor.index);
+        state.putInt(ANCHOR_OFFSET, anchor.offset);
         super.onSaveInstanceState(state);
     }
 

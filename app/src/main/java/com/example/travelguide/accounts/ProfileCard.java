@@ -81,11 +81,33 @@ public final class ProfileCard {
         if (workFailure != null) return workFailure;
         if (successMessage != null) {
             if (avatarFailed) return successMessage + "头像暂时无法读取，已显示默认头像。";
-            if (refreshFailed) return successMessage + "个人资料刷新失败，重新打开页面可查看。";
+            if (refreshFailed) return successMessage + "个人资料刷新失败，可点重试刷新。";
             return successMessage;
         }
         if (refreshFailed) return "暂时无法读取个人资料，请重试。";
         if (avatarFailed) return "头像暂时无法读取，已显示默认头像。";
         return null;
+    }
+
+    /** Which page the account screen shows after one operation. */
+    public enum Page { PROFILE, GUEST, KEEP }
+
+    /**
+     * Page decision after an account operation plus its session
+     * re-read (issue #431). Only an explicit no-session read shows
+     * the guest form: a failed re-read says nothing about the
+     * session, so the current page (profile, guest form, or the
+     * loading state) stays, marked refresh-failed with a retry —
+     * a nickname that just saved must not look like a logout. A
+     * guest-side validation error likewise keeps the form and its
+     * typed fields; every other confirmed no-session outcome
+     * (logout, a save against a gone session) goes to guest.
+     */
+    public static Page pageAfterRefresh(boolean hasAccount, boolean refreshFailed,
+                                        boolean workFailed, boolean showingGuest) {
+        if (hasAccount) return Page.PROFILE;
+        if (refreshFailed) return Page.KEEP;
+        if (!workFailed || !showingGuest) return Page.GUEST;
+        return Page.KEEP;
     }
 }

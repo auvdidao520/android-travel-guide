@@ -2,20 +2,41 @@ package com.example.travelguide.places;
 
 import com.example.travelguide.itinerary.ItineraryRoute;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.Collections;
+import java.util.List;
+
 final class Place {
     final String id, category, name, description, address, type, hours, cost, duration, photo;
+    /** Compliant photo candidates in order (#454); photo is the first. */
+    final List<String> photos;
     final double longitude, latitude;
     final boolean demo;
 
     Place(String id, String category, String name, String description, String address,
           String type, String hours, String cost, String duration, String photo,
           double longitude, double latitude, boolean demo) {
+        this(id, category, name, description, address, type, hours, cost, duration,
+            photo == null || photo.trim().isEmpty()
+                ? Collections.emptyList() : Collections.singletonList(photo),
+            longitude, latitude, demo);
+    }
+
+    Place(String id, String category, String name, String description, String address,
+          String type, String hours, String cost, String duration, List<String> photos,
+          double longitude, double latitude, boolean demo) {
         this.id = id; this.category = category; this.name = name; this.description = description;
         this.address = address; this.type = type; this.hours = hours; this.cost = cost;
-        this.duration = duration; this.photo = photo; this.longitude = longitude;
+        this.duration = duration;
+        // Only compliant candidates travel with the place (#454);
+        // the source rule is applied here so saved rows re-validate.
+        this.photos = Collections.unmodifiableList(
+            PlacePhotoOutcome.candidates(photos));
+        this.photo = this.photos.isEmpty() ? "" : this.photos.get(0);
+        this.longitude = longitude;
         this.latitude = latitude; this.demo = demo;
     }
 
@@ -23,13 +44,21 @@ final class Place {
         return longitude >= -180 && longitude <= 180 && latitude >= -90 && latitude <= 90;
     }
 
+    /**
+     * One-line form of a stored name for planning. Rescue names saved
+     * before import normalization (#219): a stored newline must not
+     * make a real coordinate read as missing. Shared by every entry
+     * that rebuilds a Stop from a stored name (#472), so the saved
+     * list and the place's own map accept the same place.
+     */
+    static String routeName(String stored) {
+        return stored == null ? null
+            : stored.replaceAll("[\\s\\p{Cc}]+", " ").trim();
+    }
+
     ItineraryRoute.Stop routeStop() {
         if (demo || !hasCoordinates()) return null;
-        // Rescue names saved before import normalization (#219): a stored
-        // newline must not make a real coordinate read as missing. The
-        // stop carries the one-line form; coordinates are untouched.
-        String routeName = name == null ? null
-            : name.replaceAll("[\\s\\p{Cc}]+", " ").trim();
+        String routeName = routeName(name);
         if (routeName == null || routeName.isEmpty()) return null;
         try { return new ItineraryRoute.Stop(id, routeName, longitude, latitude); }
         catch (IllegalArgumentException invalid) { return null; }
@@ -38,15 +67,27 @@ final class Place {
     JSONObject json() throws JSONException {
         JSONObject obj = new JSONObject().put("id", id).put("category", category).put("name", name)
             .put("description", description).put("address", address).put("type", type)
-            .put("hours", hours).put("cost", cost).put("duration", duration).put("photo", photo).put("demo", demo);
+            .put("hours", hours).put("cost", cost).put("duration", duration).put("photo", photo)
+            .put("photos", new JSONArray(photos)).put("demo", demo);
         if (hasCoordinates()) obj.put("longitude", longitude).put("latitude", latitude);
         return obj;
     }
 
     static Place fromSaved(JSONObject obj) throws JSONException {
+        // Rows saved before #454 carry only the single photo; newer
+        // rows carry every candidate. Either way the constructor
+        // re-applies the source filter.
+        java.util.List<String> saved = new java.util.ArrayList<>();
+        JSONArray candidates = obj.optJSONArray("photos");
+        if (candidates != null) {
+            for (int i = 0; i < candidates.length(); i++)
+                saved.add(candidates.optString(i));
+        } else if (!obj.optString("photo").isEmpty()) {
+            saved.add(obj.optString("photo"));
+        }
         return new Place(obj.getString("id"), obj.getString("category"), obj.getString("name"),
             obj.optString("description"), obj.optString("address"), obj.optString("type"),
-            obj.optString("hours"), obj.optString("cost"), obj.optString("duration"), obj.optString("photo"),
+            obj.optString("hours"), obj.optString("cost"), obj.optString("duration"), saved,
             obj.optDouble("longitude", Double.NaN), obj.optDouble("latitude", Double.NaN), obj.optBoolean("demo"));
     }
 }

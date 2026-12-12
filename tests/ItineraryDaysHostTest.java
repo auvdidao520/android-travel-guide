@@ -1,6 +1,8 @@
 package com.example.travelguide.itinerary;
 
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Set;
 
@@ -313,11 +315,49 @@ public final class ItineraryDaysHostTest {
             "issue 356: single-day labels stay sequential");
         // A layout that exists but could not be read must not fall
         // back to route-order numbers either: position is unknown.
+        // Issue #423: the timeline rows themselves must follow the
+        // saved days, not just their numbers. With lingyin on day 2
+        // the list runs west, longjing, lingyin; west's same-day leg
+        // arrow then points at the row below it (longjing), and no
+        // connector joins day 1's last stop to day 2's first.
+        check(ItineraryDays.timelineOrder(trip, scheduled)
+                .equals(List.of(west, longjing, lingyin)),
+            "issue 423: timeline rows group same-day stops together");
+        check(ItineraryDays.timelineOrder(trip, null).equals(trip.stops()),
+            "issue 423: unscheduled timeline keeps route order");
+        check(ItineraryDays.connectorAfter(scheduled, "west", "longjing")
+                && !ItineraryDays.connectorAfter(scheduled, "longjing", "lingyin"),
+            "issue 423: connector only joins same-day neighbours");
+        check(ItineraryDays.connectorAfter(null, "west", "lingyin"),
+            "issue 423: unscheduled connector unchanged");
         var unknownLabels = ItineraryDays.stopLabels(trip, null, true);
         check("?".equals(unknownLabels.get("west"))
             && "?".equals(unknownLabels.get("lingyin"))
             && "?".equals(unknownLabels.get("longjing")),
             "issue 356: unreadable layout claims no stop number");
+        // Issue #446: the model/form accept 1900-2200, but the system
+        // date picker defaults to a 2100 cap, so 2101-2200 could be
+        // stored yet never picked. The picker bounds the editor sets
+        // must cover exactly the model's range in any time zone.
+        check(ItineraryDays.MIN_YEAR == 1900 && ItineraryDays.MAX_YEAR == 2200,
+            "issue 446: model year range is the public 1900-2200");
+        for (String zone : List.of("UTC", "Asia/Shanghai", "Pacific/Kiritimati",
+                "Pacific/Niue", "America/New_York")) {
+            ZoneId zoneId = ZoneId.of(zone);
+            check(LocalDate.of(1900, 1, 1).equals(Instant.ofEpochMilli(
+                    ItineraryDays.pickerMinMillis(zoneId)).atZone(zoneId).toLocalDate()),
+                "issue 446: picker min is 1900-01-01 in " + zone);
+            check(LocalDate.of(2200, 12, 31).equals(Instant.ofEpochMilli(
+                    ItineraryDays.pickerMaxMillis(zoneId)).atZone(zoneId).toLocalDate()),
+                "issue 446: picker max is 2200-12-31 in " + zone);
+        }
+        check(original.rename(0, "第一天", LocalDate.of(2101, 1, 1), route) != null,
+            "issue 446: 2101 date is saveable");
+        check(original.rename(0, "第一天", LocalDate.of(2200, 12, 31), route) != null,
+            "issue 446: 2200-12-31 date is saveable");
+        rejects(() -> original.rename(0, "第一天", LocalDate.of(2201, 1, 1), route));
+        rejects(() -> original.rename(0, "第一天", LocalDate.of(1899, 12, 31), route));
+
         System.out.println("PASS_ITINERARY_DAYS " + checks + " assertions");
     }
 }
