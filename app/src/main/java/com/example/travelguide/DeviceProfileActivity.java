@@ -428,11 +428,14 @@ public final class DeviceProfileActivity extends Activity {
             ProfilePreview.Section historySection;
             Map<String, Direct> historyDirect = new HashMap<>();
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                // Exact total; list() is only the newest page (issue #98).
-                history = Integer.toString(store.count());
+                // Exact total and newest previews from one consistent
+                // read, so they cannot straddle a concurrent save or
+                // import (#482, as saved places already do in #260).
+                DeviceItineraryStore.Snapshot snapshot =
+                    store.snapshot(ProfilePreview.RECENT_LIMIT);
+                history = Integer.toString(snapshot.total);
                 List<ProfilePreview.Row> rows = new ArrayList<>();
-                for (DeviceItineraryStore.Entry entry : store.list()) {
-                    if (rows.size() >= ProfilePreview.RECENT_LIMIT) break;
+                for (DeviceItineraryStore.Entry entry : snapshot.recent) {
                     rows.add(ProfilePreview.history(entry.id, entry.title,
                         DateFormat.format("M月d日 HH:mm", entry.createdAt).toString(),
                         entry.demo, entry.snapshot, entry.preferences, entry.routeEdited()));
