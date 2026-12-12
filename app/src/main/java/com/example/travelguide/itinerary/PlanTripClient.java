@@ -188,7 +188,7 @@ final class PlanTripClient {
     /** A 200/202 reply body; retryAfterMs only on a waiting 202 poll. */
     private record Reply(JSONObject json, int retryAfterMs) {}
 
-    private JSONObject call(URL url, String authorization, byte[] body, long deadline, Consumer<String> progress)
+    private Reply call(URL url, String authorization, byte[] body, long deadline, Consumer<String> progress)
             throws IOException, JSONException {
         HttpURLConnection c=(HttpURLConnection)(local ? url.openConnection(Proxy.NO_PROXY) : url.openConnection());
         try {
