@@ -383,9 +383,20 @@ public final class PlacesActivity extends Activity {
                 List<Place> marks = store.list();
                 deliver(token, () -> render(marks, "我的地图标记点 · 本账号"));
             } catch (Exception e) {
-                deliver(token, () -> status.setText("无法读取本账号标记点。"));
+                deliver(token, this::savedLoadFailed);
             }
         });
+    }
+
+    private void savedLoadFailed() {
+        // End the loading state like searchFailed() does: without this the
+        // two skeleton cards stayed under the failure status, and the
+        // selected saved tab is disabled, so there was no in-place retry
+        // (#194). Retrying re-reads the local marks on this screen.
+        results.removeAllViews();
+        status.setText("无法读取本账号标记点。");
+        results.addView(GlassDetails.emptyCard(this, "", "本次没有读到本账号标记点。",
+                "重试读取", v -> loadSaved()), cardParams());
     }
 
     private void render(List<Place> places, String title) {

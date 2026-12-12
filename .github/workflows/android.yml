@@ -27,6 +27,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.itinerary.PlannablePlacesHostTest
       - name: Check notebook map entry keeps place plannable
         run: python3 tests/test_saved_place_links.py
+      - name: Check history pages order by original trip date
+        run: python3 tests/test_history_order.py
       - name: Check Amap route URI contract
         run: |
           classes="$(mktemp -d)"
@@ -85,6 +87,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryVisitProgress.java \
+            app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
             tests/ItineraryDaysHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.ItineraryDaysHostTest
@@ -102,6 +105,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
             app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
             app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanRow.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanTripClient.java \
@@ -122,6 +126,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
             app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
             app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanRow.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanTripClient.java \
@@ -158,6 +163,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
             app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
             app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanRow.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanTripClient.java \
@@ -204,6 +210,13 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PlacesMapCamera.java \
             tests/PlacesMapCameraHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacesMapCameraHostTest
+      - name: Check late road result keeps the user camera
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/TripCameraState.java \
+            tests/TripCameraStateHostTest.java
+          java -cp "$classes" com.example.travelguide.places.TripCameraStateHostTest
       - name: Check custom pins are not labelled as Amap search results
         run: |
           # MapPinCodec/Place pull in org.json; reuse the pinned,
@@ -238,6 +251,14 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingNoteDelete.java \
             tests/PendingNoteDeleteHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingNoteDeleteHostTest
+      - name: Check submitted note save survives editor recreation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/NoteRules.java \
+            app/src/main/java/com/example/travelguide/notes/PendingNoteSave.java \
+            tests/PendingNoteSaveHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.PendingNoteSaveHostTest
       - name: Check save identity survives road-result labels
         run: |
           # PlanRow pulls in ItineraryRoute/TripMapPreview (org.json);
@@ -252,6 +273,7 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/OvsaClient.java \
             app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
+            app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
             app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanRow.java \
             app/src/main/java/com/example/travelguide/itinerary/PlanTripClient.java \
@@ -260,5 +282,12 @@ jobs:
             tests/ItinerarySaveIdentityHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.ItinerarySaveIdentityHostTest
+      - name: Check EXIF orientation correction mapping
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/ImageOrientation.java \
+            tests/ImageOrientationHostTest.java
+          java -cp "$classes" com.example.travelguide.ImageOrientationHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

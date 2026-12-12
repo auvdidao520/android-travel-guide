@@ -39,6 +39,9 @@ final class ItineraryEstimatePanel {
     // query's pair reachable until it is cleared or superseded.
     private final List<Consumer<RouteEstimate.Result>> roadCallbacks = new ArrayList<>();
     private ItineraryRoute route;
+    // Legs on offer: same-day neighbours under a saved day layout,
+    // otherwise the route's adjacent pairs (#195).
+    private List<RouteEstimate.Segment> segments = List.of();
     private Runnable timeout;
     private AlertDialog picker;
 
@@ -67,11 +70,12 @@ final class ItineraryEstimatePanel {
         parent.addView(card, cardSpace);
     }
 
-    void show(ItineraryRoute next, boolean enabled) {
+    void show(ItineraryRoute next, List<RouteEstimate.Segment> legs, boolean enabled) {
         // Editing keeps roads for surviving directed legs; only the single-segment estimate goes.
-        if (route != next) clearEstimate();
+        if (route != next || !segments.equals(legs)) clearEstimate();
         route = next;
-        button.setVisibility(next.stops().size() > 1 ? View.VISIBLE : View.GONE);
+        segments = legs;
+        button.setVisibility(legs.isEmpty() ? View.GONE : View.VISIBLE);
         button.setEnabled(enabled);
         refreshCard();
     }
@@ -97,7 +101,8 @@ final class ItineraryEstimatePanel {
 
     private void chooseSegment() {
         ItineraryRoute selected = route;
-        if (selected == null || selected.stops().size() < 2) return;
+        List<RouteEstimate.Segment> offered = segments;
+        if (selected == null || offered.isEmpty()) return;
         if (!AmapGate.hasConfiguredKey(host)) {
             setStatus("高德尚未配置，无法查询用时。");
             return;
@@ -106,13 +111,14 @@ final class ItineraryEstimatePanel {
             setStatus("请先在「出行」启用高德地图。");
             return;
         }
-        String[] labels = new String[selected.stops().size() - 1];
-        for (int i = 0; i < labels.length; i++) labels[i] = RouteEstimate.segment(selected, i).label();
+        String[] labels = new String[offered.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = offered.get(i).label();
         // Explicit selection also discloses that only this pair of coordinates is sent.
         AlertDialog dialog = new AlertDialog.Builder(host)
             .setTitle("选择路段 · 将向高德发送起终点坐标")
             .setItems(labels, (ignored, index) -> {
-                if (selected == route && button.isEnabled()) request(RouteEstimate.segment(selected, index));
+                if (selected == route && offered == segments && button.isEnabled())
+                    request(offered.get(index));
             }).setNegativeButton("取消", null).create();
         picker = dialog;
         dialog.setOnDismissListener(d -> { if (picker == dialog) picker = null; });

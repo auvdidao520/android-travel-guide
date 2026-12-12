@@ -267,4 +267,16 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
 
     /** Drops an unconsumed preview and the retained trip; a new selection/request supersedes both. */
     public static void clear() { pending.set(null); retained.set(null); }
+
+    /**
+     * Whether the trip a reused map panel still shows was superseded by a
+     * {@link #clear()} (a new selection/request) while the panel was away.
+     * The panel's own copy survives clear(), so without this check it kept
+     * drawing the old numbered stops and lines as the current draft until
+     * rotation recreated it from the (now empty) retained trip (#199). A
+     * plain tab switch never clears, so the current trip stays current.
+     */
+    public static boolean superseded(TripMapPreview shown) {
+        return shown!=null&&retained.get()==null;
+    }
 }

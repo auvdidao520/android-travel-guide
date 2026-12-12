@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
+import com.example.travelguide.OrientedBitmap;
 import com.example.travelguide.itinerary.ItineraryEntry;
 
 import javax.crypto.SecretKeyFactory;
@@ -307,12 +308,23 @@ public final class AccountStore extends SQLiteOpenHelper {
             throw new AccountException("无法读取选中的图片。");
         }
         edge = Math.max(bmp.getWidth(), bmp.getHeight());
-        if (edge <= MAX_AVATAR_PX) return bmp;
-        Bitmap resized = Bitmap.createScaledBitmap(bmp,
-                Math.max(1, (int) Math.round((double) bmp.getWidth() * MAX_AVATAR_PX / edge)),
-                Math.max(1, (int) Math.round((double) bmp.getHeight() * MAX_AVATAR_PX / edge)), true);
-        if (resized != bmp) bmp.recycle();
-        return resized;
+        if (edge > MAX_AVATAR_PX) {
+            Bitmap resized = Bitmap.createScaledBitmap(bmp,
+                    Math.max(1, (int) Math.round((double) bmp.getWidth() * MAX_AVATAR_PX / edge)),
+                    Math.max(1, (int) Math.round((double) bmp.getHeight() * MAX_AVATAR_PX / edge)), true);
+            if (resized != bmp) bmp.recycle();
+            bmp = resized;
+        }
+        // BitmapFactory ignores EXIF orientation and the saved JPEG
+        // carries no tag, so a sideways phone photo must be corrected
+        // in the pixels before it is stored (#197), as notes import
+        // already does for its photos.
+        if (!"image/jpeg".equals(bounds.outMimeType)) return bmp;
+        try (InputStream stream = openImage(uri)) {
+            return OrientedBitmap.fromJpeg(bmp, stream);
+        } catch (IOException e) {
+            return bmp; // The decoded image is usable even without EXIF.
+        }
     }
 
     private InputStream openImage(Uri uri) throws IOException {

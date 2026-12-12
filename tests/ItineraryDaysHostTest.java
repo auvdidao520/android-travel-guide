@@ -35,6 +35,21 @@ public final class ItineraryDaysHostTest {
         var restored = ItineraryDays.parse(ordered.json(), route);
         check(restored != null && restored.json().equals(ordered.json()), "roundtrip dates/order");
         check(route.stops().get(0).id.equals("B"), "no route mutation");
+        // Issue #196: once the save transaction commits, the page must
+        // advance its version token to what was actually stored even if
+        // the read-back fails, instead of retrying with the stale token
+        // and hitting a bogus version conflict. The stored form is the
+        // layout JSON, except the restored single day, whose row is
+        // deleted and whose token is therefore null.
+        check(moved.storedJson(route).equals(moved.json()),
+            "issue 196: committed multi-day token is the stored JSON");
+        check(ItineraryDays.parse(moved.storedJson(route), route).json().equals(moved.json()),
+            "issue 196: committed token round-trips to the saved layout");
+        check(ItineraryDays.initial(route).storedJson(route) == null,
+            "issue 196: restored single day token is null, matching the deleted row");
+        var renamedSingle = ItineraryDays.initial(route).rename(0, "湖边", null, route);
+        check(renamedSingle.storedJson(route).equals(renamedSingle.json()),
+            "issue 196: named single day is a real stored layout, not the initial one");
         check(!moved.keepsVisited(two, Set.of("A")), "visited stop cannot change day");
         check(moved.keepsVisited(two, Set.of("B")), "unrelated visit unaffected");
         check(!two.rename(0, "以前", today.minusDays(1), route).keepsVisited(two, Set.of("A")), "visited date cannot change");
@@ -130,6 +145,28 @@ public final class ItineraryDaysHostTest {
             ItineraryDays.initial(trip).orderedStops(trip), Set.of("west"));
         check(unscheduled.next == lingyin,
             "issue 164: unscheduled trip keeps original next stop");
+        // Issue #195: the read-only map's road query must offer only
+        // same-day adjacent legs. With 灵隐寺 on day 2, day 1's leg is
+        // 西湖 -> 龙井村; neither cross-day original leg may be offered,
+        // and the single-stop day 2 generates no leg.
+        var sameDay = RouteEstimate.segments(trip, scheduled);
+        check(sameDay.size() == 1 && sameDay.get(0).from() == west
+            && sameDay.get(0).to() == longjing
+            && sameDay.get(0).label().equals("西湖 → 龙井村"),
+            "issue 195: only the same-day adjacent leg is offered");
+        // A saved single-day layout keeps the original adjacent legs.
+        var oneDay = RouteEstimate.segments(trip, ItineraryDays.initial(trip));
+        check(oneDay.size() == 2 && oneDay.get(0).from() == west
+            && oneDay.get(0).to() == lingyin && oneDay.get(1).from() == lingyin
+            && oneDay.get(1).to() == longjing,
+            "issue 195: single-day layout keeps original legs");
+        // No layout at all: plain adjacent legs in route order.
+        var plain = RouteEstimate.segments(trip, null);
+        check(plain.equals(oneDay), "issue 195: unscheduled trip keeps original legs");
+        // Every day single-stop: no leg may bridge two days.
+        var eachAlone = scheduled.add("第 3 天", null, trip).move("longjing", 2, trip);
+        check(RouteEstimate.segments(trip, eachAlone).isEmpty(),
+            "issue 195: single-stop days generate no cross-day leg");
         System.out.println("PASS_ITINERARY_DAYS " + checks + " assertions");
     }
 }

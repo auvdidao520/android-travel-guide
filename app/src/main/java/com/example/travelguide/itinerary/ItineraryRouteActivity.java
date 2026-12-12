@@ -45,6 +45,10 @@ public final class ItineraryRouteActivity extends Activity {
     // Stops in saved day-schedule order when a layout exists; the next
     // stop follows this order, not the original route order (#164).
     private java.util.List<ItineraryRoute.Stop> scheduleOrder;
+    // Saved day layout itself: road-query legs pair same-day neighbours
+    // only (#195). Null when unscheduled, or when a layout exists but
+    // could not be read (then no leg is offered rather than cross-day).
+    private ItineraryDays scheduleDays;
     // Provider durations per directed leg (from.id -> to.id), filled only by
     // ItineraryEstimatePanel queries; absent legs show "—", never an estimate.
     private final Map<String, RouteEstimate.Result> legWalk = new HashMap<>();
@@ -233,6 +237,7 @@ public final class ItineraryRouteActivity extends Activity {
             DeviceItineraryStore.Entry found = null;
             Set<String> read = null;
             java.util.List<ItineraryRoute.Stop> order = null;
+            ItineraryDays layoutDays = null;
             // Fail closed: if the day-layout check itself fails, do not offer
             // edits the trigger may reject; map/directions/visits still work.
             boolean scheduled = true;
@@ -248,13 +253,17 @@ public final class ItineraryRouteActivity extends Activity {
                         // day's stop: progress stays unknown instead.
                         ItineraryDayStore.State layout = ItineraryDayStore.load(store, id);
                         if (layout == null) read = null;
-                        else order = layout.days.orderedStops(found.route);
+                        else {
+                            order = layout.days.orderedStops(found.route);
+                            layoutDays = layout.days;
+                        }
                     }
                 }
             } catch (RuntimeException ignored) { /* Do not present unknown progress as empty. */ }
             DeviceItineraryStore.Entry result = found;
             Set<String> progress = read;
             java.util.List<ItineraryRoute.Stop> schedule = order;
+            ItineraryDays days = layoutDays;
             boolean frozen = scheduled;
             runOnUiThread(() -> {
                 if (!active()) return;
@@ -267,6 +276,7 @@ public final class ItineraryRouteActivity extends Activity {
                 route = result.route;
                 visited = progress;
                 scheduleOrder = schedule;
+                scheduleDays = days;
                 readOnly = frozen;
                 if (!readOnly && state != null && entry.routeJson.equals(state.getString(ORIGINAL))) {
                     ItineraryRoute draft = ItineraryRoute.parse(state.getString(DRAFT));
@@ -380,7 +390,10 @@ public final class ItineraryRouteActivity extends Activity {
             rows.addView(item, itemSpace);
         }
         map.show(route);
-        estimate.show(route, !saving);
+        // Read-only with an unreadable layout offers no leg at all
+        // instead of falling back to cross-day original pairs (#195).
+        estimate.show(route, readOnly && scheduleDays == null
+            ? java.util.List.of() : RouteEstimate.segments(route, scheduleDays), !saving);
         if (!rowsEntered) {
             rowsEntered = true;
             TravelUi.enterStagger(rows);
