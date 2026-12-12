@@ -390,6 +390,14 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         /** Whether the route was edited after saving; the snapshot stays original. */
         public boolean routeEdited() { return routeEdited; }
 
+        /** Current structured stop names in order; empty without a route. */
+        public List<String> stopNames() {
+            if (route == null) return List.of();
+            List<String> names = new ArrayList<>();
+            for (ItineraryRoute.Stop stop : route.stops()) names.add(stop.name);
+            return List.copyOf(names);
+        }
+
         ItineraryExchange.Trip forExchange() throws ItineraryExchange.BadFile {
             return forExchange(Set.of());
         }

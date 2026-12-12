@@ -437,7 +437,8 @@ public final class DeviceProfileActivity extends Activity {
                 for (DeviceItineraryStore.Entry entry : snapshot.recent) {
                     rows.add(ProfilePreview.history(entry.id, entry.title,
                         DateFormat.format("M月d日 HH:mm", entry.createdAt).toString(),
-                        entry.demo, entry.snapshot, entry.preferences, entry.routeEdited()));
+                        entry.demo, entry.snapshot, entry.preferences, entry.routeEdited(),
+                        entry.stopNames()));
                     long id = entry.id;
                     boolean hasRoute = entry.hasRoute();
                     DeviceItineraryStore.Entry selected = entry;
