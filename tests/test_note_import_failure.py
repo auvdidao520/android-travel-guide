@@ -23,12 +23,16 @@ class NoteImportFailure(unittest.TestCase):
         self.assertIn('class SaveFailed extends IOException', TRANSFER)
         body = re.search(r'void importFrom\(InputStream input\).*?\n    }',
                          TRANSFER, re.S).group(0)
+        # Since #399 the persistence phase lives in saveReceived(),
+        # shared with the Uri entry that must close the provider
+        # stream before committing; check the two phases there.
+        save = re.search(r'private void saveReceived\(.*?\)'
+                         r' throws IOException \{.*?\n    }',
+                         TRANSFER, re.S).group(0)
         # Parsing stays a plain (invalid-file) IOException; only the
         # persistence phase is wrapped as SaveFailed.
-        self.assertIn('NoteExchange.read(input)', body)
-        self.assertIn('throw new SaveFailed', body)
-        self.assertLess(body.index('NoteExchange.read(input)'),
-                        body.index('throw new SaveFailed'))
+        self.assertIn('saveReceived(NoteExchange.read(input))', body)
+        self.assertIn('throw new SaveFailed', save)
 
     def test_activity_advises_storage_retry_not_another_file(self):
         body = re.search(r'private void importNote\(Uri selection\).*?'
