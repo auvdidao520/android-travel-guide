@@ -374,11 +374,24 @@ public final class AccountStore extends SQLiteOpenHelper {
         // in the pixels before it is stored (#197), as notes import
         // already does for its photos.
         if (!"image/jpeg".equals(bounds.outMimeType)) return bmp;
-        try (InputStream stream = openImage(uri)) {
-            return OrientedBitmap.fromJpeg(bmp, stream);
+        // Same close-failure guard as the notes import (#630):
+        // orientation recycles bmp, so a provider stream failing
+        // only on close() must not discard the corrected bitmap
+        // and fall back to the recycled original. Failing to open
+        // the EXIF stream still uses the decoded image as-is.
+        Bitmap oriented = bmp;
+        try {
+            InputStream stream = openImage(uri);
+            try {
+                oriented = OrientedBitmap.fromJpeg(bmp, stream);
+            } finally {
+                try { stream.close(); }
+                catch (IOException ignoredClose) { /* Corrected bitmap stands. */ }
+            }
         } catch (IOException e) {
-            return bmp; // The decoded image is usable even without EXIF.
+            return oriented;
         }
+        return oriented;
     }
 
     private InputStream openImage(Uri uri) throws IOException {

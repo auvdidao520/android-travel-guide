@@ -503,6 +503,8 @@ jobs:
             app/src/main/java/com/example/travelguide/ImageOrientation.java \
             tests/ImageOrientationHostTest.java
           java -cp "$classes" com.example.travelguide.ImageOrientationHostTest
+      - name: Check EXIF stream close failure keeps corrected bitmap
+        run: python3 tests/test_exif_stream_close_keeps_bitmap.py
       - name: Check profile card shows the real account
         run: |
           classes="$(mktemp -d)"
