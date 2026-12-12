@@ -35,7 +35,11 @@ class ProfileSavedMapDoubleTap(unittest.TestCase):
         # or drop, so returning from the map cannot reopen it and a
         # later genuine tap still works.
         self.assertIn('savedMapGate.finish(id)', body)
-        self.assertIn('pendingSavedMap', body)
+        # Since #627 the deferral is the one pending-launch slot
+        # shared with the notebook entry; the per-place gate is
+        # its release, so a superseded map outcome frees the place
+        # without launching.
+        self.assertIn('pendingLaunches.deferLaunch(', body)
 
 
 if __name__ == '__main__':
