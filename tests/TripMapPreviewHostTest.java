@@ -415,13 +415,22 @@ final class TripMapPreviewHostTest {
         check(TripMapPreview.publishRoadResult(inFlight, pendingBA, List.of(lineBA), 600)
             && TripMapPreview.take().lines().equals(List.of(lineBA)),
             "issue 161: the one claimed query draws its road");
-        // A later edit is a new draft: its pending leg queries again even
-        // though the same directed leg was claimed for the previous edit.
-        check(TripMapPreview.publishEdited(swapped.move(2, 0), "rev"),
-            "issue 161: superseding edit published");
+        // The settled leg, made pending again by later edits that
+        // reverse it away and back, queries afresh: settling
+        // released its claim (#329).
+        check(TripMapPreview.publishEdited(abc, "rev"),
+            "issue 161: reversing edit published");
+        TripMapPreview.take();
+        check(TripMapPreview.publishEdited(swapped, "rev"),
+            "issue 161: edit back published");
         var nextEdit = TripMapPreview.take();
-        check(TripMapPreview.claimRoadQuery(nextEdit, pendingBA),
+        check(nextEdit.pendingRoads().contains(pendingBA)
+            && TripMapPreview.claimRoadQuery(nextEdit, pendingBA),
             "issue 161: a new edit may query the same directed leg again");
+        check(TripMapPreview.publishRoadResult(nextEdit, pendingBA,
+                List.of(lineBA), 600),
+            "issue 161: the re-queried leg settles");
+        TripMapPreview.take();
         TripMapPreview.clear();
 
         // Issue #148: replacing only the first stop must not strip the
@@ -659,6 +668,95 @@ final class TripMapPreviewHostTest {
         // with a current trip present.
         check(!TripMapPreview.publishEdited(swapped, null),
             "issue 328: edit without a draft revision publishes nothing");
+        TripMapPreview.clear();
+
+        // Issue #329: a second edit that leaves a pending leg
+        // untouched must not re-query it. The in-flight query keeps
+        // its claim across the edit, and its success still lands on
+        // the newer route; only genuinely changed legs query anew.
+        TripMapPreview.clear();
+        var abc329 = abc.move(0, 1).move(1, 0);
+        var swapped329 = abc329.move(0, 1);
+        TripMapPreview.publish(draft(abc329));
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(swapped329, "rev"),
+            "issue 329: first edit published");
+        var firstEdit329 = TripMapPreview.take();
+        var pendingBA329 = new TripMapPreview.Leg("b", "a", true, true);
+        check(TripMapPreview.claimRoadQuery(firstEdit329, pendingBA329),
+            "issue 329: first edit claims the b->a query");
+        var stopD329 = new ItineraryRoute.Stop("d", "断桥", 120.15, 30.26);
+        check(TripMapPreview.publishEdited(swapped329.replace(2, stopD329), "rev"),
+            "issue 329: second edit changes only the third stop");
+        var secondEdit329 = TripMapPreview.take();
+        check(ids(secondEdit329).equals(List.of("b", "a", "d"))
+            && secondEdit329.pendingRoads().contains(pendingBA329),
+            "issue 329: unchanged b->a leg stays pending after second edit");
+        check(!TripMapPreview.claimRoadQuery(secondEdit329, pendingBA329),
+            "issue 329: unchanged leg is not queried a second time");
+        check(TripMapPreview.publishRoadResult(firstEdit329, pendingBA329,
+                List.of(lineBA), 600),
+            "issue 329: in-flight success lands on the newer route");
+        var landed329 = TripMapPreview.take();
+        check(landed329 != null && landed329.lines().equals(List.of(lineBA))
+            && landed329.pendingRoads().equals(List.of(
+                new TripMapPreview.Leg("a", "d", false, true))),
+            "issue 329: b->a resolved, only the changed a->d leg still pending");
+        // The changed leg queries and settles on its own.
+        var pendingAD329 = new TripMapPreview.Leg("a", "d", false, true);
+        check(TripMapPreview.claimRoadQuery(landed329, pendingAD329),
+            "issue 329: changed leg claims its own query");
+        check(TripMapPreview.publishRoadResult(landed329, pendingAD329,
+                List.of(), 0)
+            && TripMapPreview.take().pendingRoads().isEmpty(),
+            "issue 329: changed leg failure settles only itself");
+        // Once settled, a later edit that makes b->a pending again
+        // may query it afresh (the claim was released on settle).
+        check(TripMapPreview.publishEdited(
+                swapped329.replace(2, stopD329).move(1, 0), "rev"),
+            "issue 329: edit away published");
+        TripMapPreview.take();
+        check(TripMapPreview.publishEdited(swapped329.replace(2, stopD329), "rev"),
+            "issue 329: edit back published");
+        var rePending329 = TripMapPreview.take();
+        check(rePending329.pendingRoads().contains(pendingBA329)
+            && TripMapPreview.claimRoadQuery(rePending329, pendingBA329),
+            "issue 329: settled leg re-pended by a later edit queries again");
+        check(TripMapPreview.publishRoadResult(rePending329, pendingBA329,
+                List.of(lineBA), 600),
+            "issue 329: re-queried leg settles");
+        TripMapPreview.take();
+        // A different draft's identical leg is a different query: its
+        // claim is independent, and the other draft's result cannot
+        // settle this draft's leg.
+        TripMapPreview.clear();
+        var draftB329 = new PlanTripClient.Draft("rev-b329", abc329,
+            List.of("", "", ""),
+            List.of(new PlanTripClient.Leg("walk", "ready", roadABFor328()),
+                    new PlanTripClient.Leg("taxi", "ready", roadBCFor328())),
+            List.of());
+        TripMapPreview.publish(draftB329);
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(swapped329, "rev-b329"),
+            "issue 329: other draft edit published");
+        var otherEdit329 = TripMapPreview.take();
+        check(TripMapPreview.claimRoadQuery(otherEdit329, pendingBA329),
+            "issue 329: other draft claims its own b->a query");
+        TripMapPreview.clear();
+        TripMapPreview.publish(draft(abc329));
+        TripMapPreview.retain(TripMapPreview.take());
+        check(TripMapPreview.publishEdited(swapped329.move(0, 1).move(1, 0), "rev"),
+            "issue 329: current draft edit published");
+        var currentEdit329 = TripMapPreview.take();
+        check(TripMapPreview.claimRoadQuery(currentEdit329, pendingBA329),
+            "issue 329: current draft claim independent of other draft");
+        check(!TripMapPreview.publishRoadResult(otherEdit329, pendingBA329,
+                List.of(lineBA), 600),
+            "issue 329: other draft result cannot settle current leg");
+        check(TripMapPreview.publishRoadResult(currentEdit329, pendingBA329,
+                List.of(lineBA), 600),
+            "issue 329: current draft result settles its leg");
+        TripMapPreview.take();
         TripMapPreview.clear();
 
         System.out.println("PASS_TRIP_MAP_PREVIEW " + assertions + " assertions");
