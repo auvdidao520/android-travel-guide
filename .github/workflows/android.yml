@@ -458,6 +458,15 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingNoteImport.java \
             tests/PendingNoteImportHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingNoteImportHostTest
+      - name: Check note list returns to opened note
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/NoteListAnchor.java \
+            tests/NoteListAnchorHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.NoteListAnchorHostTest
+      - name: Check note list anchor wiring
+        run: python3 tests/test_note_list_anchor.py
       - name: Check note pin read failure keeps retryable entry
         run: python3 tests/test_note_pin_load_failure.py
       - name: Check send and category actions carry icons
