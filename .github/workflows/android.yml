@@ -774,6 +774,8 @@ jobs:
         run: python3 tests/test_pin_save_inputs_frozen.py
       - name: Check returning history page adopts in-flight transfer
         run: python3 tests/test_history_resume_adopts_transfer.py
+      - name: Check adopted history transfer releases waiting page
+        run: python3 tests/test_history_adopted_transfer_release.py
       - name: Check chat selection restores names ids and route together
         run: python3 tests/test_itinerary_selection_restore_together.py
       - name: Check text planner accepts multi-line saved name
