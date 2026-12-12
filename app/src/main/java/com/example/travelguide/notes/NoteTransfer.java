@@ -5,6 +5,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 
+import com.example.travelguide.OrientedBitmap;
+
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -83,7 +86,12 @@ final class NoteTransfer {
         }
         Bitmap decoded = BitmapFactory.decodeByteArray(photo, 0, photo.length);
         if (decoded == null) throw new InvalidPhoto("无法读取游记照片。");
-        return decoded;
+        // A received JPEG may rely on its EXIF orientation tag (a
+        // portrait shot stored as landscape pixels). Saving re-encodes
+        // without metadata, so apply the correction to the pixels
+        // first, exactly as the local picker does (#404). No tag means
+        // no rotation; an unreadable tag keeps the decoded image.
+        return OrientedBitmap.fromJpeg(decoded, new ByteArrayInputStream(photo));
     }
 
     /** Fully prepares a private snapshot before the picker is allowed to create a destination. */

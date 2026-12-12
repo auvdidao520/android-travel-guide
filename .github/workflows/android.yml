@@ -479,6 +479,8 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/HistoryRouteLoad.java \
             tests/HistoryRouteLoadHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.HistoryRouteLoadHostTest
+      - name: Check received note photo keeps EXIF orientation
+        run: python3 tests/test_note_import_photo_orientation.py
       - name: Check note exchange file (incl. UTF-8 BOM)
         run: |
           classes="$(mktemp -d)"
