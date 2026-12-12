@@ -42,6 +42,17 @@ public final class ItineraryDetailActivity extends Activity {
     private boolean resumedOnce;
     /** Last successfully read record, kept across a failed refresh (#405). */
     private DeviceItineraryStore.Entry lastEntry;
+    /**
+     * The same record retained process-wide across recreation (#484):
+     * rotation destroys this instance, and the recreated page's first
+     * re-read may hit a temporary store failure — without this it had
+     * nothing to keep and the readable page vanished. Keyed by record
+     * id, latest only, UI-thread confined; a long snapshot stays out
+     * of the Intent/Bundle. A confirmed missing record clears it.
+     */
+    private static long retainedId;
+    private static DeviceItineraryStore.Entry retainedEntry;
+    private static Boolean retainedScheduled;
 
     public static Intent open(Activity host, DeviceItineraryStore.Entry entry,
                               boolean legacy, Boolean scheduled) {
@@ -78,8 +89,18 @@ public final class ItineraryDetailActivity extends Activity {
         TravelUi.dock(this, root, tabs);
         setContentView(root);
         TravelUi.reveal(tabs, 3 * TravelUi.STAGGER_STEP_MS);
-        if (id > 0) loadDeviceTrip();
-        else render(legacyEntry());
+        if (id > 0) {
+            // Recreated after rotation: show the last readable version
+            // of this same record at once, then re-read — a temporary
+            // failure marks it stale instead of blanking the page,
+            // and a successful re-read still wins (#484).
+            if (retainedEntry != null && retainedId == id) {
+                lastEntry = retainedEntry;
+                scheduled = retainedScheduled;
+                render(lastEntry, false);
+            }
+            loadDeviceTrip();
+        } else render(legacyEntry());
     }
 
     @Override protected void onResume() {
@@ -142,6 +163,9 @@ public final class ItineraryDetailActivity extends Activity {
                     case FRESH -> {
                         scheduled = currentScheduled;
                         lastEntry = entry;
+                        retainedId = id;
+                        retainedEntry = entry;
+                        retainedScheduled = currentScheduled;
                         render(entry, false);
                     }
                     // Temporary read failure: the record is still
@@ -151,6 +175,11 @@ public final class ItineraryDetailActivity extends Activity {
                     case FAILED -> render(null, HistoryDetail.LoadState.FAILED);
                     case MISSING -> {
                         lastEntry = null;
+                        if (retainedId == id) {
+                            retainedId = 0;
+                            retainedEntry = null;
+                            retainedScheduled = null;
+                        }
                         render(null, HistoryDetail.LoadState.MISSING);
                     }
                 }

@@ -71,7 +71,7 @@ public final class TravelPinStatusHostTest {
         // is handed over process-wide and consumed exactly once by
         // the surviving panel (live, or on its next resume).
         equal(null, TravelPinStatus.consumeImportOutcome());
-        TravelPinStatus.postImportOutcome(true, "新增 1 个，已存在 0 个");
+        TravelPinStatus.postImportOutcome(0, true, "新增 1 个，已存在 0 个");
         TravelPinStatus.ImportOutcome handed = TravelPinStatus.consumeImportOutcome();
         equal(true, handed.success);
         equal("新增 1 个，已存在 0 个", handed.message);
@@ -80,12 +80,40 @@ public final class TravelPinStatusHostTest {
 
         // Failure outcomes hand over too, and a newer outcome
         // replaces an unconsumed older one instead of stacking.
-        TravelPinStatus.postImportOutcome(true, "旧结果");
-        TravelPinStatus.postImportOutcome(false, "未导入：保存标记失败");
+        TravelPinStatus.postImportOutcome(0, true, "旧结果");
+        TravelPinStatus.postImportOutcome(0, false, "未导入：保存标记失败");
         TravelPinStatus.ImportOutcome failed = TravelPinStatus.consumeImportOutcome();
         equal(false, failed.success);
         equal("未导入：保存标记失败", failed.message);
         equal(null, TravelPinStatus.consumeImportOutcome());
+        cases++;
+
+        // #427: rotation during import A lets the successor panel
+        // start import B; A's handed-over outcome then re-enabled the
+        // successor's button while B was still reading, admitting a
+        // third import. One import at a time process-wide, and an
+        // outcome only settles its own operation: while A is in
+        // flight B cannot begin, a stale/foreign outcome cannot
+        // release the gate, and only A's own finish frees it.
+        equal(false, TravelPinStatus.importInFlight());
+        long importA = TravelPinStatus.beginImport();
+        if (importA == 0) throw new AssertionError("first import must begin");
+        equal(true, TravelPinStatus.importInFlight());
+        equal(0L, TravelPinStatus.beginImport());
+        equal(false, TravelPinStatus.finishImport(0));
+        equal(false, TravelPinStatus.finishImport(importA + 999));
+        equal(true, TravelPinStatus.importInFlight());
+        TravelPinStatus.postImportOutcome(importA, true, "新增 2 个，已存在 0 个");
+        TravelPinStatus.ImportOutcome outcomeA = TravelPinStatus.consumeImportOutcome();
+        equal(importA, outcomeA.id);
+        equal(true, TravelPinStatus.finishImport(outcomeA.id));
+        equal(false, TravelPinStatus.importInFlight());
+        // The gate is free again for the next import, with a fresh id.
+        long importB = TravelPinStatus.beginImport();
+        if (importB == 0 || importB == importA)
+            throw new AssertionError("next import needs a fresh id: " + importB);
+        equal(true, TravelPinStatus.finishImport(importB));
+        equal(false, TravelPinStatus.importInFlight());
         cases++;
 
         System.out.println("TravelPinStatusHostTest: " + cases + " cases passed");

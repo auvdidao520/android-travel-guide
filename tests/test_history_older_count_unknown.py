@@ -33,11 +33,12 @@ class OlderCountUnknown(unittest.TestCase):
                       'legacy paging has the same append-then-count shape')
 
     def test_unknown_count_offers_retry_without_a_number(self):
-        self.assertIn('剩余数量未知', ACTIVITY)
+        self.assertIn('更早行程数量未知', ACTIVITY)
         footer = method(r'if \(older > 0.*?TravelUi\.enterStagger\(list\);')
         self.assertIn('older < 0', footer,
                       'unknown count still offers the load-older retry')
-        self.assertIn('loadOlder()', footer)
+        self.assertIn('refresh()', footer,
+                      'retry recounts the expanded interval')
 
 
 if __name__ == '__main__':

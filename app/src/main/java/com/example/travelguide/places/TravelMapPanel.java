@@ -230,6 +230,10 @@ public final class TravelMapPanel extends FrameLayout {
         });
         pinPanel.addView(pinStatus);
         importButton = button("导入标记 JSON", v -> choosePinFile());
+        // A pre-rotation panel may still be importing (#427): this
+        // successor starts disabled instead of admitting a second
+        // import the first outcome would then wrongly release.
+        importButton.setEnabled(!TravelPinStatus.importInFlight());
         TravelUi.soften(host, importButton, 0xe60a6e7e, TravelUi.WHITE, 18);
         importButton.setTextSize(15);
         LinearLayout.LayoutParams importParams = new LinearLayout.LayoutParams(-1, -2);
@@ -422,6 +426,7 @@ public final class TravelMapPanel extends FrameLayout {
             renderTripBar();
         }
         refreshPins();
+        importButton.setEnabled(!TravelPinStatus.importInFlight());
         // An import that finished on the pre-rotation panel left its
         // outcome here; show it and refresh once, without re-importing
         // or making the user leave and return (#350).
@@ -670,9 +675,20 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     public void showTrip(com.example.travelguide.itinerary.TripMapPreview next) {
-        // A genuinely new draft starts folded; the same route (late
-        // road result, recreation redelivery) keeps the user's state.
-        if ((trip == null ? null : trip.route()) != (next == null ? null : next.route()))
+        // A genuinely new draft starts folded; the same draft keeps
+        // the user's state. Sameness is the draft revision, not the
+        // route instance: reordering stops inside one draft yields a
+        // new route object under the same revision and must not fold
+        // the bar (#469), and a late road result / recreation
+        // redelivery of the same route likewise keeps it. A preview
+        // with no revision is the same draft only when it is the
+        // very same route instance.
+        boolean sameDraft = trip != null && next != null
+            && (trip.route() == next.route()
+                || (trip.draftRevision() != null
+                    && trip.draftRevision().equals(next.draftRevision())));
+        if (!sameDraft && (trip != null || next != null)
+                && !(trip == null && next == null))
             tripBarExpanded = false;
         trip = next;
         tripPending = true;
@@ -1024,6 +1040,10 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void choosePinFile() {
+        if (TravelPinStatus.importInFlight()) {
+            toast("正在导入标记，请等这次完成。");
+            return;
+        }
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         picker.addCategory(Intent.CATEGORY_OPENABLE);
         // Some document providers label JSON as text or a generic byte stream. The parser validates content.
@@ -1041,12 +1061,17 @@ public final class TravelMapPanel extends FrameLayout {
             toast("请选择一个标记 JSON 文件");
             return true;
         }
+        long importId = TravelPinStatus.beginImport();
+        if (importId == 0) {
+            toast("正在导入标记，请等这次完成。");
+            return true;
+        }
         importButton.setEnabled(false);
-        pinIo.execute(() -> importPins(uri));
+        pinIo.execute(() -> importPins(uri, importId));
         return true;
     }
 
-    private void importPins(Uri uri) {
+    private void importPins(Uri uri, long importId) {
         List<Place> incoming;
         try {
             try (InputStream in = host.getContentResolver().openInputStream(uri)) {
@@ -1054,18 +1079,18 @@ public final class TravelMapPanel extends FrameLayout {
                 incoming = MapPinCodec.read(in);
             }
         } catch (MapPinCodec.InvalidFile error) {
-            deliverImportOutcome(false, "未导入：" + error.getMessage());
+            deliverImportOutcome(importId, false, "未导入：" + error.getMessage());
             return;
         } catch (IOException | RuntimeException error) {
-            deliverImportOutcome(false, "未导入：无法访问文件");
+            deliverImportOutcome(importId, false, "未导入：无法访问文件");
             return;
         }
         try {
             int count = pinStore.saveAll(incoming);
-            deliverImportOutcome(true,
+            deliverImportOutcome(importId, true,
                     "新增 " + count + " 个，已存在 " + (incoming.size() - count) + " 个");
         } catch (Exception error) {
-            deliverImportOutcome(false, "未导入：保存标记失败");
+            deliverImportOutcome(importId, false, "未导入：保存标记失败");
         }
     }
 
@@ -1075,13 +1100,13 @@ public final class TravelMapPanel extends FrameLayout {
      * the successor panel (or leaves it for that panel's resume)
      * instead of dropping it with the old callback (#350).
      */
-    private void deliverImportOutcome(boolean success, String message) {
+    private void deliverImportOutcome(long importId, boolean success, String message) {
         host.runOnUiThread(() -> {
             if (active()) {
-                applyImportOutcome(success, message);
+                applyImportOutcome(importId, success, message);
                 return;
             }
-            TravelPinStatus.postImportOutcome(success, message);
+            TravelPinStatus.postImportOutcome(importId, success, message);
             TravelMapPanel current = currentPanel == null ? null : currentPanel.get();
             if (current != null && current != this)
                 current.host.runOnUiThread(current::consumeImportOutcome);
@@ -1091,11 +1116,15 @@ public final class TravelMapPanel extends FrameLayout {
     private void consumeImportOutcome() {
         if (!active()) return;
         TravelPinStatus.ImportOutcome outcome = TravelPinStatus.consumeImportOutcome();
-        if (outcome != null) applyImportOutcome(outcome.success, outcome.message);
+        if (outcome != null) applyImportOutcome(outcome.id, outcome.success, outcome.message);
     }
 
-    private void applyImportOutcome(boolean success, String message) {
-        importButton.setEnabled(true);
+    private void applyImportOutcome(long importId, boolean success, String message) {
+        // Only this operation's outcome releases the import gate
+        // (#427); if another import somehow holds it, the button
+        // stays disabled until that one settles.
+        TravelPinStatus.finishImport(importId);
+        importButton.setEnabled(!TravelPinStatus.importInFlight());
         if (success) togglePins(true);
         toast(message);
         if (success) refreshPins();
