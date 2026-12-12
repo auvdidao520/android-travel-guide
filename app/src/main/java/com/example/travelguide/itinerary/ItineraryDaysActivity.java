@@ -57,6 +57,16 @@ public final class ItineraryDaysActivity extends Activity {
     private Bundle pendingRestore;
     private boolean loading;
     private int enteredDay = -1;
+    // Outcome of an accepted save, retained across recreation
+    // (#496): rotation during the write must not drop its result.
+    // The restored page attaches here, stays busy while the save
+    // settles, then shows the result with the draft retained.
+    private static final ItineraryDaysSaveMailbox SAVE_MAILBOX =
+        new ItineraryDaysSaveMailbox();
+    private final ItineraryDaysSaveMailbox.Listener saveListener =
+        this::handleSaveOutcome;
+    private String saveNotice;
+    private ItineraryDaysSaveMailbox.Outcome pendingSaveOutcome;
 
     static Intent open(Activity host, long id) {
         return new Intent(host, ItineraryDaysActivity.class).putExtra(TRIP, id);
@@ -118,6 +128,9 @@ public final class ItineraryDaysActivity extends Activity {
         root.addView(actionsWrap, actionsSpace);
         setContentView(root);
         TravelUi.reveal(actionsWrap, 3 * TravelUi.STAGGER_STEP_MS);
+        // Take any save outcome held from the destroyed page (#496);
+        // it is applied once this page's load lands.
+        SAVE_MAILBOX.attach(saveListener);
         load(state);
     }
 
@@ -140,9 +153,20 @@ public final class ItineraryDaysActivity extends Activity {
                 if (!active()) return;
                 if (outcome == ItineraryDaysLoad.Outcome.TRANSIENT_FAILURE) {
                     showLoadRetry();
+                    // A settled save's result (#496) is told even on
+                    // the failure page; it stays pending for the
+                    // retry's successful load to apply.
+                    if (pendingSaveOutcome != null)
+                        status.setText(pendingSaveOutcome.message
+                            + "读取行程时出错，可在本页重试。");
                     return;
                 }
-                if (state == null) { status.setText("这条记录目前无法分天；仍可查看原始历史。"); return; }
+                if (state == null) {
+                    status.setText((pendingSaveOutcome != null
+                        ? pendingSaveOutcome.message : "")
+                        + "这条记录目前无法分天；仍可查看原始历史。");
+                    return;
+                }
                 pendingRestore = null;
                 original = state;
                 draft = state.days;
@@ -178,8 +202,18 @@ public final class ItineraryDaysActivity extends Activity {
                             pickerDate = tentative;
                     } catch (RuntimeException corrupt) { /* reopen form only */ }
                 }
+                // A save accepted by the destroyed page may still be
+                // settling (#496): stay busy so this page cannot
+                // edit or write again until its outcome lands here.
+                if (SAVE_MAILBOX.inFlight(id)) busy = true;
                 render();
                 if (edit != null) editDay(edit.index, edit, pickerDate);
+                if (pendingSaveOutcome != null) {
+                    ItineraryDaysSaveMailbox.Outcome outcome =
+                        pendingSaveOutcome;
+                    pendingSaveOutcome = null;
+                    handleSaveOutcome(outcome);
+                }
             });
         });
     }
@@ -209,7 +243,12 @@ public final class ItineraryDaysActivity extends Activity {
 
     private void render() {
         save.setEnabled(dirty() && !busy);
-        status.setText(dirty() ? "有未保存的安排。" : "每个已保存的站点只属于一天。");
+        // A settled save's result (#496) outranks the generic draft
+        // hint until the user edits again: a failed save must keep
+        // saying it did not land, with the draft and its save
+        // button (the retry entry) still here.
+        status.setText(saveNotice != null ? saveNotice
+            : dirty() ? "有未保存的安排。" : "每个已保存的站点只属于一天。");
         selectedDay = Math.max(0, Math.min(selectedDay, draft.days.size() - 1));
         chips.removeAllViews();
         for (int i = 0; i < draft.days.size(); i++) {
@@ -458,6 +497,7 @@ public final class ItineraryDaysActivity extends Activity {
             return false;
         }
         draft = next;
+        saveNotice = null;
         render();
         return true;
     }
@@ -465,9 +505,13 @@ public final class ItineraryDaysActivity extends Activity {
     private void persist() {
         if (busy || !dirty()) return;
         busy = true;
+        saveNotice = null;
         render();
         ItineraryDays next = draft;
         ItineraryDayStore.State before = original;
+        // Accepted save (#496): register it so a page recreated
+        // during the write stays busy and receives the outcome.
+        SAVE_MAILBOX.begin(id, next.json());
         IO.execute(() -> {
             ItineraryDayStore.Result outcome = ItineraryDayStore.Result.UNAVAILABLE;
             ItineraryDayStore.State saved = null;
@@ -490,23 +534,70 @@ public final class ItineraryDaysActivity extends Activity {
             ItineraryDayStore.Result result = outcome;
             ItineraryDayStore.State reloaded = saved;
             runOnUiThread(() -> {
-                if (!active()) return;
-                busy = false;
                 boolean committedUnread = reloaded == null
                     && result == ItineraryDayStore.Result.SAVED;
+                String message = reloaded != null ? "已保存到本机。"
+                    : committedUnread ? "已保存到本机，暂时无法回读确认；重新打开可核对。"
+                    : result == ItineraryDayStore.Result.VISITED ? "有站点刚标记为到访，不能保存本次移动。"
+                    : result == ItineraryDayStore.Result.CHANGED ? "行程已更新。请回到历史行程重新打开。"
+                    : "暂时无法保存，未丢弃当前编辑。";
+                if (!active()) {
+                    // Rotation destroyed this page mid-write (#496):
+                    // hand the outcome to the restored page instead
+                    // of discarding it with this callback. Nothing
+                    // is written again; the draft rides in saved
+                    // state and its save button is the retry entry.
+                    SAVE_MAILBOX.publish(new ItineraryDaysSaveMailbox.Outcome(
+                        id, next.json(), before.stored,
+                        before.entry.routeJson,
+                        result == ItineraryDayStore.Result.SAVED, message));
+                    return;
+                }
+                SAVE_MAILBOX.settle(id);
+                busy = false;
                 if (reloaded != null) { original = reloaded; draft = reloaded.days; }
                 else if (committedUnread) {
                     original = ItineraryDayStore.committed(before, next);
                     draft = next;
                 }
+                saveNotice = message;
                 render();
-                status.setText(reloaded != null ? "已保存到本机。"
-                    : committedUnread ? "已保存到本机，暂时无法回读确认；重新打开可核对。"
-                    : result == ItineraryDayStore.Result.VISITED ? "有站点刚标记为到访，不能保存本次移动。"
-                    : result == ItineraryDayStore.Result.CHANGED ? "行程已更新。请回到历史行程重新打开。"
-                    : "暂时无法保存，未丢弃当前编辑。");
             });
         });
+    }
+
+    /**
+     * The accepted save settled on this (restored) page (#496).
+     * Failure keeps the recovered draft and says the save did not
+     * land, with the save button as the retry entry; success
+     * advances a still-pre-save view to the committed layout.
+     * Consuming never starts another write.
+     */
+    private boolean handleSaveOutcome(ItineraryDaysSaveMailbox.Outcome outcome) {
+        if (outcome.tripId != id) return false;
+        if (original == null) {
+            // Load has not landed yet; applied in its completion.
+            pendingSaveOutcome = outcome;
+            return true;
+        }
+        busy = false;
+        if (outcome.success && dirty()
+                && draft.json().equals(outcome.draftJson)
+                && Objects.equals(original.stored, outcome.beforeStored)
+                && original.entry.routeJson.equals(outcome.routeJson)) {
+            // This page read the pre-save record; the write has
+            // since committed, so advance to that layout instead
+            // of inviting a stale-token re-save.
+            original = ItineraryDayStore.committed(original, draft);
+        }
+        saveNotice = outcome.message;
+        render();
+        return true;
+    }
+
+    @Override protected void onDestroy() {
+        SAVE_MAILBOX.detach(saveListener);
+        super.onDestroy();
     }
 
     @Override public void onBackPressed() {
