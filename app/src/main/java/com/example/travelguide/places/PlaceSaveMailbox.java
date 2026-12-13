@@ -2,7 +2,9 @@ package com.example.travelguide.places;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * In-process mailbox for an accepted 「保存标记点」 save from a place
@@ -18,7 +20,11 @@ import java.util.List;
  * {@link #attach}. Delivery happens exactly once and consuming
  * never re-saves; the outcome carries the place payload so a
  * failure can offer a user-confirmed retry of the same place.
- * Pure Java so the ownership rules are host-testable.
+ * In-flight saves are also tracked per place (#696), so a detail
+ * restored by rotation for a place still being saved can show
+ * saving instead of offering a second write, while other places
+ * stay saveable. Pure Java so the ownership rules are
+ * host-testable.
  */
 final class PlaceSaveMailbox<T> {
     /** Returns true when this page took the outcome. */
@@ -32,14 +38,23 @@ final class PlaceSaveMailbox<T> {
         final String placeName;
         final boolean success;
         final boolean inserted;
+        /** Place identity, so an open detail for the same place
+         *  can recognise its own save's outcome (#696). */
+        final String placeId;
 
         Outcome(String account, T payload, String placeName,
                 boolean success, boolean inserted) {
+            this(account, payload, placeName, success, inserted, null);
+        }
+
+        Outcome(String account, T payload, String placeName,
+                boolean success, boolean inserted, String placeId) {
             this.account = account;
             this.payload = payload;
             this.placeName = placeName;
             this.success = success;
             this.inserted = inserted;
+            this.placeId = placeId;
         }
     }
 
@@ -47,11 +62,24 @@ final class PlaceSaveMailbox<T> {
     private final ArrayDeque<Outcome<T>> held = new ArrayDeque<>();
     private String inFlightAccount;
     private int inFlightCount;
+    /** In-flight saves by account + place (#696). */
+    private final Map<String, Integer> inFlightPlaces = new HashMap<>();
+
+    private static String placeKey(String account, String placeId) {
+        return account + "\0" + placeId;
+    }
 
     /** A save the user confirmed started for {@code account}. */
     synchronized void begin(String account) {
+        begin(account, null);
+    }
+
+    /** A save of one place started (#696). */
+    synchronized void begin(String account, String placeId) {
         inFlightAccount = account;
         inFlightCount++;
+        if (account != null && placeId != null)
+            inFlightPlaces.merge(placeKey(account, placeId), 1, Integer::sum);
     }
 
     /** Whether that account has an accepted save still settling. */
@@ -61,13 +89,37 @@ final class PlaceSaveMailbox<T> {
     }
 
     /**
+     * Whether this place's accepted save is still settling for
+     * {@code account} (#696): its restored detail shows saving
+     * and must not offer a second write; other places are free.
+     */
+    synchronized boolean inFlight(String account, String placeId) {
+        return account != null && placeId != null
+            && inFlightPlaces.getOrDefault(placeKey(account, placeId), 0) > 0;
+    }
+
+    /**
      * The detail stayed open and handled the result itself: clear
      * one in-flight save, hold nothing.
      */
     synchronized void settle(String account) {
+        settle(account, null);
+    }
+
+    /** The detail handled this place's result itself (#696). */
+    synchronized void settle(String account, String placeId) {
         if (inFlightCount > 0 && account != null
                 && account.equals(inFlightAccount))
             inFlightCount--;
+        clearPlace(account, placeId);
+    }
+
+    private void clearPlace(String account, String placeId) {
+        if (account == null || placeId == null) return;
+        String key = placeKey(account, placeId);
+        int left = inFlightPlaces.getOrDefault(key, 0) - 1;
+        if (left > 0) inFlightPlaces.put(key, left);
+        else inFlightPlaces.remove(key);
     }
 
     /** A page is showing: deliver held outcomes it accepts, once. */
@@ -103,6 +155,7 @@ final class PlaceSaveMailbox<T> {
             if (inFlightCount > 0
                     && outcome.account.equals(inFlightAccount))
                 inFlightCount--;
+            clearPlace(outcome.account, outcome.placeId);
             target = listener;
         }
         if (target == null || !target.onOutcome(outcome)) {

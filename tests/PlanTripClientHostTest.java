@@ -188,6 +188,7 @@ final class PlanTripClientHostTest {
         status429RecoversOnOriginalReceipt();
         explicitTerminalCodeOn429IsTerminal();
         awaiting202RetryAfterIsHonoured();
+        recreationDuring202WaitKeepsRetryAfter();
         firstAccepted202RetryAfterPacesFirstPoll();
         gateway503HttpDateRetryAfterIsHonoured();
         gatewayTransientWithoutErrorBodyRecovers(502);
@@ -199,6 +200,8 @@ final class PlanTripClientHostTest {
         truncated202WaitingBodyRecoversOnOriginalReceipt(true);
         accepted202WithNonconformingBodyPollsOriginalReceipt();
         startedProgressSurvivesNonconforming202Body();
+        stalled202BodyKeepsRetryAfter(true);
+        stalled202BodyKeepsRetryAfter(false);
         truncated200DraftBodyIsTerminal();
         latin1Terminal200IsInvalidReplyNotTransient();
         terminalStatusIsNotRetried(410);
@@ -443,6 +446,72 @@ final class PlanTripClientHostTest {
             long gapMs = (secondGetAt.get() - firstGetAt.get()) / 1_000_000L;
             check(gapMs >= 3_500,
                 "202 Retry-After is honoured before repolling, gap was " + gapMs + " ms");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #703: the first status GET answers a complete 202 with
+     *  Retry-After: 3; rotating during that wait recreates the page,
+     *  which resumes the same ticket. The recreated owner must wait
+     *  out the remainder of that hint instead of querying at once --
+     *  one POST, two GETs, same receipt, draft still delivered. */
+    private static void recreationDuring202WaitKeepsRetryAfter()
+            throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        AtomicReference<Long> firstGetAt = new AtomicReference<>();
+        AtomicReference<Long> secondGetAt = new AtomicReference<>();
+        CountDownLatch firstGet = new CountDownLatch(1);
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else if (gets.incrementAndGet() == 1) {
+                firstGetAt.set(System.nanoTime());
+                firstGet.countDown();
+                exchange.getResponseHeaders().set("Retry-After", "3");
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                secondGetAt.set(System.nanoTime());
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            AsyncPlanTrip trip = new AsyncPlanTrip(twoStops(), "慢慢逛");
+            PlanTripClient client = new PlanTripClient(endpoint(server), true);
+            AtomicBoolean firstPageAlive = new AtomicBoolean(true);
+            AtomicReference<Throwable> firstPageFailure = new AtomicReference<>();
+            Thread firstPage = new Thread(() -> {
+                try {
+                    trip.await(client, firstPageAlive::get, stage -> { });
+                } catch (Throwable failure) {
+                    firstPageFailure.set(failure);
+                }
+            });
+            firstPage.start();
+            check(firstGet.await(10, TimeUnit.SECONDS),
+                "issue 703: first status GET went out");
+            Thread.sleep(250);
+            // Rotation: the old page is destroyed, the new page resumes
+            // the same ticket 250 ms into the 3 s wait.
+            firstPageAlive.set(false);
+            var draft = trip.await(client, () -> true, stage -> { });
+            firstPage.join(10_000);
+            check(firstPageFailure.get() == null,
+                "issue 703: destroyed page ends quietly, got "
+                    + firstPageFailure.get());
+            check(posts.get() == 1 && gets.get() == 2,
+                "issue 703: recreation polls the same receipt once more, "
+                    + "POST once, got POST " + posts.get()
+                    + " GET " + gets.get());
+            check(draft != null && draft.route().stops().size() == 2,
+                "issue 703: recreated page still receives the draft");
+            long gapMs = (secondGetAt.get() - firstGetAt.get()) / 1_000_000L;
+            check(gapMs >= 2_500,
+                "issue 703: recreated page waits out the 202 Retry-After "
+                    + "remainder, gap was " + gapMs + " ms");
         } finally {
             server.stop(0);
         }
@@ -1737,6 +1806,79 @@ final class PlanTripClientHostTest {
     }
 
     private interface Handler { void handle(HttpExchange exchange) throws Exception; }
+
+
+    /** Issue #697: a 202 already arrived with Retry-After: 9, but its
+     *  waiting body stalls past the 6 s read timeout. The hint was
+     *  read from the headers, yet the body-read IOException dropped
+     *  it: on the submit POST the first status GET went out at once
+     *  (~6 s after the headers), and on a status GET the next poll
+     *  used the default pause (~8 s). The next query on the same
+     *  receipt must wait out the advertised hint measured from the
+     *  202 headers, and the POST is never resent. */
+    private static void stalled202BodyKeepsRetryAfter(boolean submitSide)
+            throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        AtomicReference<String> submittedReceipt = new AtomicReference<>();
+        AtomicReference<String> polledReceipt = new AtomicReference<>();
+        AtomicReference<Long> hintedAt = new AtomicReference<>();
+        AtomicReference<Long> nextGetAt = new AtomicReference<>();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            boolean post = "POST".equals(exchange.getRequestMethod());
+            if (post) {
+                posts.incrementAndGet();
+                submittedReceipt.set(
+                    exchange.getRequestHeaders().getFirst("Authorization"));
+                if (!submitSide) {
+                    reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+                    return;
+                }
+            } else if (gets.incrementAndGet() == 1 && !submitSide) {
+                polledReceipt.set(
+                    exchange.getRequestHeaders().getFirst("Authorization"));
+            } else {
+                polledReceipt.set(
+                    exchange.getRequestHeaders().getFirst("Authorization"));
+                nextGetAt.set(System.nanoTime());
+                reply(exchange, 200, roadDraft());
+                return;
+            }
+            // The hinted 202: headers plus one body byte, then stall
+            // past the client's 6 s read timeout.
+            hintedAt.set(System.nanoTime());
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("Retry-After", "9");
+            exchange.sendResponseHeaders(202, 64);
+            exchange.getResponseBody().write('{');
+            exchange.getResponseBody().flush();
+            Thread.sleep(8_000);
+            exchange.close();
+        });
+        try {
+            var draft = new AsyncPlanTrip(twoStops(), "慢慢逛")
+                .await(new PlanTripClient(endpoint(server), true),
+                    () -> true, stage -> { });
+            String side = submitSide ? "submit" : "poll";
+            check(posts.get() == 1,
+                "issue 697 " + side + ": stalled 202 body does not resend the POST");
+            check(gets.get() == (submitSide ? 1 : 2),
+                "issue 697 " + side + ": same receipt queried once more, got "
+                    + gets.get());
+            check(submittedReceipt.get() != null
+                    && submittedReceipt.get().equals(polledReceipt.get()),
+                "issue 697 " + side + ": the next query uses the submitted receipt");
+            check(draft.route().stops().size() == 2,
+                "issue 697 " + side + ": draft recovered after the stalled 202 body");
+            long gapMs = (nextGetAt.get() - hintedAt.get()) / 1_000_000L;
+            check(gapMs >= 8_700,
+                "issue 697 " + side + ": Retry-After: 9 survives the stalled "
+                    + "202 body, gap was " + gapMs + " ms");
+        } finally {
+            server.stop(0);
+        }
+    }
 
     private static HttpServer server(Handler handler) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

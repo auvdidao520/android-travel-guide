@@ -169,6 +169,22 @@ final class ItineraryDays {
         return candidate;
     }
 
+    /**
+     * Default name for a new day (#721): the smallest 第 N 天 no
+     * existing day already uses. Count+1 collided after an empty
+     * middle day was removed (第 1/3 天 plus a new 第 3 天), leaving
+     * two different days under one switcher label. A handwritten
+     * 第 N 天 is avoided the same way and never renamed.
+     */
+    String defaultName() {
+        Set<String> used = new HashSet<>();
+        for (Day day : days) used.add(day.name);
+        for (int number = 1; ; number++) {
+            String candidate = "第 " + number + " 天";
+            if (!used.contains(candidate)) return candidate;
+        }
+    }
+
     ItineraryDays add(String name, LocalDate date, ItineraryRoute route) {
         List<Day> next = new ArrayList<>(days);
         next.add(new Day(name, date, Collections.emptyList()));
