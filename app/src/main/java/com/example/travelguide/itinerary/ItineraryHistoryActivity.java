@@ -107,7 +107,9 @@ public final class ItineraryHistoryActivity extends Activity {
     // Visible-record anchor restored from saved state (#488): the
     // first render with entries scrolls back to that record (or its
     // nearest surviving neighbour), then the anchor is consumed.
-    // Same-instance re-renders keep using the parked scroll offset.
+    // A same-instance refresh captures the same anchor before
+    // rebuilding (#729), so a trip saved above the visible record
+    // does not shift the viewport to a different record.
     private HistoryScrollAnchor restoredAnchor = HistoryScrollAnchor.none();
     private final List<View> rowViews = new ArrayList<>();
     private final List<Long> rowIds = new ArrayList<>();
@@ -349,31 +351,29 @@ public final class ItineraryHistoryActivity extends Activity {
      */
     private void render(List<DeviceItineraryStore.Entry> entries, String empty, int older) {
         int parkedY = scrollView == null ? 0 : scrollView.getScrollY();
+        // Capture the visible record before rebuilding (#729): a
+        // refresh after a new trip was saved above it must land back
+        // on that record at its old viewport offset, not on whatever
+        // record now sits at the old pixel coordinate. A recreated
+        // instance's restored anchor (#488) is the same capture.
+        // Parked at the very top there is nothing to preserve: the
+        // newly saved trip stays first in view.
+        boolean restored = restoredAnchor.isActive();
+        HistoryScrollAnchor anchor = captureAnchor();
         renderContent(entries, empty, older);
         if (scrollView == null) return;
-        if (parkedY > 0) {
-            scrollView.getViewTreeObserver().addOnGlobalLayoutListener(
-                new ViewTreeObserver.OnGlobalLayoutListener() {
-                    @Override public void onGlobalLayout() {
-                        scrollView.getViewTreeObserver().removeOnGlobalLayoutListener(this);
-                        scrollView.scrollTo(0, parkedY);
-                    }
-                });
-            return;
-        }
-        // Recreated instance (#488): the new ScrollView starts at the
-        // top even though the expanded range was restored. Scroll to
-        // the record that was visible, at its old viewport offset;
-        // the already loaded pages are not re-paged.
         if (entries != null && entries.isEmpty())
             restoredAnchor = HistoryScrollAnchor.none();
-        if (restoredAnchor.isActive() && entries != null && !entries.isEmpty()) {
-            int target = restoredAnchor.resolveIndex(rowIds);
-            int offset = restoredAnchor.offset;
-            // Consumed in the layout listener below, so rotating
-            // again before layout re-saves this same anchor.
+        if ((restored || parkedY > 0) && anchor.isActive()
+                && entries != null && !entries.isEmpty()) {
+            int target = anchor.resolveIndex(rowIds);
+            int offset = anchor.offset;
             if (target >= 0 && target < rowViews.size()) {
                 View row = rowViews.get(target);
+                // Held until layout applies it, so rotating (or
+                // re-rendering) before layout re-saves this anchor
+                // instead of capturing the not-yet-scrolled list.
+                restoredAnchor = anchor;
                 scrollView.getViewTreeObserver().addOnGlobalLayoutListener(
                     new ViewTreeObserver.OnGlobalLayoutListener() {
                         @Override public void onGlobalLayout() {
@@ -384,7 +384,17 @@ public final class ItineraryHistoryActivity extends Activity {
                                 Math.max(0, row.getTop() - offset));
                         }
                     });
+                return;
             }
+        }
+        if (parkedY > 0) {
+            scrollView.getViewTreeObserver().addOnGlobalLayoutListener(
+                new ViewTreeObserver.OnGlobalLayoutListener() {
+                    @Override public void onGlobalLayout() {
+                        scrollView.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                        scrollView.scrollTo(0, parkedY);
+                    }
+                });
         }
     }
 
