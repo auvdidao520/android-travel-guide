@@ -253,7 +253,7 @@ public final class ItineraryDaysHostTest {
         var sameDay = RouteEstimate.segments(trip, scheduled);
         check(sameDay.size() == 1 && sameDay.get(0).from() == west
             && sameDay.get(0).to() == longjing
-            && sameDay.get(0).label().equals("西湖 → 龙井村"),
+            && sameDay.get(0).label().equals("1-1. 西湖 → 1-2. 龙井村"),
             "issue 195: only the same-day adjacent leg is offered");
         // Issue #210: the map must accept geometry for exactly the legs
         // the query offers. 西湖 -> 龙井村 are same-day neighbours only
