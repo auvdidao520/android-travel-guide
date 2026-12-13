@@ -14,6 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PLACES = (ROOT / 'app/src/main/java/com/example/travelguide/places/PlacesActivity.java').read_text(encoding='utf-8')
+HISTORY = (ROOT / 'app/src/main/java/com/example/travelguide/places/SearchHistory.java').read_text(encoding='utf-8')
 
 
 def method(signature):
@@ -35,15 +36,21 @@ class SearchFullwidthBlank(unittest.TestCase):
         run = method('private void runSearch(')
         self.assertIn('.strip()', run)
         self.assertLess(run.index('.strip()'), run.index('wantedCity.isEmpty()'))
-        self.assertLess(run.index('.strip()'), run.index('recordSearch(words)'))
+        self.assertLess(run.index('.strip()'),
+                        run.index('recordSearch(wantedCity, words, wantedCategory)'))
 
     def test_history_never_keeps_blank_entries(self):
-        read = method('private List<String> readSearchHistory()')
-        self.assertIn('word.strip().isEmpty()', read)
-        self.assertNotIn('.trim()', read)
+        # Since #723 history entries are city/category/keyword
+        # triples modelled by SearchHistory; the blank rule lives
+        # in its clean(): strip() there means a legacy U+3000-only
+        # entry parses to nothing and a blank field can never form
+        # a complete (recordable) entry.
+        read = method('private List<SearchHistory.Entry> readSearchHistory()')
+        self.assertIn('SearchHistory.parse(raw)', read)
         record = method('private void recordSearch(')
-        self.assertIn('.strip()', record)
-        self.assertNotIn('.trim()', record)
+        self.assertIn('entry.complete()', record)
+        self.assertIn('.strip()', HISTORY)
+        self.assertNotIn('.trim()', HISTORY)
 
 
 if __name__ == '__main__':

@@ -102,6 +102,12 @@ public final class PlacesActivity extends Activity {
      *  so rotation reopens it instead of dropping to the list
      *  (#689); cleared when the user closes the detail. */
     private Place openDetail;
+    // The open detail's dialog, save button and body, so a save
+    // settling after rotation updates this detail instead of only
+    // the list status behind it (#696). Cleared on dismiss.
+    private AlertDialog openDetailAlert;
+    private Button openDetailConfirm;
+    private LinearLayout openDetailBody;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -477,7 +483,7 @@ public final class PlacesActivity extends Activity {
         // Only a search that passed every local check and is about to
         // be submitted earns a recent-search entry (#332): an empty
         // city / missing key / missing consent never sent a request.
-        if (recordHistory && !words.isEmpty()) recordSearch(words);
+        if (recordHistory && !words.isEmpty()) recordSearch(wantedCity, words, wantedCategory);
         status.setText("正在搜索高德地点…");
         results.addView(GlassDetails.skeletonCard(this, "正在搜索高德地点…"), cardParams());
         results.addView(GlassDetails.skeletonCard(this, "正在搜索高德地点…"), cardParams());
@@ -710,6 +716,11 @@ public final class PlacesActivity extends Activity {
         Future<?> openedPhoto = photoQuery;
         alert.setOnDismissListener(d -> {
             if (openedPhoto != null) openedPhoto.cancel(true);
+            if (openDetailAlert == alert) {
+                openDetailAlert = null;
+                openDetailConfirm = null;
+                openDetailBody = null;
+            }
             // A user close stays closed across recreation; the
             // dismiss caused by rotation itself must not clear
             // the detail being restored (#689).
@@ -721,9 +732,21 @@ public final class PlacesActivity extends Activity {
             locate.setEnabled(place.hasCoordinates());
             locate.setOnClickListener(v -> showMap(java.util.Collections.singletonList(place)));
             Button confirm = alert.getButton(AlertDialog.BUTTON_POSITIVE);
-            confirm.setEnabled(!saved && place.hasCoordinates());
+            openDetailAlert = alert;
+            openDetailConfirm = confirm;
+            openDetailBody = detail;
+            // A save of this place submitted before rotation may
+            // still be settling (#696): the restored detail keeps
+            // showing saving and offers no second write; the
+            // original outcome updates this button when it lands.
+            // Other places are unaffected.
+            boolean saving = SAVE_MAILBOX.inFlight(accountId, place.id);
+            if (saving) confirm.setText("保存中…");
+            confirm.setEnabled(!saved && place.hasCoordinates() && !saving);
             confirm.setOnClickListener(v -> {
+                if (SAVE_MAILBOX.inFlight(accountId, place.id)) return;
                 confirm.setEnabled(false);
+                confirm.setText("保存中…");
                 savePlaceMark(place, alert, confirm, detail);
             });
         });
@@ -740,7 +763,7 @@ public final class PlacesActivity extends Activity {
      */
     private void savePlaceMark(Place place, AlertDialog alert,
                                Button confirm, LinearLayout detail) {
-        SAVE_MAILBOX.begin(accountId);
+        SAVE_MAILBOX.begin(accountId, place.id);
         database.submit(() -> {
             boolean success = false;
             boolean inserted = false;
@@ -755,20 +778,22 @@ public final class PlacesActivity extends Activity {
             runOnUiThread(() -> {
                 if (alert != null && alert.isShowing()
                         && !isFinishing() && !isDestroyed()) {
-                    SAVE_MAILBOX.settle(accountId);
+                    SAVE_MAILBOX.settle(accountId, place.id);
                     if (savedOk) {
                         confirm.setText(wasInserted ? "已保存" : "已存在");
                         detail.addView(detailLine(wasInserted
                             ? "已加入本账号标记点。"
                             : "此地点已在本账号的标记点中。"));
                     } else {
+                        confirm.setText("保存标记点");
                         confirm.setEnabled(true);
                         detail.addView(detailLine("保存失败，请重试。"));
                     }
                     return;
                 }
                 SAVE_MAILBOX.publish(new PlaceSaveMailbox.Outcome<>(
-                    accountId, place, place.name, savedOk, wasInserted));
+                    accountId, place, place.name, savedOk, wasInserted,
+                    place.id));
             });
         });
     }
@@ -784,21 +809,47 @@ public final class PlacesActivity extends Activity {
         if (accountId == null || !accountId.equals(outcome.account))
             return false;
         if (status == null || isFinishing() || isDestroyed()) return false;
+        // The same place's detail is open (restored by rotation
+        // while the save settled, #696): its button and result
+        // line are the feedback the user is looking at, so update
+        // them here -- saved on success, retryable on failure --
+        // instead of leaving 「保存中…」/unsaved over a list status
+        // they cannot see. A failure handled in the detail needs
+        // no second retry dialog over it.
+        boolean detailUpdated = openDetail != null
+            && outcome.placeId != null
+            && outcome.placeId.equals(openDetail.id)
+            && openDetailAlert != null && openDetailAlert.isShowing()
+            && openDetailConfirm != null && openDetailBody != null;
         if (outcome.success) {
             status.setText(outcome.inserted
                 ? "已保存标记点：" + outcome.placeName
                 : "此地点已在本账号的标记点中：" + outcome.placeName);
+            if (detailUpdated) {
+                openDetailConfirm.setText(outcome.inserted ? "已保存" : "已存在");
+                openDetailConfirm.setEnabled(false);
+                openDetailBody.addView(detailLine(outcome.inserted
+                    ? "已加入本账号标记点。"
+                    : "此地点已在本账号的标记点中。"));
+            }
             if (saved) loadSaved();
         } else {
             status.setText("保存标记点失败：" + outcome.placeName);
-            new AlertDialog.Builder(this)
-                .setTitle("保存标记点失败")
-                .setMessage("「" + outcome.placeName
-                    + "」没有加入本账号标记点。可重试保存同一地点。")
-                .setNegativeButton("关闭", null)
-                .setPositiveButton("重试保存", (d, w) ->
-                    savePlaceMark(outcome.payload, null, null, null))
-                .show();
+            if (detailUpdated) {
+                openDetailConfirm.setText("保存标记点");
+                openDetailConfirm.setEnabled(
+                    !saved && openDetail.hasCoordinates());
+                openDetailBody.addView(detailLine("保存失败，请重试。"));
+            } else {
+                new AlertDialog.Builder(this)
+                    .setTitle("保存标记点失败")
+                    .setMessage("「" + outcome.placeName
+                        + "」没有加入本账号标记点。可重试保存同一地点。")
+                    .setNegativeButton("关闭", null)
+                    .setPositiveButton("重试保存", (d, w) ->
+                        savePlaceMark(outcome.payload, null, null, null))
+                    .show();
+            }
         }
         return true;
     }
@@ -954,7 +1005,7 @@ public final class PlacesActivity extends Activity {
         LinearLayout historyHead = row();
         historyHead.setGravity(Gravity.CENTER_VERTICAL);
         historyHead.addView(suggestionLabel("最近搜索"), new LinearLayout.LayoutParams(0, -2, 1));
-        List<String> history = readSearchHistory();
+        List<SearchHistory.Entry> history = readSearchHistory();
         if (!history.isEmpty()) {
             Button clear = suggestionChip("清除", () -> {
                 getSharedPreferences(SEARCH_PREFS, MODE_PRIVATE).edit()
@@ -970,16 +1021,20 @@ public final class PlacesActivity extends Activity {
             none.setPadding(0, dp(6), 0, 0);
             suggestions.addView(none);
         } else {
+            // Two per row: an entry names its city and category
+            // (#723), so the same keyword searched elsewhere reads
+            // differently before it is tapped.
             LinearLayout line = null;
             for (int i = 0; i < history.size(); i++) {
-                if (i % 4 == 0) {
+                if (i % 2 == 0) {
                     line = row();
                     LinearLayout.LayoutParams lineSpace = new LinearLayout.LayoutParams(-1, -2);
                     lineSpace.topMargin = dp(8);
                     suggestions.addView(line, lineSpace);
                 }
-                String word = history.get(i);
-                weight(line, suggestionChip(word, () -> { keyword.setText(word); search(); }));
+                SearchHistory.Entry entry = history.get(i);
+                weight(line, suggestionChip(recentLabel(entry),
+                    () -> restoreRecentSearch(entry)));
             }
         }
     }
@@ -1008,28 +1063,64 @@ public final class PlacesActivity extends Activity {
         return chip;
     }
 
-    /** Most recent 8 keywords, newest first, stored only on this device. */
-    private List<String> readSearchHistory() {
-        String raw = getSharedPreferences(SEARCH_PREFS, MODE_PRIVATE)
-            .getString(SEARCH_HISTORY, "");
-        List<String> history = new ArrayList<>();
-        if (raw != null) {
-            for (String word : raw.split("\n")) {
-                if (!word.strip().isEmpty() && history.size() < 8) history.add(word.strip());
+    /**
+     * Tapping a recent search re-runs that search (#723): city,
+     * category and keyword all come back before searching, instead
+     * of sending the keyword under the currently selected city and
+     * category. A legacy keyword-only entry (written before the
+     * whole search was recorded) only fills the keyword box and
+     * says so; it never fires a search under unknown conditions.
+     */
+    private void restoreRecentSearch(SearchHistory.Entry entry) {
+        if (entry.complete()) {
+            try {
+                category = PoiSearch.Category.valueOf(entry.category);
+            } catch (IllegalArgumentException unknownCategory) {
+                fillKeywordOnly(entry);
+                return;
             }
+            city.setText(entry.city);
+            keyword.setText(entry.keyword);
+            search();
+        } else {
+            fillKeywordOnly(entry);
         }
-        return history;
     }
 
-    private void recordSearch(String word) {
-        String clean = word.replace("\n", " ").strip();
-        if (clean.isEmpty()) return;
-        List<String> history = readSearchHistory();
-        history.remove(clean);
-        history.add(0, clean);
-        while (history.size() > 8) history.remove(history.size() - 1);
+    private void fillKeywordOnly(SearchHistory.Entry entry) {
+        keyword.setText(entry.keyword);
+        keyword.setSelection(keyword.getText().length());
+        status.setText("旧记录只有关键词，已填入；确认城市和分类后再搜索。");
+    }
+
+    private String recentLabel(SearchHistory.Entry entry) {
+        if (entry.complete()) {
+            try {
+                return entry.label(
+                    PoiSearch.Category.valueOf(entry.category).label);
+            } catch (IllegalArgumentException unknownCategory) {
+                // Fall through to the keyword-only label below.
+            }
+        }
+        return entry.keyword + "（仅关键词）";
+    }
+
+    /** Most recent 8 searches, newest first, stored only on this device. */
+    private List<SearchHistory.Entry> readSearchHistory() {
+        String raw = getSharedPreferences(SEARCH_PREFS, MODE_PRIVATE)
+            .getString(SEARCH_HISTORY, "");
+        return SearchHistory.parse(raw);
+    }
+
+    private void recordSearch(String wantedCity, String words,
+                              PoiSearch.Category wantedCategory) {
+        SearchHistory.Entry entry = new SearchHistory.Entry(
+            wantedCity, wantedCategory.name(), words);
+        if (!entry.complete()) return;
+        List<SearchHistory.Entry> history =
+            SearchHistory.record(readSearchHistory(), entry);
         SharedPreferences.Editor editor = getSharedPreferences(SEARCH_PREFS, MODE_PRIVATE).edit();
-        editor.putString(SEARCH_HISTORY, String.join("\n", history)).apply();
+        editor.putString(SEARCH_HISTORY, SearchHistory.encode(history)).apply();
     }
 
     private void notice(String title, String message) {

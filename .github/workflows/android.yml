@@ -27,6 +27,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.itinerary.PlannablePlacesHostTest
       - name: Check picker system-back cancel clears unsubmitted checks
         run: python3 tests/test_picker_system_cancel.py
+      - name: Check plan-trip picker opens at one to three stops
+        run: python3 tests/test_plan_trip_picker_one_to_three.py
       - name: Check notebook map entry keeps place plannable
         run: python3 tests/test_saved_place_links.py
       - name: Check single saved map can supplement planner stops
@@ -35,12 +37,18 @@ jobs:
         run: python3 tests/test_saved_map_multiline_name_planner.py
       - name: Check history pages order by original trip date
         run: python3 tests/test_history_order.py
+      - name: Check history refresh keeps visible record after insert above
+        run: python3 tests/test_history_refresh_anchor_insert.py
       - name: Check history card distance follows saved day layout
         run: python3 tests/test_history_card_day_distance.py
+      - name: Check history card summary follows saved day layout
+        run: python3 tests/test_history_card_day_summary.py
       - name: Check history card distance survives visit read failure
         run: python3 tests/test_history_card_visit_read_failure.py
       - name: Check history map camera survives rotation
         run: python3 tests/test_history_map_camera_restore.py
+      - name: Check history map sheet choice survives rotation
+        run: python3 tests/test_history_map_sheet_restore.py
       - name: Check restored history camera survives first road result
         run: python3 tests/test_history_map_restored_camera_road.py
       - name: Check visit read failure keeps day labels and road legs
@@ -67,6 +75,8 @@ jobs:
         run: python3 tests/test_history_refresh_failure_keeps_expanded.py
       - name: Check load-older survives a same-content refresh
         run: python3 tests/test_history_load_older_after_refresh.py
+      - name: Check load-older count failure keeps appended layouts
+        run: python3 tests/test_history_load_older_count_failure_layouts.py
       - name: Check async wait keeps retry text after process death
         run: python3 tests/test_async_retry_draft.py
       - name: Check oversized chunked 202 keeps its status
@@ -184,6 +194,8 @@ jobs:
         run: python3 tests/test_days_selected_day_restore.py
       - name: Check day draft survives a transient load failure page
         run: python3 tests/test_days_draft_survives_load_failure.py
+      - name: Check new day default name never duplicates an existing day
+        run: python3 tests/test_days_default_name_unique.py
       - name: Check day date picker tentative date survives recreation
         run: python3 tests/test_days_date_picker_restore.py
       - name: Check itinerary road geometry registry
@@ -251,6 +263,7 @@ jobs:
             tests/TripMapPreviewHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.TripMapPreviewHostTest
+          python3 tests/test_trip_map_process_restore.py
       - name: Check async draft revision is kept for map editing
         run: |
           json_jar="$(mktemp -d)/json-20240303.jar"
@@ -344,6 +357,14 @@ jobs:
         run: python3 tests/test_hot_search_category.py
       - name: Check full-width blank search inputs follow blank rule
         run: python3 tests/test_search_fullwidth_blank.py
+      - name: Check recent search restores its city and category
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/SearchHistory.java \
+            tests/SearchHistoryHostTest.java
+          java -cp "$classes" com.example.travelguide.places.SearchHistoryHostTest
+          python3 tests/test_recent_search_restore.py
       - name: Check closed-detail photos do not block place search
         run: |
           classes="$(mktemp -d)"
@@ -400,6 +421,8 @@ jobs:
             tests/PlaceSaveMailboxHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlaceSaveMailboxHostTest
           python3 tests/test_place_save_outcome.py
+      - name: Check restored place detail keeps saving state
+        run: python3 tests/test_place_save_rotation_detail.py
       - name: Check undrawn saved pins stay visible and redraw
         run: python3 tests/test_travel_pin_draw_partial.py
       - name: Check late road result keeps the user camera
@@ -470,6 +493,14 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingExport.java \
             tests/PendingExportHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingExportHostTest
+      - name: Check note export picker waits for resumed page
+        run: |
+          python3 tests/test_note_export_background_picker.py
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/NoteExportGate.java \
+            tests/NoteExportGateHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.NoteExportGateHostTest
       - name: Check note export write outcome survives recreation
         run: |
           python3 tests/test_note_export_write_rotation.py
@@ -552,6 +583,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.accounts.PendingGuestAuthHostTest
       - name: Check guest auth wiring across recreation
         run: python3 tests/test_guest_auth_rotation.py
+      - name: Check reopened account page adopts running registration
+        run: python3 tests/test_guest_auth_reopen_after_exit.py
       - name: Check logout outcome survives recreation
         run: |
           classes="$(mktemp -d)"
@@ -561,6 +594,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.accounts.PendingLogoutHostTest
       - name: Check logout wiring across recreation
         run: python3 tests/test_logout_rotation.py
+      - name: Check stale account page cannot fake a logout
+        run: python3 tests/test_stale_account_page_logout.py
       - name: Check nickname save outcome survives recreation
         run: |
           classes="$(mktemp -d)"
@@ -757,6 +792,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.places.PinLabelsHostTest
       - name: Check late notebook launch waits for profile page
         run: python3 tests/test_profile_notes_deferred.py
+      - name: Check different note supersedes earlier notebook launch
+        run: python3 tests/test_profile_notes_different_note_supersedes.py
       - name: Check day date picker covers the model year range
         run: python3 tests/test_days_picker_range.py
       - name: Check history route conflict is not retryable
@@ -813,6 +850,8 @@ jobs:
         run: python3 tests/test_note_list_browsing_anchor_rotation.py
       - name: Check history detail groups stops by saved day
         run: python3 tests/test_history_detail_day_groups.py
+      - name: Check history detail keeps day groups on layout failure
+        run: python3 tests/test_history_detail_day_layout_failure.py
       - name: Check pending notes restore survives second rotation
         run: python3 tests/test_note_list_anchor_pending_restore.py
       - name: Check open place detail survives rotation
@@ -831,5 +870,13 @@ jobs:
         run: python3 tests/test_note_photo_preview_rotation.py
       - name: Check edited leg pending label matches local road query state
         run: python3 tests/test_road_pending_unconfigured.py
+      - name: Check draft leg durations refresh after road query
+        run: python3 tests/test_draft_leg_duration_refresh.py
+      - name: Check history map load timeout offers in-place reload
+        run: python3 tests/test_history_map_load_timeout_retry.py
+      - name: Check avatar replace verifies the committed bytes
+        run: python3 tests/test_avatar_replace_commit_verified.py
+      - name: Check legacy text planner accepts newline preference
+        run: python3 tests/test_legacy_text_planner_newline_preference.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

@@ -34,6 +34,7 @@ public final class ItineraryRouteActivity extends Activity {
     private static final String VISIT_STOP = "route_pending_visit_stop";
     private static final String VISIT_MARK = "route_pending_visit_mark";
     private static final String VISIT_ROUTE = "route_pending_visit_route";
+    private static final String SHEET_COLLAPSED = "route_sheet_collapsed";
     // Visit writes run on one queue shared across recreation (#367):
     // a restored page's replay stays ordered behind the destroyed
     // page's original write, and a later opposite mark behind both,
@@ -159,6 +160,11 @@ public final class ItineraryRouteActivity extends Activity {
         // Reveal is never applied to the sheet itself: its translationY
         // belongs to the drag/snap system.
         int collapsedPx = dp(landscape ? 120 : 196);
+        // Recreation of the same trip keeps the sheet choice the
+        // user last made (#711), re-applied at this orientation's
+        // collapsed offset below -- never the old pixel translation.
+        // A fresh open has no saved state and starts expanded.
+        sheetCollapsed = state != null && state.getBoolean(SHEET_COLLAPSED);
         TravelUi.makeSheetDraggable(sheet, handle,
             (index, offsetPx) -> sheetCollapsed = offsetPx != 0,
             0, collapsedPx);
@@ -173,6 +179,7 @@ public final class ItineraryRouteActivity extends Activity {
                 sheet.setTranslationY(target);
             }
         });
+        sheet.setTranslationY(sheetCollapsed ? collapsedPx : 0);
         LinearLayout body = TravelUi.column(this);
         body.setPadding(0, 0, 0, dp(8));
         status = TravelUi.text(this, "正在读取本机行程…", 13, TravelUi.SECONDARY, false);
@@ -191,7 +198,11 @@ public final class ItineraryRouteActivity extends Activity {
                 queryingLegs.add(key);
                 legWalk.remove(key);
                 legDrive.remove(key);
-                if (route != null && entry != null) render();
+                // A draft holds only the route, no history entry
+                // (#706): its timeline must still show 查询中 and
+                // the queried durations, so any route on screen
+                // re-renders, not only a loaded history trip.
+                if (route != null) render();
             }
             @Override public void onRoadResult(RouteEstimate.Segment segment,
                     RouteEstimate.Mode mode, RouteEstimate.Result result) {
@@ -199,7 +210,7 @@ public final class ItineraryRouteActivity extends Activity {
                 String key = legKey(segment.from(), segment.to());
                 (mode == RouteEstimate.Mode.WALK ? legWalk : legDrive).put(key, result);
                 if (legWalk.containsKey(key) && legDrive.containsKey(key)) queryingLegs.remove(key);
-                if (route != null && entry != null) render();
+                if (route != null) render();
             }
             @Override public void onInvalidate() {
                 map.onInvalidate();
@@ -944,7 +955,8 @@ public final class ItineraryRouteActivity extends Activity {
                 && !saving)
             load(null);
         // onStop invalidated provider durations; repaint legs so they show "—" again.
-        if (route != null && entry != null) render();
+        // Draft routes repaint too (#706), not only history trips.
+        if (route != null) render();
     }
     @Override protected void onPause() { if (map != null) map.pause(); super.onPause(); }
     @Override protected void onStop() {
@@ -952,6 +964,7 @@ public final class ItineraryRouteActivity extends Activity {
         super.onStop();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean(SHEET_COLLAPSED, sheetCollapsed);
         if (pendingVisit != null) {
             state.putString(VISIT_STOP, pendingVisit.stopId);
             state.putBoolean(VISIT_MARK, pendingVisit.mark);

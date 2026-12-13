@@ -51,6 +51,9 @@ public final class AccountActivity extends Activity {
     private long chooserAccount = -1;
     private boolean busy;
     private boolean showingGuest;
+    // First onResume follows onCreate, whose own session read is
+    // already in flight; only later returns need a re-check (#718).
+    private boolean resumedOnce;
     private String enteredKind;
     // Unsaved guest-form state (#215): mode plus non-sensitive inputs,
     // restored after recreation; the password is never kept here.
@@ -183,6 +186,26 @@ public final class AccountActivity extends Activity {
         }
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if (!resumedOnce) {
+            resumedOnce = true;
+            return;
+        }
+        // Another account page may have switched the local session
+        // while this page sat in the back stack (#718): a profile
+        // returning to the foreground re-reads the real session
+        // instead of presenting the old account as current. The
+        // guest form is left alone (its typed fields, password
+        // included, are not ours to redraw away), a busy page's
+        // own callback refreshes, and a retained outcome's
+        // delivery refreshes the recreated page. An unsaved
+        // nickname draft survives the re-render for the same
+        // account and is refused for a different one (#345).
+        if (busy || showingGuest || !"profile".equals(enteredKind)) return;
+        enqueue(() -> {}, null);
+    }
+
     /** Show the retained guest-auth outcome exactly once (#602). */
     private void deliverGuestAuth() {
         PendingGuestAuth pending = attachedGuestAuth;
@@ -307,11 +330,18 @@ public final class AccountActivity extends Activity {
         if (isFinishing() && retainedAvatarSave == attachedAvatarSave)
             retainedAvatarSave = null;
         // Same for the guest-auth outcome (#602): it stays retained
-        // for the recreated instance; leaving for good drops it, so
-        // a stale notice cannot pop up on the next visit (whose own
-        // session re-read shows the real state either way).
+        // for the recreated instance. Leaving for good drops only
+        // an outcome that already finished -- the next visit's own
+        // session re-read shows the real state, so no stale notice
+        // pops up. A still-running submitted operation stays
+        // retained (#695): the page reopened at once may read the
+        // not-yet-signed-in state first, and only this outcome can
+        // refresh it to the real session (or show the failure)
+        // when the write lands. It is never re-submitted.
         if (attachedGuestAuth != null) attachedGuestAuth.detach(guestAuthWakeup);
-        if (isFinishing() && retainedGuestAuth == attachedGuestAuth)
+        if (isFinishing() && retainedGuestAuth == attachedGuestAuth
+                && attachedGuestAuth != null
+                && attachedGuestAuth.isFinished())
             retainedGuestAuth = null;
         // Same for the logout outcome (#617): it stays retained
         // for the recreated instance; leaving for good drops it,

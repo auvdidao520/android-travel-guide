@@ -107,7 +107,9 @@ public final class ItineraryHistoryActivity extends Activity {
     // Visible-record anchor restored from saved state (#488): the
     // first render with entries scrolls back to that record (or its
     // nearest surviving neighbour), then the anchor is consumed.
-    // Same-instance re-renders keep using the parked scroll offset.
+    // A same-instance refresh captures the same anchor before
+    // rebuilding (#729), so a trip saved above the visible record
+    // does not shift the viewport to a different record.
     private HistoryScrollAnchor restoredAnchor = HistoryScrollAnchor.none();
     private final List<View> rowViews = new ArrayList<>();
     private final List<Long> rowIds = new ArrayList<>();
@@ -349,31 +351,29 @@ public final class ItineraryHistoryActivity extends Activity {
      */
     private void render(List<DeviceItineraryStore.Entry> entries, String empty, int older) {
         int parkedY = scrollView == null ? 0 : scrollView.getScrollY();
+        // Capture the visible record before rebuilding (#729): a
+        // refresh after a new trip was saved above it must land back
+        // on that record at its old viewport offset, not on whatever
+        // record now sits at the old pixel coordinate. A recreated
+        // instance's restored anchor (#488) is the same capture.
+        // Parked at the very top there is nothing to preserve: the
+        // newly saved trip stays first in view.
+        boolean restored = restoredAnchor.isActive();
+        HistoryScrollAnchor anchor = captureAnchor();
         renderContent(entries, empty, older);
         if (scrollView == null) return;
-        if (parkedY > 0) {
-            scrollView.getViewTreeObserver().addOnGlobalLayoutListener(
-                new ViewTreeObserver.OnGlobalLayoutListener() {
-                    @Override public void onGlobalLayout() {
-                        scrollView.getViewTreeObserver().removeOnGlobalLayoutListener(this);
-                        scrollView.scrollTo(0, parkedY);
-                    }
-                });
-            return;
-        }
-        // Recreated instance (#488): the new ScrollView starts at the
-        // top even though the expanded range was restored. Scroll to
-        // the record that was visible, at its old viewport offset;
-        // the already loaded pages are not re-paged.
         if (entries != null && entries.isEmpty())
             restoredAnchor = HistoryScrollAnchor.none();
-        if (restoredAnchor.isActive() && entries != null && !entries.isEmpty()) {
-            int target = restoredAnchor.resolveIndex(rowIds);
-            int offset = restoredAnchor.offset;
-            // Consumed in the layout listener below, so rotating
-            // again before layout re-saves this same anchor.
+        if ((restored || parkedY > 0) && anchor.isActive()
+                && entries != null && !entries.isEmpty()) {
+            int target = anchor.resolveIndex(rowIds);
+            int offset = anchor.offset;
             if (target >= 0 && target < rowViews.size()) {
                 View row = rowViews.get(target);
+                // Held until layout applies it, so rotating (or
+                // re-rendering) before layout re-saves this anchor
+                // instead of capturing the not-yet-scrolled list.
+                restoredAnchor = anchor;
                 scrollView.getViewTreeObserver().addOnGlobalLayoutListener(
                     new ViewTreeObserver.OnGlobalLayoutListener() {
                         @Override public void onGlobalLayout() {
@@ -384,7 +384,17 @@ public final class ItineraryHistoryActivity extends Activity {
                                 Math.max(0, row.getTop() - offset));
                         }
                     });
+                return;
             }
+        }
+        if (parkedY > 0) {
+            scrollView.getViewTreeObserver().addOnGlobalLayoutListener(
+                new ViewTreeObserver.OnGlobalLayoutListener() {
+                    @Override public void onGlobalLayout() {
+                        scrollView.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                        scrollView.scrollTo(0, parkedY);
+                    }
+                });
         }
     }
 
@@ -490,20 +500,42 @@ public final class ItineraryHistoryActivity extends Activity {
             headline.setGravity(android.view.Gravity.CENTER_VERTICAL);
             // The stored title is the headline (#368); the stop
             // order is the route summary below it, arrows between
-            // structured stops only (#240).
+            // structured stops only (#240). Both follow the saved
+            // day layout the distance total below sums (#463): the
+            // original order above a day-layout total described two
+            // different routes on one card (#710). An unreadable
+            // layout labels the original order instead.
             java.util.List<String> stopNames = null;
             if (item.route != null) {
                 stopNames = new ArrayList<>();
                 for (ItineraryRoute.Stop stop : item.route.stops()) stopNames.add(stop.name);
             }
+            ItineraryDays cardLayout = dayLayouts.get(item.id);
+            java.util.List<String> dayLabels = new ArrayList<>();
+            java.util.List<java.util.List<String>> dayStopNames = new ArrayList<>();
+            if (cardLayout != null && item.route != null) {
+                for (ItineraryDays.Day day : cardLayout.days) {
+                    dayLabels.add(day.name + (day.date == null ? ""
+                        : " · " + ItineraryDays.dateLabel(day.date)));
+                    java.util.List<String> names = new ArrayList<>();
+                    for (String stopId : day.stopIds)
+                        for (ItineraryRoute.Stop stop : item.route.stops())
+                            if (stop.id.equals(stopId)) names.add(stop.name);
+                    dayStopNames.add(names);
+                }
+            }
+            Boolean cardScheduled = scheduled == null ? null
+                : scheduled.contains(item.id);
             headline.addView(TravelUi.text(this,
-                HistoryDetail.headline(item.title, stopNames),
+                HistoryDetail.cardHeadline(item.title, stopNames,
+                    dayLabels, dayStopNames),
                 17, TravelUi.INK, true), new LinearLayout.LayoutParams(0, -2, 1));
             android.widget.TextView chevron = TravelUi.text(this, "›", 22, TravelUi.SECONDARY, false);
             chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             headline.addView(chevron);
             content.addView(headline);
-            String summary = HistoryDetail.routeSummary(item.title, stopNames);
+            String summary = HistoryDetail.cardSummary(item.title, stopNames,
+                cardScheduled, dayLabels, dayStopNames);
             if (!summary.isEmpty()) {
                 android.widget.TextView chain = TravelUi.text(this, summary,
                     13, TravelUi.BLUE, true);
@@ -659,8 +691,15 @@ public final class ItineraryHistoryActivity extends Activity {
                 } catch (RuntimeException ignored) { /* Keep the page already shown. */ }
             } else try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 page = store.listBefore(cursor);
-                olderRemaining = page.isEmpty() ? 0
-                    : store.countOlderThan(page.get(page.size() - 1));
+                // The count fails alone (#714, as in refresh #449):
+                // the page already read must still get its day
+                // layouts below, so only the remainder goes unknown.
+                try {
+                    olderRemaining = page.isEmpty() ? 0
+                        : store.countOlderThan(page.get(page.size() - 1));
+                } catch (RuntimeException countFailed) {
+                    olderRemaining = -1;
+                }
                 try {
                     layouts = ItineraryDayStore.savedIds(store);
                     olderLayouts = readDayLayouts(store, layouts, page);

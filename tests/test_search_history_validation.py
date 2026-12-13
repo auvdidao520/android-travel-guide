@@ -11,7 +11,7 @@ PLACES = (ROOT / 'app/src/main/java/com/example/travelguide/places/PlacesActivit
 class SearchHistoryValidation(unittest.TestCase):
     def test_history_recorded_after_validation_before_submit(self):
         body = re.search(r'private void runSearch\(.*?\n    }', PLACES, re.S).group(0)
-        record = body.index('recordSearch(words)')
+        record = body.index('recordSearch(wantedCity, words, wantedCategory)')
         self.assertGreater(record, body.index('wantedCity.isEmpty()'))
         self.assertGreater(record, body.index('sdkConsent()'))
         self.assertGreater(record, body.index('hasConfiguredKey'))

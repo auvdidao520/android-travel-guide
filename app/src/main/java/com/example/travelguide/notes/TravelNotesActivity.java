@@ -88,6 +88,15 @@ public final class TravelNotesActivity extends Activity {
     private PendingNoteOpen pendingOpen;
     private String pendingExport;
     private PendingExport preparingExport;
+    // A prepared export (or its failure notice) that finished
+    // while this page was backgrounded (#698): held by the gate
+    // and handed to the system picker exactly once on resume,
+    // instead of launching from the background. While held,
+    // preparingExport and busy stay set.
+    private final NoteExportGate exportGate = new NoteExportGate();
+    private String heldExportToken;
+    private int heldExportGeneration;
+    private boolean heldExportFailed;
     private boolean busy;
     // At most one full-photo preview loading or showing (#344).
     private final PhotoPreviewGate photoPreview = new PhotoPreviewGate();
@@ -304,6 +313,13 @@ public final class TravelNotesActivity extends Activity {
                 toast("导出已中断，请重新点导出游记。");
             }
         }
+        // A preparation failure held while backgrounded, then the
+        // process died (#698): the notice is still owed on resume.
+        if (savedState != null && savedState.getBoolean("heldExportFailed")) {
+            heldExportFailed = true;
+            exportGate.prepared();
+            setBusy(true);
+        }
         // A note-file import was running when recreation hit (#400):
         // receive that one run's outcome here -- success refreshes the
         // list, failure is shown -- instead of dropping both. Never
@@ -358,6 +374,37 @@ public final class TravelNotesActivity extends Activity {
         super.onDestroy();
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        exportGate.resumed();
+        // Back on the note page: a picker (or failure notice) held
+        // while backgrounded may show now, exactly once (#698).
+        if (exportGate.consumeHeldOnResume()) {
+            if (heldExportToken != null) {
+                String token = heldExportToken;
+                int request = heldExportGeneration;
+                heldExportToken = null;
+                preparingExport = null;
+                setBusy(false);
+                if (alive() && generation == request) {
+                    openExportPicker(token);
+                } else {
+                    discardExport(token);
+                    toast("导出已中断，请重新点导出游记。");
+                }
+            } else if (heldExportFailed) {
+                heldExportFailed = false;
+                setBusy(false);
+                toast("无法准备游记，未创建导出文件。");
+            }
+        }
+    }
+
+    @Override protected void onPause() {
+        exportGate.paused();
+        super.onPause();
+    }
+
     @Override protected void onSaveInstanceState(Bundle out) {
         syncFields();
         if (draft != null) out.putBundle("editor", draft.snapshot());
@@ -393,6 +440,7 @@ public final class TravelNotesActivity extends Activity {
             out.putString("pendingOpen", pendingOpen.noteId);
         out.putString("pendingExport", pendingExport);
         if (preparingExport != null) out.putString("preparingExport", preparingExport.noteId);
+        if (heldExportFailed) out.putBoolean("heldExportFailed", true);
         if (attachedNoteImport != null && !attachedNoteImport.isConsumed())
             out.putBoolean("pendingNoteImport", true);
         // The settled pins outcome rides along (#442), so recreation
@@ -1011,6 +1059,17 @@ public final class TravelNotesActivity extends Activity {
                         IO.execute(() -> transfer.discard(token));
                         return;
                     }
+                    // Backgrounded while preparing (#698): hold
+                    // the picker for the next resume, keeping the
+                    // preparing state, instead of launching the
+                    // system save UI from the background. No
+                    // target file exists until the user picks one.
+                    if (exportGate.prepared()
+                            != NoteExportGate.Decision.LAUNCH) {
+                        heldExportToken = token;
+                        heldExportGeneration = request;
+                        return;
+                    }
                     preparingExport = null;
                     setBusy(false);
                     openExportPicker(token);
@@ -1018,6 +1077,14 @@ public final class TravelNotesActivity extends Activity {
             } catch (IOException | RuntimeException e) {
                 runOnUiThread(() -> {
                     preparingExport = null;
+                    if (alive() && generation == request
+                            && exportGate.prepared()
+                                != NoteExportGate.Decision.LAUNCH) {
+                        // Hold the failure notice for resume too
+                        // (#698); busy stays until it is shown.
+                        heldExportFailed = true;
+                        return;
+                    }
                     fail(request, "无法准备游记，未创建导出文件。");
                 });
             }

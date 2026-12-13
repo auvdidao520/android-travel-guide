@@ -132,12 +132,18 @@ public final class ItineraryActivity extends Activity {
         ArrayList<String> labels = offered.labels();
         ArrayList<String> originals = offered.ids() != null ? offered.ids()
             : new ArrayList<>(java.util.Collections.nCopies(options.size(), null));
-        if (options.size() < 3) {
+        // The new plan-trip entry plans 1-3 stops (#728); legacy
+        // entries keep requiring three. Zero chosen never submits.
+        int minStops = PlannerEntry.decide(BuildConfig.OVSA_PLAN_TRIP_URL,
+            BuildConfig.OVSA_MAP_DRAFT_URL,
+            BuildConfig.OVSA_ASYNC_MAP_DRAFT).minStops();
+        if (options.size() < minStops) {
             String reason = plannable.excludedNoCoordinate() > 0
                 ? "当前列表只有 " + options.size() + " 个带坐标、可规划的地点，另有 "
                     + plannable.excludedNoCoordinate()
-                    + " 个地点没有可用坐标，不能排进行程。先搜索或收藏满 3 个带坐标的真实地点。"
-                : "先搜索或收藏 3 个带坐标的真实地点。";
+                    + " 个地点没有可用坐标，不能排进行程。先搜索或收藏满 "
+                    + minStops + " 个带坐标的真实地点。"
+                : "先搜索或收藏 " + minStops + " 个带坐标的真实地点。";
             new AlertDialog.Builder(from).setTitle("还没有可选地点")
                 .setMessage(reason)
                 .setPositiveButton("返回", null)
@@ -156,9 +162,10 @@ public final class ItineraryActivity extends Activity {
         boolean[] checkedRows = new boolean[labels.size()];
         for (int index : chosen) checkedRows[index] = true;
         AlertDialog dialog = new AlertDialog.Builder(from)
-            .setTitle(plannable.excludedNoCoordinate() > 0
-                ? "选择 3 个地点（已隐藏 " + plannable.excludedNoCoordinate() + " 个无坐标地点）"
-                : "选择 3 个地点")
+            .setTitle((minStops < 3 ? "选择 1–3 个地点" : "选择 3 个地点")
+                + (plannable.excludedNoCoordinate() > 0
+                    ? "（已隐藏 " + plannable.excludedNoCoordinate() + " 个无坐标地点）"
+                    : ""))
             .setMultiChoiceItems(labels.toArray(new String[0]), checkedRows,
                     (d, index, checked) -> {
                 AlertDialog shown = (AlertDialog) d;
@@ -169,7 +176,8 @@ public final class ItineraryActivity extends Activity {
                     pickerSelection.clear();
                     for (int kept : chosen) pickerSelection.add(originals.get(kept));
                 }
-                shown.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(chosen.size() == 3);
+                shown.getButton(AlertDialog.BUTTON_POSITIVE)
+                    .setEnabled(chosen.size() >= minStops);
             })
             .setNegativeButton("取消", (d, w) -> {
                 if (pickerSelection != null) pickerSelection.clear();
@@ -193,7 +201,8 @@ public final class ItineraryActivity extends Activity {
             if (pickerSelection != null) pickerSelection.clear();
         });
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(chosen.size() == 3);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            .setEnabled(chosen.size() >= minStops);
     }
 
     // Reuse the existing chat page when there is one; the explicit PLACES
@@ -325,6 +334,16 @@ public final class ItineraryActivity extends Activity {
                 saveOperationId = state.getString(SAVE_OPERATION);
             }
             composer.setText(state.getString(DRAFT, ""));
+            // Process death dropped the in-process map preview
+            // while this session's confirmed draft survived in
+            // saved state (#726): republish its stops so the
+            // travel map shows the same draft, stops-only with
+            // the roads honestly marked unrestored. Rotation in
+            // the same process keeps the drawn roads instead
+            // (restoreConfirmed no-ops then). No new draft
+            // request is sent either way.
+            if (plannedRoute != null && draftRevision != null)
+                TripMapPreview.restoreConfirmed(plannedRoute, draftRevision);
         }
         Object retained = getLastNonConfigurationInstance();
         boolean resumingReceipt = retained instanceof AsyncMapDraft && lastRequest != null
@@ -451,8 +470,18 @@ public final class ItineraryActivity extends Activity {
             composer.setError("未连接行程服务，暂时无法生成行程。");
             return;
         }
-        int limit = PlannerEntry.decide(
-            draftEndpoint, mapDraftEndpoint, BuildConfig.OVSA_ASYNC_MAP_DRAFT).preferenceLimit();
+        PlannerEntry entry = PlannerEntry.decide(
+            draftEndpoint, mapDraftEndpoint, BuildConfig.OVSA_ASYNC_MAP_DRAFT);
+        // Legacy text entry only (#709): a pasted ordinary newline
+        // survives the single-line display and would be rejected
+        // locally after begin() cleared the previous plan, with no
+        // request sent. Normalise it to a space here, in the
+        // composer, before anything is cleared; the wire format,
+        // the 120-char cap below and the newer entries are
+        // unchanged. The composer keeps the original text if a
+        // later check still stops the submit.
+        if (entry == PlannerEntry.TEXT) text = PlannerInput.legacySingleLine(text);
+        int limit = entry.preferenceLimit();
         if (text.length() > limit) {
             composer.setError("偏好最多 " + limit + " 字，请删减后再发送。");
             return;
@@ -529,7 +558,7 @@ public final class ItineraryActivity extends Activity {
         final var selection = selectedRoute;
         if (async && (selection == null || !selection.stops().stream().map(s -> s.id)
                 .collect(java.util.stream.Collectors.toList()).equals(originalIds))) {
-            composer.setError("请先在出行页选择 3 个可定位的真实地点。");
+            composer.setError("请先在出行页选择 1–3 个可定位的真实地点。");
             return;
         }
         if (async) {
