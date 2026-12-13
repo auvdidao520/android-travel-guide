@@ -874,5 +874,7 @@ jobs:
         run: python3 tests/test_history_map_load_timeout_retry.py
       - name: Check avatar replace verifies the committed bytes
         run: python3 tests/test_avatar_replace_commit_verified.py
+      - name: Check legacy text planner accepts newline preference
+        run: python3 tests/test_legacy_text_planner_newline_preference.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
