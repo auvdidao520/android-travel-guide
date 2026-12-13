@@ -28,7 +28,9 @@ jobs:
       - name: Check picker system-back cancel clears unsubmitted checks
         run: python3 tests/test_picker_system_cancel.py
       - name: Check plan-trip picker opens at one to three stops
-        run: python3 tests/test_plan_trip_picker_one_to_three.py
+        run: python3 tests/test_plan_trip_picker_one_to_three.py      - name: Check stage advance reaches the recreated page
+        run: python3 tests/test_stage_reaches_recreated_page.py
+
       - name: Check notebook map entry keeps place plannable
         run: python3 tests/test_saved_place_links.py
       - name: Check single saved map can supplement planner stops
@@ -921,13 +923,15 @@ jobs:
         run: python3 tests/test_avatar_replace_commit_verified.py
       - name: Check legacy text planner accepts newline preference
         run: python3 tests/test_legacy_text_planner_newline_preference.py
-      - name: Check stage advance reaches the recreated page
-        run: python3 tests/test_stage_reaches_recreated_page.py
+      - name: Check edit-trip after chat exit adopts map draft
+        run: python3 tests/test_edit_trip_after_chat_exit.py
       - name: Check legacy wait is never shortened by a stale reply
         run: python3 tests/test_legacy_wait_not_shortened.py
       - name: Check collapsed sheet keeps its handle on stage
         run: python3 tests/test_sheet_collapse_keeps_handle.py
       - name: Check saved pin selection survives missing marker (#794)
         run: python3 tests/test_travel_pin_selected_before_drawn.py
+      - name: Check history refresh keeps expanded page (#806)
+        run: python3 tests/test_history_refresh_keeps_expanded.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
