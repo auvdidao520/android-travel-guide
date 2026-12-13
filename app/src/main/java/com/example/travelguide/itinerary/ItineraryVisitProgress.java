@@ -66,6 +66,24 @@ final class ItineraryVisitProgress {
             this.expectedRoute = expectedRoute;
         }
 
+        enum Outcome {
+            READY(null),
+            FAILED("未能保存到访进度，请重试。"),
+            REJECTED("行程已变更，请从历史行程重新打开。"),
+            UNREADABLE("到访修改已保存，暂时无法核对下一站，请从历史行程重新打开。"),
+            CHANGED("到访修改已保存，但行程已变更，请从历史行程重新打开核对。");
+
+            final String notice;
+            Outcome(String notice) { this.notice = notice; }
+        }
+
+        /** A read failure after commit must not invite a second write (#834). */
+        Outcome outcome(boolean committed, boolean writeFailed, String readRoute) {
+            if (!committed) return writeFailed ? Outcome.FAILED : Outcome.REJECTED;
+            if (readRoute == null) return Outcome.UNREADABLE;
+            return expectedRoute.equals(readRoute) ? Outcome.READY : Outcome.CHANGED;
+        }
+
         /** True when a restored read already shows this write's
          *  outcome, so replaying it would change nothing. Unknown
          *  progress (null) never counts as reflected. */

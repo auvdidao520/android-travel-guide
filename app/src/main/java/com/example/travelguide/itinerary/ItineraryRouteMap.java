@@ -223,7 +223,9 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         modeControls.setVisibility(roads.legCount() > 0 ? View.VISIBLE : View.GONE);
         roadStatus.setVisibility(modeControls.getVisibility());
         if (mapView == null) startMap();
-        if (ready) draw(true);
+        // Updated day labels/legs on the same trip must not refit
+        // a camera the user moved while the visit was being saved.
+        if (ready) draw(!userMovedCamera);
         else roadStatus.setText("高德底图就绪后才会绘制道路。");
     }
 

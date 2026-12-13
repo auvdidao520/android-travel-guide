@@ -38,6 +38,22 @@ class PendingVisitRestore(unittest.TestCase):
         self.assertIn('VISIT_IO.execute', apply_body)
         self.assertIn('setVisited', apply_body)
 
+    def test_visit_refresh_replaces_marks_and_day_order_together(self):
+        body = method('applyVisit')
+        snapshot = body.index('ItineraryDayStore.loadSnapshot(store, id)')
+        self.assertLess(body.index('store.setVisited('), snapshot)
+        self.assertLess(body.index('pendingVisit != pending'), body.index('saving = false;'))
+        self.assertIn('pending.expectedRoute.equals(entry.routeJson)', body)
+        self.assertIn('result.entry.routeJson', body)
+        self.assertNotRegex(body, r'(?m)^\s*route\s*=', 'a new object resets the camera')
+        self.assertIn('visited = result.visited;', body)
+        self.assertIn('result.days.orderedStops(route)', body)
+        self.assertIn('visited = null;', body)
+        self.assertIn('scheduleOrder = null;', body)
+        self.assertIn('outcome != ItineraryVisitProgress.PendingVisit.Outcome.UNREADABLE', body)
+        self.assertIn('if (!routeReplaced) content.addView(controls, controlsSpace);', ROUTE)
+        self.assertIn('if (routeReplaced) return;', method('chooseDirections'))
+
     def test_mark_visit_records_pending_before_writing(self):
         body = method('markVisit')
         self.assertIn('pendingVisit =', body)

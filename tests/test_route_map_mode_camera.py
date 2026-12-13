@@ -31,8 +31,10 @@ class ModeSwitchCamera(unittest.TestCase):
 
     def test_first_show_and_load_still_frame_trip(self):
         show = method(r'void show\(ItineraryRoute next,')
-        self.assertIn('draw(true)', show,
-                      'first show of a trip may frame the whole route')
+        # #834: a new trip resets the gesture, but refreshed day labels
+        # on the same route must not recenter a manually moved camera.
+        self.assertIn('if (route != null && route != next) userMovedCamera = false;', show)
+        self.assertLess(show.index('userMovedCamera = false;'), show.index('draw(!userMovedCamera)'))
         self.assertIn('draw(true);', JAVA.split('setOnMapLoadedListener')[1],
                       'map load may frame the whole route')
 
