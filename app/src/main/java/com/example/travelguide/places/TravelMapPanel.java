@@ -69,6 +69,12 @@ public final class TravelMapPanel extends FrameLayout {
     private static final String PIN_SAVE_ID = "home_pin_save_id";
     private static final String TRIP_CAMERA_USER_MOVED = "home_trip_camera_user_moved";
     private static final String TRIP_BAR_EXPANDED = "home_trip_bar_expanded";
+    // The draft this page is showing (#863): route + revision ride
+    // in saved state so a process reclaimed during external
+    // navigation restores the stops and next-stop entry stops-only
+    // instead of an empty map. Roads stay in-process only.
+    private static final String TRIP_ROUTE = "home_trip_route";
+    private static final String TRIP_REVISION = "home_trip_revision";
     private static final String LOCATE_PENDING = "home_locate_pending";
     private static final String MOVED_SINCE_LOCATE = "home_moved_since_locate";
     private static final String DEVICE_OWNER = "device-local";
@@ -136,6 +142,17 @@ public final class TravelMapPanel extends FrameLayout {
         // the previous panel was showing so drawTrip() redraws the same stops
         // and road lines once the base map loads (#95).
         trip = com.example.travelguide.itinerary.TripMapPreview.retained();
+        if (trip == null && savedState != null
+                && savedState.containsKey(TRIP_ROUTE)) {
+            // The process died (e.g. during external navigation) and
+            // this page came back before any chat (#863): restore
+            // the draft it was showing, stops-only with the roads
+            // honestly marked unrestored, instead of losing the
+            // stops, trip bar and next-stop entry without a word.
+            trip = com.example.travelguide.itinerary.TripMapPreview
+                .restoreSavedTrip(savedState.getString(TRIP_ROUTE),
+                    savedState.getString(TRIP_REVISION));
+        }
         tripPending = trip != null;
         tripCamera = new TripCameraState(trip == null ? null : trip.route(),
             savedState != null && savedState.getBoolean(TRIP_CAMERA_USER_MOVED),
@@ -499,6 +516,22 @@ public final class TravelMapPanel extends FrameLayout {
         }
         state.putBoolean(TRIP_CAMERA_USER_MOVED, tripCamera.userMoved());
         state.putBoolean(TRIP_BAR_EXPANDED, tripBarExpanded);
+        // Save the shown draft for process-death restore (#863),
+        // but never a superseded one: a new selection/plan cleared
+        // the retained trip while this panel was away, and saving
+        // its route would resurrect a draft the user replaced. The
+        // retained trip must still be this same route content.
+        var retainedTrip =
+            com.example.travelguide.itinerary.TripMapPreview.retained();
+        if (trip != null && trip.route() != null
+                && !com.example.travelguide.itinerary.TripMapPreview
+                    .superseded(trip)
+                && retainedTrip != null && retainedTrip.route() != null
+                && retainedTrip.route().toJson()
+                    .equals(trip.route().toJson())) {
+            state.putString(TRIP_ROUTE, trip.route().toJson());
+            state.putString(TRIP_REVISION, trip.draftRevision());
+        }
         boolean locating = pendingLocate.savedPending();
         state.putBoolean(LOCATE_PENDING, locating);
         state.putBoolean(MOVED_SINCE_LOCATE, locating && tripCamera.movedSinceLocate());
