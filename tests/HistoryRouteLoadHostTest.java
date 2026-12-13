@@ -67,7 +67,7 @@ public final class HistoryRouteLoadHostTest {
         // Unknown is not a confirmed conflict: the unsaved draft is
         // held for a re-read, not dropped. Only a confirmed
         // unscheduled same-version record restores it, a confirmed
-        // schedule or a moved version drops it with the notice, and
+        // schedule only allows comparison (#821), and
         // a draft that already landed stays saved either way.
         check("unknown schedule holds same-version draft",
             HistoryRouteLoad.DraftRestore.HOLD_UNKNOWN,
@@ -77,10 +77,26 @@ public final class HistoryRouteLoadHostTest {
             HistoryRouteLoad.DraftRestore.RESTORE,
             HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.UNSCHEDULED,
                 "v1", "v1", "draft"));
-        check("scheduled same-version draft drops",
-            HistoryRouteLoad.DraftRestore.DROP_CONFLICT,
+        check("new layout keeps unsaved order for comparison only",
+            HistoryRouteLoad.DraftRestore.COMPARE_SCHEDULED,
             HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.SCHEDULED,
                 "v1", "v1", "draft"));
+        check("changed route with new layout cannot adopt draft",
+            HistoryRouteLoad.DraftRestore.COMPARE_SCHEDULED,
+            HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.SCHEDULED,
+                "v2", "v1", "draft"));
+        check("no saved layout cannot make mismatched baseline writable",
+            HistoryRouteLoad.DraftRestore.DROP_CONFLICT,
+            HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.UNSCHEDULED,
+                "v2", "v1", "draft"));
+        check("bad draft cannot be compared",
+            HistoryRouteLoad.DraftRestore.DROP_CONFLICT,
+            HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.SCHEDULED,
+                "v1", "v1", "bad", false));
+        check("previous write landed before layout",
+            HistoryRouteLoad.DraftRestore.ALREADY_SAVED,
+            HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.SCHEDULED,
+                "draft", "v1", "draft"));
         check("unknown schedule with moved version is a real conflict",
             HistoryRouteLoad.DraftRestore.DROP_CONFLICT,
             HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.UNKNOWN,

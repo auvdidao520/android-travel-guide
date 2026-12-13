@@ -28,6 +28,9 @@ public final class HistoryRouteSaveHostTest {
         // Someone else changed the route meanwhile: a real conflict.
         equal(HistoryRouteSave.Decision.CONFLICT,
             HistoryRouteSave.decide(false, otherRoute, oldRoute, newRoute));
+        // No current row is read once a saved layout is known (#821).
+        equal(HistoryRouteSave.Decision.READ_ONLY,
+            HistoryRouteSave.decide(true, null, oldRoute, newRoute));
         // A saved day layout freezes the route even if it already matches.
         equal(HistoryRouteSave.Decision.READ_ONLY,
             HistoryRouteSave.decide(true, newRoute, oldRoute, newRoute));

@@ -422,8 +422,13 @@ public final class ItineraryRouteActivity extends Activity {
                         // dropping the edit with a conflict notice.
                         draftHeld = true;
                         break;
+                    case COMPARE_SCHEDULED:
+                        // Keep the original/draft pair for comparison only.
+                        // The map and day order still come from this read.
+                        draftHeld = true;
+                        break;
                     case DROP_CONFLICT:
-                        // The stored record moved on (or froze) since
+                        // The stored record moved on since
                         // the edit was made (#553): never write the
                         // stale draft over it, and say the edit was
                         // not restored instead of silently reverting
@@ -445,7 +450,7 @@ public final class ItineraryRouteActivity extends Activity {
                 else if (draftDropped)
                     status.setText("行程已变更，未保存的修改未恢复。");
                 replayPendingVisit();
-                if (draftHeld && scheduleRereads < 3) {
+                if (draftHeld && unknownSchedule && scheduleRereads < 3) {
                     // Bounded automatic re-read (#614): a transient
                     // schedule fault recovers on its own and the
                     // held draft is then restored or truly judged;
@@ -465,6 +470,7 @@ public final class ItineraryRouteActivity extends Activity {
     private void render() {
         boolean dirty = dirty();
         status.setText(originalDraft != null ? "未保存。可调整顺序，或从本机收藏替换一站。"
+            : comparingDraft() ? "另一页已保存分天安排，本次修改未保存。地图显示已保存的行程。"
             : scheduleUnknown ? HistoryRouteLoad.scheduleMessage(
                 HistoryRouteLoad.Schedule.UNKNOWN)
             : readOnly ? HistoryRouteLoad.scheduleMessage(
@@ -578,7 +584,7 @@ public final class ItineraryRouteActivity extends Activity {
             replace.setEnabled(!saving);
             Button directions = button("路线", v -> chooseDirections(stop));
             directions.setContentDescription("用高德规划到 " + stop.name + " 的路线");
-            directions.setEnabled(!saving);
+            directions.setEnabled(!saving && !comparingDraft());
             // Read-only (saved day layout): directions only, no edit controls.
             Button[] actions = readOnly ? new Button[]{directions}
                 : originalDraft == null
@@ -647,7 +653,9 @@ public final class ItineraryRouteActivity extends Activity {
         nextStop.setVisibility(!dirty && progress != null && progress.next != null
             ? android.view.View.VISIBLE : android.view.View.GONE);
         nextStop.setEnabled(!saving);
-        if (dirty) progressStatus.setText("保存站点改动后可继续记录到访。");
+        if (comparingDraft())
+            progressStatus.setText("未保存的站序：" + ItineraryRoute.parse(pendingDraft).title());
+        else if (dirty) progressStatus.setText("保存站点改动后可继续记录到访。");
         else if (progress == null) progressStatus.setText("暂时无法读取到访进度，请从历史行程重新打开。");
         else {
             String count = "到访进度 " + progress.visited + "/" + entry.route.stops().size();
@@ -750,7 +758,12 @@ public final class ItineraryRouteActivity extends Activity {
         }
     }
 
+    private boolean comparingDraft() {
+        return readOnly && !scheduleUnknown && pendingDraft != null;
+    }
+
     private boolean dirty() {
+        if (comparingDraft()) return true;
         String before = originalDraft != null ? originalDraft.toJson() : entry == null ? null : entry.routeJson;
         return route != null && before != null && !before.equals(route.toJson());
     }
@@ -850,8 +863,9 @@ public final class ItineraryRouteActivity extends Activity {
                         readCurrent = current != null;
                     } catch (RuntimeException ignored) { /* Fall back to the CAS below. */ }
                 }
-                var decision = readCurrent
-                    ? HistoryRouteSave.decide(false, current.routeJson, expected, proposed.toJson())
+                var decision = frozenNow || readCurrent
+                    ? HistoryRouteSave.decide(frozenNow, current == null ? null : current.routeJson,
+                        expected, proposed.toJson())
                     : HistoryRouteSave.Decision.WRITE;
                 if (decision == HistoryRouteSave.Decision.CONFLICT) {
                     // Stored route is neither the baseline nor the
@@ -863,8 +877,13 @@ public final class ItineraryRouteActivity extends Activity {
                     committed = true;
                     updated = current.route == null ? null : current;
                 } else if (decision == HistoryRouteSave.Decision.WRITE) {
-                    committed = store.updateRoute(id, expected, proposed);
-                    if (!committed) {
+                    try {
+                        committed = store.updateRoute(id, expected, proposed);
+                    } catch (RuntimeException refused) {
+                        // The layout trigger can win after the first check (#821).
+                    }
+                    if (!committed) frozenNow = ItineraryDayStore.hasSchedule(store, id);
+                    if (!committed && !frozenNow) {
                         // The write may have landed between the read and
                         // the CAS (the pre-rotation save); re-check once.
                         try {
@@ -913,9 +932,14 @@ public final class ItineraryRouteActivity extends Activity {
                 if (!active()) return;
                 saving = false;
                 if (frozen) {
+                    // Keep the unsaved edit out of the map. Re-read the
+                    // actual saved order through the same path as rotation.
+                    pendingOriginal = expected;
+                    pendingDraft = proposed.toJson();
                     readOnly = true;
                     route = entry.route;
                     render();
+                    load(null);
                 } else if (saved) {
                     entry = result != null ? result : before.withSavedRoute(proposed);
                     route = entry.route;
@@ -944,7 +968,8 @@ public final class ItineraryRouteActivity extends Activity {
             return;
         }
         new AlertDialog.Builder(this).setTitle("离开并放弃未保存的修改？")
-            .setNegativeButton("继续编辑", null).setPositiveButton("放弃修改", (d, w) -> finish()).show();
+            .setNegativeButton(readOnly ? "留在本页" : "继续编辑", null)
+            .setPositiveButton("放弃修改", (d, w) -> finish()).show();
     }
 
     @Override protected void onResume() {
@@ -974,13 +999,13 @@ public final class ItineraryRouteActivity extends Activity {
             state.putString(VISIT_ROUTE, pendingVisit.expectedRoute);
         }
         if (map != null) map.saveMap(state);
-        if (dirty()) {
+        if (dirty() && !comparingDraft()) {
             if (entry != null) state.putString(ORIGINAL, entry.routeJson);
             state.putString(DRAFT, route.toJson());
         } else if (pendingDraft != null) {
             // Recreation again before the record read landed (#553),
-            // or while a same-version draft is held for a schedule
-            // re-read (#614): carry the restore pair through
+            // or during a schedule re-read (#614) or read-only
+            // comparison (#821): carry the original pair through
             // untouched so the next page can still judge it.
             if (pendingOriginal != null) state.putString(ORIGINAL, pendingOriginal);
             state.putString(DRAFT, pendingDraft);
