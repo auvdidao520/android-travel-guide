@@ -243,9 +243,11 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryDays.java \
             app/src/main/java/com/example/travelguide/itinerary/RouteEstimate.java \
-            tests/RouteEstimateHostTest.java
+            tests/RouteEstimateHostTest.java tests/RouteDirectionHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.RouteEstimateHostTest
+          java -cp "$classes:$json_jar" \
+            com.example.travelguide.itinerary.RouteDirectionHostTest
       - name: Check Android route candidates cover requested endpoints
         run: python3 tests/test_android_route_endpoint_coverage.py
       - name: Check trip map preview handoff

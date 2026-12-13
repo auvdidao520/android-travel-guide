@@ -6,6 +6,9 @@ const MAX_POINTS = 20_000;
 // some snap offset is normal. Beyond this the line plainly never reaches
 // the selected endpoint (#562) and must not claim the full duration.
 const MAX_ENDPOINT_OFFSET_M = 1_000;
+// Near-ties can be normal snap offsets. Only contradict the provider when
+// BOTH endpoints are materially closer to the opposite stop (#844).
+const REVERSE_ENDPOINT_ADVANTAGE_M = 25;
 const NUMBER = /^-?\d{1,3}(?:\.\d{1,8})?$/;
 
 function point(text) {
@@ -21,16 +24,23 @@ function same(a, b) {
 
 function metresBetween([lon1, lat1], [lon2, lat2]) {
   const rad = Math.PI / 180;
-  const x = (lon2 - lon1) * rad * Math.cos((lat1 + lat2) / 2 * rad);
-  const y = (lat2 - lat1) * rad;
-  return 6_371_000 * Math.hypot(x, y);
+  const lat = (lat2 - lat1) * rad;
+  const lon = (lon2 - lon1) * rad;
+  const h = Math.sin(lat / 2) ** 2
+    + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(lon / 2) ** 2;
+  return 2 * 6_371_000 * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-/** The drawn line must actually connect the selected endpoints. */
+/** The drawn line must cover the requested endpoints in the requested direction. */
 function reachesEndpoints(line, from, to) {
   const parts = line.geometryParts ?? [line.geometry];
-  return metresBetween(parts[0][0], [from.longitude, from.latitude]) <= MAX_ENDPOINT_OFFSET_M
-    && metresBetween(parts.at(-1).at(-1), [to.longitude, to.latitude]) <= MAX_ENDPOINT_OFFSET_M;
+  const first = parts[0][0], last = parts.at(-1).at(-1);
+  const origin = [from.longitude, from.latitude], destination = [to.longitude, to.latitude];
+  const forwardStart = metresBetween(first, origin), forwardEnd = metresBetween(last, destination);
+  if (forwardStart > MAX_ENDPOINT_OFFSET_M || forwardEnd > MAX_ENDPOINT_OFFSET_M) return false;
+  const reverseStart = metresBetween(first, destination), reverseEnd = metresBetween(last, origin);
+  return !(reverseStart + REVERSE_ENDPOINT_ADVANTAGE_M <= forwardStart
+    && reverseEnd + REVERSE_ENDPOINT_ADVANTAGE_M <= forwardEnd);
 }
 
 function geometry(steps, allowMultipart) {

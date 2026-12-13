@@ -13,7 +13,7 @@ const PACKAGE_FILES = [
   'plan-trip-contract.test.mjs', 'plan-trip-executor.test.mjs',
   'plan-trip-native.test.mjs',
   'plan-trip-receipts.test.mjs', 'plan-trip-reply.test.mjs',
-  'plan-trip-stop.test.mjs', 'plan-trip-worker.test.mjs',
+  'plan-trip-stop.test.mjs', 'plan-trip-worker.test.mjs', 'route-direction-fixtures.json',
 ];
 
 const [destination, extra] = process.argv.slice(2);
