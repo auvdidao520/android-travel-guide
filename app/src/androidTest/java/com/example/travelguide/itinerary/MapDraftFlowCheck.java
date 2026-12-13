@@ -144,9 +144,43 @@ final class MapDraftFlowCheck {
             waitFor(chat, "建议步行 · 约 25 分钟", false);
             waitFor(chat, "提示：先看湖边日落", false);
             require(entries(app).size() == 1, "a new draft does not save itself");
+            test.runOnMainSync(() -> checkDraftEditorRoads(a, b, c));
         } finally {
             test.runOnMainSync(chat::finish);
         }
+    }
+
+    private static void checkDraftEditorRoads(ItineraryRoute.Stop a,
+            ItineraryRoute.Stop b, ItineraryRoute.Stop c) {
+        ItineraryRoute route = ItineraryRoute.ordered(List.of(a, b, c), List.of("A", "B", "C"));
+        RouteEstimate.Result road = new RouteEstimate.Result(420,
+            List.of(List.of(new RouteEstimate.Point(a.latitude, a.longitude),
+                new RouteEstimate.Point(b.latitude, b.longitude))));
+        PlanTripClient.Draft walk = new PlanTripClient.Draft("same-revision", route, List.of(),
+            List.of(new PlanTripClient.Leg("walk", "ready", road),
+                new PlanTripClient.Leg("taxi", "unavailable", null)), List.of());
+        PlanTripClient.Draft drive = new PlanTripClient.Draft("same-revision", route, List.of(),
+            List.of(new PlanTripClient.Leg("taxi", "ready", road),
+                new PlanTripClient.Leg("walk", "pending", null)), List.of());
+        DraftEditorRoads first = DraftEditorRoads.from(walk), second = DraftEditorRoads.from(drive);
+        var ticket = first.offer(route, walk.revision());
+        var other = second.offer(route, drive.revision());
+        require(DraftEditorRoads.receive(other.owner(), ticket.key(), route, walk.revision()) == null,
+            "same route and revision are not authority to take another chat's roads");
+        require(DraftEditorRoads.receive(ticket.owner(), ticket.key(), route.move(0, 1), walk.revision()) == null,
+            "same revision cannot bootstrap a different route");
+        DraftEditorRoads transferred = DraftEditorRoads.receive(ticket.owner(), ticket.key(), route, walk.revision());
+        require(transferred.surviving(route).size() == 1
+            && transferred.surviving(route).get(0).mode() == RouteEstimate.Mode.WALK
+            && transferred.surviving(route).get(0).result().seconds() == 420,
+            "only ready trusted data arrives, in its confirmed mode");
+        require(DraftEditorRoads.receive(ticket.owner(), ticket.key(), route, walk.revision()) == null,
+            "opening the same ticket twice cannot replay roads");
+        require(DraftEditorRoads.receive(other.owner(), other.key(), route, drive.revision())
+                .surviving(route).get(0).mode() == RouteEstimate.Mode.DRIVE,
+            "a conflicting read did not consume or change the other chat's road");
+        require(transferred.afterEdit(route.move(0, 1)) == null,
+            "reversed or no-longer-adjacent legs do not inherit evidence");
     }
 
     private ItineraryActivity recreate(ItineraryActivity old) throws InterruptedException {

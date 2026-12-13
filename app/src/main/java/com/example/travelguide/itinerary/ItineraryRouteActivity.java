@@ -31,6 +31,8 @@ public final class ItineraryRouteActivity extends Activity {
     private static final String ORIGINAL = "route_before_edit";
     private static final String DRAFT = "route_unsaved_edit";
     static final String REVISION = "map_draft_revision";
+    private static final String ROADS_OWNER = "draft_editor_road_owner";
+    private static final String ROADS_TICKET = "draft_editor_road_ticket";
     private static final String VISIT_STOP = "route_pending_visit_stop";
     private static final String VISIT_MARK = "route_pending_visit_mark";
     private static final String VISIT_ROUTE = "route_pending_visit_route";
@@ -75,8 +77,8 @@ public final class ItineraryRouteActivity extends Activity {
     // only (#195). Null when unscheduled, or when a layout exists but
     // could not be read (then no leg is offered rather than cross-day).
     private ItineraryDays scheduleDays;
-    // Provider durations per directed leg (from.id -> to.id), filled only by
-    // ItineraryEstimatePanel queries; absent legs show "—", never an estimate.
+    // Trusted provider durations per directed leg from this draft or
+    // the explicit query panel; absent legs show "—", never an estimate.
     private final Map<String, RouteEstimate.Result> legWalk = new HashMap<>();
     private final Map<String, RouteEstimate.Result> legDrive = new HashMap<>();
     private final Set<String> queryingLegs = new java.util.HashSet<>();
@@ -103,8 +105,16 @@ public final class ItineraryRouteActivity extends Activity {
     }
 
     static Intent editDraft(Activity host, ItineraryRoute draft, String revision) {
-        return new Intent(host, ItineraryRouteActivity.class)
+        return editDraft(host, draft, revision, null);
+    }
+
+    static Intent editDraft(Activity host, ItineraryRoute draft, String revision,
+            DraftEditorRoads evidence) {
+        Intent open = new Intent(host, ItineraryRouteActivity.class)
             .putExtra(DRAFT, draft.toJson()).putExtra(REVISION, revision);
+        DraftEditorRoads.Ticket ticket = evidence == null ? null : evidence.offer(draft, revision);
+        if (ticket != null) open.putExtra(ROADS_OWNER, ticket.owner()).putExtra(ROADS_TICKET, ticket.key());
+        return open;
     }
 
     static ItineraryRoute readDraftResult(Intent result, String expectedRevision) {
@@ -283,7 +293,18 @@ public final class ItineraryRouteActivity extends Activity {
         else {
             ItineraryRoute edited = state == null ? null : ItineraryRoute.parse(state.getString(DRAFT));
             route = edited == null ? originalDraft : edited;
+            DraftEditorRoads evidence = DraftEditorRoads.receive(getIntent().getStringExtra(ROADS_OWNER),
+                getIntent().getStringExtra(ROADS_TICKET), originalDraft, revision);
+            List<DraftEditorRoads.Road> incoming = evidence == null ? List.of() : evidence.surviving(route);
+            for (DraftEditorRoads.Road road : incoming) {
+                String key = legKey(road.segment().from(), road.segment().to());
+                (road.mode() == RouteEstimate.Mode.WALK ? legWalk : legDrive).put(key, road.result());
+            }
             render();
+            // Register the actual legs with the map first; carrying a
+            // confirmed road draws it but cannot start a provider call.
+            for (DraftEditorRoads.Road road : incoming)
+                map.onRoadResult(road.segment(), road.mode(), road.result());
         }
     }
 
