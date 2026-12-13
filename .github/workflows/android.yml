@@ -37,6 +37,8 @@ jobs:
         run: python3 tests/test_history_order.py
       - name: Check history card distance follows saved day layout
         run: python3 tests/test_history_card_day_distance.py
+      - name: Check history card distance survives visit read failure
+        run: python3 tests/test_history_card_visit_read_failure.py
       - name: Check history map camera survives rotation
         run: python3 tests/test_history_map_camera_restore.py
       - name: Check restored history camera survives first road result
