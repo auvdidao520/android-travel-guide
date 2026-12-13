@@ -151,7 +151,14 @@ public final class HistoryDetailHostTest {
         check("grouped chain by day",
             "第 1 天：西湖 → 龙井村\n第 2 天：灵隐寺", grouped.stopChain);
         check("grouped title kept", "杭州三站", grouped.title);
-        check("grouped body untouched", "原始正文", grouped.body);
+        // Issue #702: the snapshot still describes the pre-layout
+        // walk (西湖之后步行去灵隐寺，再去龙井村) while the chain
+        // above groups by day; the body must be labelled as the
+        // original arrangement, not presented as the current
+        // plan. The original text itself is kept verbatim.
+        check("grouped body labelled original",
+            "原始安排（分天调整前的计划，以上方分天分组为准）：\n原始正文",
+            grouped.body);
         HistoryDetail groupedUntitled = HistoryDetail.of(
             " ", "12月3日 09:30", false, "正文", "",
             List.of("西湖", "灵隐寺", "龙井村"), true, false,
@@ -179,6 +186,85 @@ public final class HistoryDetailHostTest {
             throw new AssertionError(
                 "scheduled unreadable caption: " + scheduledNoLayout.caption);
         cases++;
+        // No layout was applied there, so chain and body agree on
+        // the original order and the body needs no label (#702).
+        check("scheduled unreadable body unlabelled", "正文",
+            scheduledNoLayout.body);
+        // Edited and grouped at once: one label covers both, and
+        // an empty snapshot still just states that (#702).
+        HistoryDetail groupedEdited = HistoryDetail.of(
+            "杭州三站", "12月3日 09:30", false,
+            "09:00 西湖，之后步行去灵隐寺", "",
+            List.of("西湖", "龙井村", "灵隐寺"), true, true,
+            List.of("第 1 天", "第 2 天"),
+            List.of(List.of("西湖", "龙井村"), List.of("灵隐寺")));
+        check("grouped edited body labelled once",
+            "原始安排（不随手动编辑与分天调整更新，以上方分天分组为准）："
+                + "\n09:00 西湖，之后步行去灵隐寺",
+            groupedEdited.body);
+        HistoryDetail groupedEmpty = HistoryDetail.of(
+            "杭州三站", "12月3日 09:30", false, "  ", "",
+            List.of("西湖", "灵隐寺"), true, false,
+            List.of("第 1 天", "第 2 天"),
+            List.of(List.of("西湖"), List.of("灵隐寺")));
+        check("grouped empty body stated", "（这份行程没有保存正文。）",
+            groupedEmpty.body);
+
+        // Issue #710: the history list card summarised stops in the
+        // original route order while its straight-line total already
+        // followed the saved day layout (#463), so one card described
+        // two different routes. The card summary must group by the
+        // same layout; an unreadable layout labels the original
+        // order instead of implying it is the current arrangement.
+        check("card summary grouped by day",
+            "第 1 天：西湖 → 龙井村\n第 2 天：灵隐寺",
+            HistoryDetail.cardSummary("杭州三站",
+                List.of("西湖", "灵隐寺", "龙井村"),
+                true,
+                List.of("第 1 天", "第 2 天"),
+                List.of(List.of("西湖", "龙井村"),
+                    List.of("灵隐寺"))));
+        check("card headline schedule order when untitled",
+            "西湖 → 龙井村 → 灵隐寺",
+            HistoryDetail.cardHeadline(" ",
+                List.of("西湖", "灵隐寺", "龙井村"),
+                List.of("第 1 天", "第 2 天"),
+                List.of(List.of("西湖", "龙井村"),
+                    List.of("灵隐寺"))));
+        check("card headline stored title kept",
+            "杭州三站",
+            HistoryDetail.cardHeadline("杭州三站",
+                List.of("西湖", "灵隐寺"),
+                List.of("第 1 天"),
+                List.of(List.of("西湖", "灵隐寺"))));
+        check("card summary scheduled unreadable labelled original",
+            "原始顺序：西湖 → 灵隐寺"
+                + " → 龙井村",
+            HistoryDetail.cardSummary("杭州三站",
+                List.of("西湖", "灵隐寺", "龙井村"),
+                true, List.of(), List.of()));
+        check("card summary unknown labelled original",
+            "原始顺序（分天状态未知）："
+                + "西湖 → 灵隐寺",
+            HistoryDetail.cardSummary("杭州三站",
+                List.of("西湖", "灵隐寺"),
+                null, List.of(), List.of()));
+        check("card summary untitled unreadable label only",
+            "站点为原始顺序",
+            HistoryDetail.cardSummary(" ",
+                List.of("西湖", "灵隐寺"),
+                true, List.of(), List.of()));
+        check("card summary unscheduled plain chain",
+            "西湖 → 灵隐寺",
+            HistoryDetail.cardSummary("杭州三站",
+                List.of("西湖", "灵隐寺"),
+                false, List.of(), List.of()));
+        check("card summary grouped empty day stated",
+            "第 1 天：西湖\n第 2 天：（无站点）",
+            HistoryDetail.cardSummary("杭州三站",
+                List.of("西湖"), true,
+                List.of("第 1 天", "第 2 天"),
+                List.of(List.of("西湖"), List.of())));
 
         // Issue #324: a finished load must not keep saying it is still
         // loading. Failure and missing are distinct terminal states;

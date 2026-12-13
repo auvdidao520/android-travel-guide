@@ -19,13 +19,35 @@ final class RouteEstimate {
     static final Result UNAVAILABLE = new Result(0, Collections.emptyList());
     enum Mode { WALK, DRIVE }
 
-    record Segment(ItineraryRoute.Stop from, ItineraryRoute.Stop to) {
-        String label() { return from.name + " → " + to.name; }
+    /**
+     * One offered leg. {@code fromLabel}/{@code toLabel} are the
+     * map's stop numbers for the endpoints (#725): same-name stops
+     * ("入口 → 入口" twice) must still read as different legs in the
+     * picker, the status line and for screen readers, matching the
+     * numbered pins/timeline. Empty when a caller built the leg
+     * without a route context; the label then falls back to names.
+     * Numbering never changes the endpoints a query sends.
+     */
+    record Segment(ItineraryRoute.Stop from, ItineraryRoute.Stop to,
+            String fromLabel, String toLabel) {
+        Segment(ItineraryRoute.Stop from, ItineraryRoute.Stop to) {
+            this(from, to, "", "");
+        }
+
+        String label() {
+            return numbered(fromLabel, from.name) + " → " + numbered(toLabel, to.name);
+        }
+
+        private static String numbered(String number, String name) {
+            return number == null || number.isEmpty() ? name : number + ". " + name;
+        }
+
         boolean samePoint() { return from.latitude == to.latitude && from.longitude == to.longitude; }
     }
 
     static Segment segment(ItineraryRoute route, int index) {
-        return new Segment(route.stops().get(index), route.stops().get(index + 1));
+        return new Segment(route.stops().get(index), route.stops().get(index + 1),
+            Integer.toString(index + 1), Integer.toString(index + 2));
     }
 
     /**
@@ -41,11 +63,18 @@ final class RouteEstimate {
         }
         java.util.Map<String, ItineraryRoute.Stop> byId = new java.util.HashMap<>();
         for (ItineraryRoute.Stop stop : route.stops()) byId.put(stop.id, stop);
+        // The same numbering the pins and timeline show (#725):
+        // route order for one day, day-within ("1-2") across days.
+        java.util.Map<String, String> numbers =
+            ItineraryDays.stopLabels(route, days, false);
         for (ItineraryDays.Day day : days.days) {
             for (int i = 0; i + 1 < day.stopIds.size(); i++) {
                 ItineraryRoute.Stop from = byId.get(day.stopIds.get(i));
                 ItineraryRoute.Stop to = byId.get(day.stopIds.get(i + 1));
-                if (from != null && to != null) legs.add(new Segment(from, to));
+                if (from != null && to != null)
+                    legs.add(new Segment(from, to,
+                        numbers.getOrDefault(from.id, ""),
+                        numbers.getOrDefault(to.id, "")));
             }
         }
         return Collections.unmodifiableList(legs);
@@ -247,11 +276,19 @@ final class RouteEstimate {
      * {@link #providerResult} can prefer a later complete candidate
      * and otherwise keep just the confirmable duration. No straight
      * line is ever invented to bridge the gap.
+     *
+     * One exception (#722), matching the Node lookup: a zero-length
+     * step whose single point is exactly where its neighbours
+     * already join (A-&gt;B, B-&gt;B, B-&gt;C) leaves no gap, so
+     * that step alone is skipped and the candidate keeps its own
+     * line and duration. A collapsed step anywhere else --
+     * separated, leading, trailing, or joining only one side --
+     * still fails the whole road.
      */
     static <S, P> List<List<Point>> providerGeometry(List<S> steps,
             Function<S, List<P>> stepPoints, Function<P, Point> convert) {
         if (steps == null || steps.isEmpty()) return Collections.emptyList();
-        List<List<Point>> polylines = new ArrayList<>();
+        List<List<Point>> parsed = new ArrayList<>();
         int pointCount = 0;
         for (S step : steps) {
             List<P> points = step == null ? null : stepPoints.apply(step);
@@ -268,10 +305,25 @@ final class RouteEstimate {
                     line.add(point);
                 }
             }
-            if (line.size() <= 1) return Collections.emptyList();
-            polylines.add(Collections.unmodifiableList(line));
+            parsed.add(Collections.unmodifiableList(line));
         }
-        return Collections.unmodifiableList(polylines);
+        List<List<Point>> polylines = new ArrayList<>();
+        for (int i = 0; i < parsed.size(); i++) {
+            List<Point> line = parsed.get(i);
+            if (line.size() > 1) {
+                polylines.add(line);
+                continue;
+            }
+            Point point = line.get(0);
+            List<Point> previous = i > 0 ? parsed.get(i - 1) : null;
+            List<Point> next = i + 1 < parsed.size() ? parsed.get(i + 1) : null;
+            boolean joined = previous != null && next != null
+                && previous.get(previous.size() - 1).equals(point)
+                && next.get(0).equals(point);
+            if (!joined) return Collections.emptyList();
+        }
+        return polylines.isEmpty() ? Collections.emptyList()
+            : Collections.unmodifiableList(polylines);
     }
 
     /** Straight-line metres between saved coordinates; labelled as such, never a road distance. */

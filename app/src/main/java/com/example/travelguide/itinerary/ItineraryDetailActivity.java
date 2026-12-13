@@ -42,6 +42,12 @@ public final class ItineraryDetailActivity extends Activity {
      *  when unscheduled or the layout could not be read. */
     private List<String> dayLabels = List.of();
     private List<List<String>> dayStopNames = List.of();
+    /** The latest refresh read the record but not its day layout
+     *  (#705): the groups on screen are the last read ones (or the
+     *  raw-order fallback when none were ever read) and the page
+     *  offers an in-page retry. Cleared only by a successful
+     *  layout read or a confirmed unscheduled trip. */
+    private boolean dayLayoutStale;
     private long loadGeneration;
     private boolean resumedOnce;
     /** Last successfully read record, kept across a failed refresh (#405). */
@@ -59,6 +65,7 @@ public final class ItineraryDetailActivity extends Activity {
     private static Boolean retainedScheduled;
     private static List<String> retainedDayLabels = List.of();
     private static List<List<String>> retainedDayStopNames = List.of();
+    private static boolean retainedDayLayoutStale;
 
     public static Intent open(Activity host, DeviceItineraryStore.Entry entry,
                               boolean legacy, Boolean scheduled) {
@@ -105,6 +112,7 @@ public final class ItineraryDetailActivity extends Activity {
                 scheduled = retainedScheduled;
                 dayLabels = retainedDayLabels;
                 dayStopNames = retainedDayStopNames;
+                dayLayoutStale = retainedDayLayoutStale;
                 render(lastEntry, false);
             }
             loadDeviceTrip();
@@ -148,6 +156,7 @@ public final class ItineraryDetailActivity extends Activity {
             List<String> loadedDayLabels = List.of();
             List<List<String>> loadedDayStopNames = List.of();
             boolean failed = false;
+            boolean dayLayoutFailed = false;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 found = store.get(id);
                 // The day-schedule state is part of the current
@@ -181,7 +190,12 @@ public final class ItineraryDetailActivity extends Activity {
                         loadedDayStopNames = groups;
                     }
                 } catch (RuntimeException unknown) {
+                    // Only the day layout failed (#705): the record
+                    // itself is fresh, so this is not a whole-page
+                    // failure -- but the empty groups here must not
+                    // replace the ones already on screen.
                     dayScheduled = null;
+                    dayLayoutFailed = true;
                     loadedDayLabels = List.of();
                     loadedDayStopNames = List.of();
                 }
@@ -195,19 +209,30 @@ public final class ItineraryDetailActivity extends Activity {
             List<String> currentDayLabels = loadedDayLabels;
             List<List<String>> currentDayStopNames = loadedDayStopNames;
             boolean loadFailed = failed;
+            boolean layoutFailed = dayLayoutFailed;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || generation != loadGeneration) return;
                 switch (HistoryDetail.refresh(lastEntry != null, entry != null, loadFailed)) {
                     case FRESH -> {
                         scheduled = currentScheduled;
-                        dayLabels = currentDayLabels;
-                        dayStopNames = currentDayStopNames;
+                        // A layout-only failure keeps the groups
+                        // already shown, marked as the last read
+                        // with a retry (#705); a successful layout
+                        // read -- or a confirmed unscheduled trip,
+                        // whose groups are legitimately empty --
+                        // replaces them.
+                        if (!layoutFailed) {
+                            dayLabels = currentDayLabels;
+                            dayStopNames = currentDayStopNames;
+                        }
+                        dayLayoutStale = layoutFailed;
                         lastEntry = entry;
                         retainedId = id;
                         retainedEntry = entry;
                         retainedScheduled = currentScheduled;
-                        retainedDayLabels = currentDayLabels;
-                        retainedDayStopNames = currentDayStopNames;
+                        retainedDayLabels = dayLabels;
+                        retainedDayStopNames = dayStopNames;
+                        retainedDayLayoutStale = dayLayoutStale;
                         render(entry, false);
                     }
                     // Temporary read failure: the record is still
@@ -223,7 +248,9 @@ public final class ItineraryDetailActivity extends Activity {
                             retainedScheduled = null;
                             retainedDayLabels = List.of();
                             retainedDayStopNames = List.of();
+                            retainedDayLayoutStale = false;
                         }
+                        dayLayoutStale = false;
                         render(null, HistoryDetail.LoadState.MISSING);
                     }
                 }
@@ -274,9 +301,12 @@ public final class ItineraryDetailActivity extends Activity {
             entry.demo, entry.snapshot, entry.preferences, stops, scheduled,
             entry.routeEdited(), dayLabels, dayStopNames);
 
-        if (stale) {
+        if (stale || dayLayoutStale) {
             TextView notice = TravelUi.text(this,
-                "暂时未能更新，显示的是上次读取的内容。",
+                stale ? "暂时未能更新，显示的是上次读取的内容。"
+                    : !dayLabels.isEmpty()
+                        ? "分天安排暂时未能更新，显示的是上次读取的分组。"
+                        : "分天状态暂时无法读取，站点为原始顺序。",
                 13, TravelUi.SECONDARY, false);
             notice.setPadding(0, dp(12), 0, 0);
             body.addView(notice);

@@ -94,6 +94,35 @@ public final class ItineraryDaysHostTest {
         check(!two.rename(0, "以前", today.minusDays(1), route).keepsVisited(two, Set.of("A")), "visited date cannot change");
         check(two.rename(0, "之前", today, route).keepsVisited(two, Set.of("A")), "metadata name allowed");
         check(two.removeEmpty(1, route).days.size() == 1, "drop empty day");
+        // Issue #721: days named by the default 第 1/2/3 天, the
+        // empty middle day removed, then a new day added. Naming
+        // the new day by count+1 produced a second 第 3 天, so two
+        // different days shared one switcher label even after
+        // saving and reopening. The default name must be one no
+        // existing day already uses, without renaming any
+        // user-written title.
+        var numbered = original.add("第 2 天", null, route)
+            .add("第 3 天", null, route).move("A", 2, route);
+        var middleRemoved = numbered.removeEmpty(1, route);
+        check(middleRemoved.days.size() == 2
+                && middleRemoved.days.get(1).name.equals("第 3 天"),
+            "issue 721: removing the empty middle day keeps the rest");
+        check(!middleRemoved.defaultName().equals("第 3 天")
+                && !middleRemoved.defaultName().equals("第 1 天"),
+            "issue 721: default name never collides with an existing day");
+        var regrown = middleRemoved.add(middleRemoved.defaultName(), null, route);
+        check(regrown.days.stream().map(day -> day.name).distinct().count() == 3,
+            "issue 721: regrown layout has three distinct day names");
+        check(ItineraryDays.parse(regrown.json(), route).days.stream()
+                .map(day -> day.name).distinct().count() == 3,
+            "issue 721: distinct names survive save and reopen");
+        check(original.defaultName().equals("第 2 天"),
+            "issue 721: plain append still suggests the next number");
+        var handwritten = original.rename(0, "湖边", null, route)
+            .add("第 2 天", null, route);
+        check(!handwritten.defaultName().equals("第 2 天")
+                && handwritten.days.get(0).name.equals("湖边"),
+            "issue 721: a handwritten 第 2 天 is avoided, never renamed");
         // Issue #97: removing an empty day before a visited stop's day only
         // shifts its index; the visited day itself (name/date/stops) is intact.
         var dayAfter = tomorrow.plusDays(1);
@@ -224,7 +253,7 @@ public final class ItineraryDaysHostTest {
         var sameDay = RouteEstimate.segments(trip, scheduled);
         check(sameDay.size() == 1 && sameDay.get(0).from() == west
             && sameDay.get(0).to() == longjing
-            && sameDay.get(0).label().equals("西湖 → 龙井村"),
+            && sameDay.get(0).label().equals("1-1. 西湖 → 1-2. 龙井村"),
             "issue 195: only the same-day adjacent leg is offered");
         // Issue #210: the map must accept geometry for exactly the legs
         // the query offers. 西湖 -> 龙井村 are same-day neighbours only

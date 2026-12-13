@@ -26,12 +26,38 @@ final class RouteEstimateHostTest {
         check(new RouteEstimate.Segment(a, atSamePoint).samePoint(), "duplicate point can skip provider");
         check(!ab.samePoint(), "distinct real coordinates");
 
+        // Issue #725: three stops sharing one name offered two
+        // identical picker rows ("入口 → 入口") that queried different
+        // coordinates. Segment labels carry the map's stop numbers,
+        // so each row names the leg it will actually query.
+        var westGate = new ItineraryRoute.Stop("W", "入口", 120.10, 30.10);
+        var midGate = new ItineraryRoute.Stop("M", "入口", 120.20, 30.20);
+        var eastGate = new ItineraryRoute.Stop("E", "入口", 120.30, 30.30);
+        var gates = ItineraryRoute.ordered(
+            List.of(westGate, midGate, eastGate), List.of("W", "M", "E"));
+        var gateLegs = RouteEstimate.segments(gates, null);
+        check(gateLegs.size() == 2
+                && gateLegs.get(0).label().equals("1. 入口 → 2. 入口")
+                && gateLegs.get(1).label().equals("2. 入口 → 3. 入口"),
+            "issue 725: same-name legs are told apart by stop number");
+        check(gateLegs.get(0).from() == westGate && gateLegs.get(0).to() == midGate
+                && gateLegs.get(1).from() == midGate && gateLegs.get(1).to() == eastGate,
+            "issue 725: numbering does not change the queried endpoints");
+        // Under a saved day layout the numbers are the map's same-day
+        // numbers (day-within), matching the pins and timeline.
+        var gateDays = ItineraryDays.initial(gates).add("第 2 天", null, gates)
+            .move("E", 1, gates);
+        var dayLegs = RouteEstimate.segments(gates, gateDays);
+        check(dayLegs.size() == 1
+                && dayLegs.get(0).label().equals("1-1. 入口 → 1-2. 入口"),
+            "issue 725: day layout keeps same-day stop numbers");
+
         var estimates = new RouteEstimate();
         check(!estimates.pending() && estimates.display().isEmpty(), "no data before an explicit query");
         var first = estimates.begin(ab);
         check(estimates.begin(RouteEstimate.segment(route, 0)) == null, "no duplicate pending query");
         check(estimates.finish(first, WALK, seconds(800)) && estimates.pending(), "one mode independent");
-        check(estimates.display().equals("甲 → 乙\n步行：13 分钟 · 驾车：查询中…"), "seconds rounded into local minutes");
+        check(estimates.display().equals("1. 甲 → 2. 乙\n步行：13 分钟 · 驾车：查询中…"), "seconds rounded into local minutes");
         check(!estimates.finish(first, WALK, seconds(60)), "earlier provider result cannot be overwritten");
 
         var switched = estimates.begin(bc);
@@ -39,7 +65,7 @@ final class RouteEstimateHostTest {
             "issue 221: earlier leg still finishes after a second leg starts");
         check(estimates.finish(switched, DRIVE, RouteEstimate.UNAVAILABLE), "invalid mode duration becomes unavailable");
         check(estimates.finish(switched, WALK, seconds(41)), "sub-minute result retained");
-        check(!estimates.pending() && estimates.display().equals("乙 → 丙\n步行：不到 1 分钟 · 驾车：暂不可用"),
+        check(!estimates.pending() && estimates.display().equals("2. 乙 → 3. 丙\n步行：不到 1 分钟 · 驾车：暂不可用"),
             "provider mode failure does not hide success");
 
         var retry = estimates.begin(bc);
@@ -178,6 +204,54 @@ final class RouteEstimateHostTest {
             "issue 471: an invalid point makes the whole geometry undrawable");
         check(RouteEstimate.providerGeometry(List.of(List.of(one)), Function.identity(), Function.identity()).isEmpty(),
             "one point is not a route; never add itinerary endpoints");
+        // Issue #722: a complete candidate whose steps are
+        // A->B, B->B, B->C. The middle zero-length step's point is
+        // exactly where its neighbours already join, so there is
+        // no road gap: dropping the whole line kept only the
+        // duration, or let a slower complete alternative replace
+        // both line and duration. The Node lookup already keeps
+        // this candidate; Android must too, with its own duration.
+        var joinedSteps = Arrays.asList(List.of(one, two),
+            List.of(two, two), List.of(two, three));
+        check(RouteEstimate.providerGeometry(joinedSteps,
+                Function.identity(), Function.identity())
+                .equals(List.of(List.of(one, two), List.of(two, three))),
+            "issue 722: joined zero-length step is skipped, road kept whole");
+        var joinedFirst = RouteEstimate.providerResult(true, List.of(420L, 600L),
+            Long::longValue,
+            n -> RouteEstimate.providerGeometry(
+                n == 420L ? joinedSteps
+                    : Arrays.asList(List.of(one, two), List.of(two, three)),
+                Function.identity(), Function.identity()), one, three);
+        check(joinedFirst.seconds() == 420
+                && joinedFirst.lines().equals(List.of(List.of(one, two), List.of(two, three))),
+            "issue 722: joined candidate keeps its own duration and line");
+        // Only that exact join may be skipped. A zero-length step
+        // anywhere else is a real gap (#471): separated, leading,
+        // trailing, or joining only one side all stay undrawable,
+        // and no connecting line is invented.
+        check(RouteEstimate.providerGeometry(
+                Arrays.asList(List.of(one, two), List.of(four, four), List.of(four, three)),
+                Function.identity(), Function.identity()).isEmpty(),
+            "issue 722: separated zero-length step still fails the road");
+        check(RouteEstimate.providerGeometry(
+                Arrays.asList(List.of(one, one), List.of(two, three)),
+                Function.identity(), Function.identity()).isEmpty(),
+            "issue 722: leading zero-length step still fails the road");
+        check(RouteEstimate.providerGeometry(
+                Arrays.asList(List.of(one, two), List.of(three, three)),
+                Function.identity(), Function.identity()).isEmpty(),
+            "issue 722: trailing zero-length step still fails the road");
+        check(RouteEstimate.providerGeometry(
+                Arrays.asList(List.of(one, two), List.of(two, two), List.of(four, three)),
+                Function.identity(), Function.identity()).isEmpty(),
+            "issue 722: zero-length step not joining the next step fails");
+        check(RouteEstimate.providerGeometry(
+                Arrays.asList(List.of(one, two), List.of(two, two),
+                    List.of(two, two), List.of(two, three)),
+                Function.identity(), Function.identity())
+                .equals(List.of(List.of(one, two), List.of(two, three))),
+            "issue 722: consecutive joined zero-length steps are skipped");
         check(RouteEstimate.providerGeometry(List.of(Collections.nCopies(20_001, one)),
             Function.identity(), Function.identity()).isEmpty(), "oversized geometry unavailable rather than truncated");
         // Issue #463: with a saved day layout the straight-line total
@@ -216,7 +290,7 @@ final class RouteEstimateHostTest {
             "issue 568: unchanged leg's result still lands");
         check(edited.finish(bcQuery, DRIVE, seconds(600)) && !edited.pending(),
             "issue 568: unchanged leg settles both modes");
-        check(edited.display().contains("乙 → 丙") && edited.display().contains("7 分钟"),
+        check(edited.display().contains("2. 乙 → 3. 丙") && edited.display().contains("7 分钟"),
             "issue 568: status describes the surviving leg, not querying forever");
         // Same endpoints under fresh Stop objects (re-parsed route)
         // are the same leg; moved coordinates are not.

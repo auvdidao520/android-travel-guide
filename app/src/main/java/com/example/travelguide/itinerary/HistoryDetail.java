@@ -114,6 +114,78 @@ public final class HistoryDetail {
         return chain.equals(headline(title, stopNames)) ? "" : chain;
     }
 
+    private static boolean grouped(List<String> dayLabels,
+                                   List<List<String>> dayStopNames) {
+        return dayLabels != null && dayStopNames != null
+            && !dayLabels.isEmpty()
+            && dayLabels.size() == dayStopNames.size();
+    }
+
+    private static List<String> scheduleOrder(List<List<String>> dayStopNames) {
+        List<String> order = new java.util.ArrayList<>();
+        for (List<String> day : dayStopNames)
+            if (day != null) order.addAll(day);
+        return order;
+    }
+
+    private static String groupedChain(List<String> dayLabels,
+                                       List<List<String>> dayStopNames) {
+        StringBuilder chain = new StringBuilder();
+        for (int i = 0; i < dayLabels.size(); i++) {
+            if (i > 0) chain.append('\n');
+            List<String> day = dayStopNames.get(i);
+            chain.append(dayLabels.get(i)).append('：')
+                .append(day == null || day.isEmpty()
+                    ? "（无站点）" : String.join(" → ", day));
+        }
+        return chain.toString();
+    }
+
+    /**
+     * History list card headline (#710): the stored title, or for an
+     * untitled trip the stop chain in saved schedule order when a
+     * day layout was read -- the same layout the card's distance
+     * total below it sums (#463). Without a layout the original
+     * chain stands and {@link #cardSummary} labels it as such.
+     */
+    public static String cardHeadline(String title, List<String> stopNames,
+                                      List<String> dayLabels,
+                                      List<List<String>> dayStopNames) {
+        return headline(title, grouped(dayLabels, dayStopNames)
+            ? scheduleOrder(dayStopNames) : stopNames);
+    }
+
+    /**
+     * History list card stop summary (#710). With a saved day
+     * layout the stops group by day, exactly the arrangement the
+     * card's straight-line total is summed over; the original
+     * route order must not sit unlabelled above that total. A
+     * scheduled trip whose layout could not be read, or whose
+     * schedule state is unknown, keeps the original chain but
+     * labels it as the original order. Unscheduled trips keep the
+     * plain chain. Stored title and stops are never rewritten.
+     *
+     * @param scheduled null when the schedule lookup failed (#225)
+     * @param dayLabels one label per saved day, empty without a layout
+     * @param dayStopNames stop names per saved day, same length
+     */
+    public static String cardSummary(String title, List<String> stopNames,
+                                     Boolean scheduled,
+                                     List<String> dayLabels,
+                                     List<List<String>> dayStopNames) {
+        if (stopNames == null || stopNames.isEmpty()) return "";
+        if (grouped(dayLabels, dayStopNames))
+            return groupedChain(dayLabels, dayStopNames);
+        if (Boolean.FALSE.equals(scheduled))
+            return routeSummary(title, stopNames);
+        String chain = String.join(" → ", stopNames);
+        boolean headlineIsChain = chain.equals(headline(title, stopNames));
+        if (scheduled == null)
+            return headlineIsChain ? "站点为原始顺序 · 分天状态未知"
+                : "原始顺序（分天状态未知）：" + chain;
+        return headlineIsChain ? "站点为原始顺序" : "原始顺序：" + chain;
+    }
+
     /**
      * Date pattern for list/preview labels (#671): trips on the same
      * month, day and time in different years rendered identically,
@@ -173,13 +245,9 @@ public final class HistoryDetail {
                                    boolean routeEdited,
                                    List<String> dayLabels,
                                    List<List<String>> dayStopNames) {
-        boolean grouped = dayLabels != null && dayStopNames != null
-            && !dayLabels.isEmpty()
-            && dayLabels.size() == dayStopNames.size();
-        List<String> scheduleOrder = new java.util.ArrayList<>();
-        if (grouped) for (List<String> day : dayStopNames)
-            if (day != null) scheduleOrder.addAll(day);
-        String name = headline(title, grouped ? scheduleOrder : stopNames);
+        boolean grouped = grouped(dayLabels, dayStopNames);
+        String name = headline(title, grouped
+            ? scheduleOrder(dayStopNames) : stopNames);
         String caption = dateLabel + (demo ? " · 本地示例" : "")
             + (scheduled == null && stopNames != null && !stopNames.isEmpty()
                 ? " · 分天状态暂时无法读取" : "")
@@ -187,24 +255,23 @@ public final class HistoryDetail {
                 && stopNames != null && !stopNames.isEmpty()
                 ? " · 站点为原始顺序" : "");
         boolean hasSnapshot = snapshot != null && !snapshot.trim().isEmpty();
+        // An applied day layout (#702) leaves the snapshot
+        // describing the pre-layout walk while the chain above
+        // groups by day; label it as the original arrangement
+        // like a manual edit (#549) instead of presenting two
+        // different walks as current. Text kept verbatim.
         String body = !hasSnapshot ? "（这份行程没有保存正文。）"
+            : grouped && routeEdited
+                ? "原始安排（不随手动编辑与分天调整更新，以上方分天分组为准）：\n"
+                    + snapshot.trim()
+            : grouped
+                ? "原始安排（分天调整前的计划，以上方分天分组为准）：\n"
+                    + snapshot.trim()
             : routeEdited ? "原始安排（不随手动编辑更新）：\n" + snapshot.trim()
             : snapshot.trim();
         String prefs = preferences == null ? "" : preferences.trim();
-        String chain;
-        if (grouped) {
-            StringBuilder groupedChain = new StringBuilder();
-            for (int i = 0; i < dayLabels.size(); i++) {
-                if (i > 0) groupedChain.append('\n');
-                List<String> day = dayStopNames.get(i);
-                groupedChain.append(dayLabels.get(i)).append('：')
-                    .append(day == null || day.isEmpty()
-                        ? "（无站点）" : String.join(" → ", day));
-            }
-            chain = groupedChain.toString();
-        } else {
-            chain = routeSummary(title, stopNames);
-        }
+        String chain = grouped ? groupedChain(dayLabels, dayStopNames)
+            : routeSummary(title, stopNames);
         boolean hasStops = stopNames != null && !stopNames.isEmpty();
         return new HistoryDetail(name, caption, body, prefs, chain, hasStops, scheduled);
     }
