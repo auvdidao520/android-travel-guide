@@ -4,8 +4,7 @@ try, so a count failure jumped to the outer catch and the older
 trips already read were appended without their layouts -- their
 cards said 「分天状态未知」 although layout and visits were
 readable. The count must fail alone (remainder unknown, -1, as in
-refresh #449) and the layout read must still run for the appended
-page. Source-contract check, mirroring
+refresh #449) and the page must already hold its matching layouts before counting. Source-contract check, mirroring
 test_history_count_failure_keeps_list.py; not a runtime test.
 """
 from pathlib import Path
@@ -24,7 +23,7 @@ def load_older():
 
 
 class LoadOlderCountFailureLayouts(unittest.TestCase):
-    def test_guest_count_failure_is_isolated_from_layout_read(self):
+    def test_guest_count_failure_is_isolated_from_snapshot_read(self):
         load = load_older()
         self.assertRegex(
             load,
@@ -32,10 +31,10 @@ class LoadOlderCountFailureLayouts(unittest.TestCase):
             r': store\.countOlderThan\([^;]+;\s*\}\s*'
             r'catch \(RuntimeException \w+\) \{\s*olderRemaining = -1;',
             'count failure must mark only the remainder unknown (#714)')
-        # The layout read still follows for the appended page.
+        # The appended page and its layouts are acquired together before counting.
         count_at = load.index('countOlderThan')
-        layouts_at = load.index('readDayLayouts(store, layouts, page)')
-        self.assertLess(count_at, layouts_at)
+        layouts_at = load.index('page = store.listHistoryBefore(cursor);')
+        self.assertLess(layouts_at, count_at)
 
 
 if __name__ == '__main__':
