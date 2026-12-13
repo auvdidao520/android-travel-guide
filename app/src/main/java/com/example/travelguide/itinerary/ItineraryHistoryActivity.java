@@ -659,8 +659,15 @@ public final class ItineraryHistoryActivity extends Activity {
                 } catch (RuntimeException ignored) { /* Keep the page already shown. */ }
             } else try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 page = store.listBefore(cursor);
-                olderRemaining = page.isEmpty() ? 0
-                    : store.countOlderThan(page.get(page.size() - 1));
+                // The count fails alone (#714, as in refresh #449):
+                // the page already read must still get its day
+                // layouts below, so only the remainder goes unknown.
+                try {
+                    olderRemaining = page.isEmpty() ? 0
+                        : store.countOlderThan(page.get(page.size() - 1));
+                } catch (RuntimeException countFailed) {
+                    olderRemaining = -1;
+                }
                 try {
                     layouts = ItineraryDayStore.savedIds(store);
                     olderLayouts = readDayLayouts(store, layouts, page);
