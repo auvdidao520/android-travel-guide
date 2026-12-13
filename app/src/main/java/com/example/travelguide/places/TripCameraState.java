@@ -15,10 +15,20 @@ package com.example.travelguide.places;
  * different route resets that protection so the new trip still frames
  * its route. The flag is saved with the map state, so rotation keeps
  * the user's camera for the retained trip too.
+ *
+ * <p>The boolean cannot order a pending locate against gestures:
+ * a fix requested with the crosshair and delivered after the user
+ * dragged elsewhere still pulled the camera back to the blue dot
+ * (issue #699). Every user claim therefore also bumps a sequence
+ * number; a locate snapshots it at request time and may move the
+ * camera only when no claim landed since. A claim from before the
+ * request never blocks it, so tapping the crosshair again still
+ * returns to the current position.
  */
 final class TripCameraState {
     private Object route;
     private boolean userMoved;
+    private int claims;
 
     /** @param route the retained trip's route after recreation, or null */
     TripCameraState(Object route, boolean userMoved) {
@@ -37,6 +47,17 @@ final class TripCameraState {
     /** The user positioned the camera for the current route. */
     void userMovedCamera() {
         userMoved = true;
+        claims++;
+    }
+
+    /** Snapshot of user camera claims, taken when a fix is asked. */
+    int claimSequence() {
+        return claims;
+    }
+
+    /** Whether the user re-framed after {@code snapshot} (#699). */
+    boolean claimedSince(int snapshot) {
+        return claims != snapshot;
     }
 
     // MotionEvent masked-action values, mirrored so this state stays
