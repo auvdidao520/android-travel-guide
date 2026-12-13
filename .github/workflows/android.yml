@@ -683,6 +683,14 @@ jobs:
           java -cp "$classes" com.example.travelguide.notes.NoteListAnchorHostTest
       - name: Check note list anchor wiring
         run: python3 tests/test_note_list_anchor.py
+      - name: Check note editor selection survives rotation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/EditorSelection.java \
+            tests/EditorSelectionHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.EditorSelectionHostTest
+          python3 tests/test_note_editor_selection_rotation.py
       - name: Check note pin read failure keeps retryable entry
         run: python3 tests/test_note_pin_load_failure.py
       - name: Check pin retry cannot strand a submitted note save
