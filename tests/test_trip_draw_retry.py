@@ -84,7 +84,10 @@ class TripOverlayRemovalFailure(unittest.TestCase):
     def test_cleanup_runs_inside_the_protected_draw(self):
         body = draw_trip_body()
         try_at = body.index('try {')
-        cleanup_at = body.index('removeTripOverlays()')
+        # The pre-draw cleanup whose failure aborts the draw; the
+        # no-draft stale-overlay retry (#777) legitimately runs
+        # before the try and is guarded by removeTripOverlays itself.
+        cleanup_at = body.index('if (!removeTripOverlays())')
         self.assertGreater(cleanup_at, try_at,
                            'old-overlay cleanup must be inside the try '
                            'whose catch restores tripPending')
@@ -123,6 +126,37 @@ class TripMarkerRemovalSwallowedBySdk(unittest.TestCase):
         self.assertIn('removed = false', body,
                       'an unremoved marker must fail cleanup so drawTrip '
                       'aborts and retries instead of drawing over it')
+
+
+class SupersededCleanupRetryWithoutDraft(unittest.TestCase):
+    """Issue #777: starting a new plan superseded the old draft, but
+    the first removeTripOverlays() in resumeMap() failed once (one
+    marker remove() threw) and its result was ignored. With trip
+    already null, drawTrip()'s guard returned before any cleanup on
+    every later resume, so the old numbered markers stayed on the
+    map even after the SDK recovered. No current draft must not
+    mean cleanup is done: while stale trip overlays remain tracked,
+    the existing bounded triggers (resume / map-ready / size) must
+    retry removing exactly those overlays."""
+
+    def test_no_draft_still_retries_stale_overlay_cleanup(self):
+        body = draw_trip_body()
+        self.assertIn('if (trip == null)', body,
+                      'drawTrip must handle the no-draft case explicitly '
+                      'instead of returning past stale overlays (#777)')
+        no_draft = body[body.index('if (trip == null)'):]
+        no_draft = no_draft[:no_draft.index('if (!tripPending)')]
+        self.assertIn('tripMarkers.isEmpty()', no_draft)
+        self.assertIn('tripLines.isEmpty()', no_draft)
+        self.assertIn('removeTripOverlays();', no_draft,
+                      'stale overlays with no current draft must be '
+                      'retried on the bounded draw triggers (#777)')
+
+    def test_size_trigger_also_retries_stale_cleanup(self):
+        size = re.search(r'protected void onSizeChanged\(int w,int h,int oldw,int oldh\) \{.*?\n    \}\n',
+                         PANEL, re.S).group(0)
+        self.assertIn('trip == null', size)
+        self.assertIn('post(this::drawTrip)', size)
 
 
 if __name__ == '__main__':
