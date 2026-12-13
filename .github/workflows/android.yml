@@ -823,5 +823,7 @@ jobs:
           python3 tests/test_places_list_browsing_anchor_rotation.py
       - name: Check day date picker reseeds past system year cap
         run: python3 tests/test_day_date_picker_reseed.py
+      - name: Check note photo preview survives rotation
+        run: python3 tests/test_note_photo_preview_rotation.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
