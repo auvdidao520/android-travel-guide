@@ -37,6 +37,21 @@ class HistoryResumeAdoptsTransfer(unittest.TestCase):
         self.assertLess(on_resume.index('TRANSFER.activeToken()'),
                         on_resume.index('TRANSFER.attach('))
 
+    def test_prepared_picker_also_waits_for_transfer_and_wakes_on_settlement(self):
+        # #804: HistoryExportGateHostTest covers ordering. Both the
+        # background preparation callback and resume must use that gate;
+        # settlement in the foreground needs no second resume.
+        resume = ACTIVITY[ACTIVITY.index('protected void onResume('):
+                          ACTIVITY.index('protected void onPause(')]
+        self.assertLess(resume.index('TRANSFER.attach('), resume.index('showPreparedExport();'))
+        self.assertIn('showPreparedExport();', method('prepareExport'))
+        self.assertEqual(1, ACTIVITY.count('launchExportPicker();'))
+        show = method('showPreparedExport')
+        self.assertLess(show.index('TRANSFER.inFlight()'), show.index('launchExportPicker();'))
+        settled = ACTIVITY[ACTIVITY.index('void onSettled('):ACTIVITY.index('private boolean legacy')]
+        self.assertLess(settled.index('releaseAdoptedTransfer(token)'),
+                        settled.index('showPreparedExport();'))
+
     def test_entries_still_check_busy_and_outcome_releases(self):
         self.assertIn('if (legacy || importingOrExporting || pendingExport != null) return;',
                       method('chooseImport'))
