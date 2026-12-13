@@ -74,8 +74,9 @@ final class PlanTripClient {
      * capability minted by {@link AsyncPlanTrip} before submission so the
      * same receipt can be polled across Activity recreation (#125).
      *
-     * <p>Returns a confirmed {@link Submission} when the server
-     * accepted (202), carrying that reply's Retry-After hint so the
+     * <p>A replay of the same receipt can already carry a completed
+     * draft (200, #788), validated exactly like a status reply. A
+     * pending acceptance (202) carries its Retry-After hint so the
      * first status query waits as advertised (#662), not only later
      * polls (#456), even if the waiting body does not match the
      * strict shape (#661): the receipt is then polled, never
@@ -96,11 +97,7 @@ final class PlanTripClient {
      * waiting body then stalls (#697): the submission is confirmed
      * and the remaining Retry-After paces the first query.
      */
-    /** Submit outcome: confirmed acceptance plus its Retry-After
-     *  pacing for the first poll (0 = no usable hint), or
-     *  unconfirmed -- the receipt may still exist and is asked
-     *  directly (#124). */
-    record Submission(boolean confirmed, int retryAfterMs) {}
+    record Submission(boolean confirmed, int retryAfterMs, Draft draft) {}
 
     Submission submit(ItineraryRoute route, String goal, String authorization, long deadline,
             Consumer<String> progress) throws IOException {
@@ -116,7 +113,7 @@ final class PlanTripClient {
         }
         try {
             Reply accepted = call(submit,authorization,request,deadline,progress);
-            return new Submission(true, accepted.retryAfterMs);
+            return new Submission(true, accepted.retryAfterMs, accepted.draftFor(route));
         } catch (OvsaClient.Failure explicitRejection) {
             // A bare gateway 502/503/504 (no explicit {"error":...}
             // body) does not prove the backend refused: it may have
@@ -131,7 +128,7 @@ final class PlanTripClient {
                         || explicitRejection.status == 504)) {
                 if (System.nanoTime() >= deadline)
                     throw new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT,0);
-                return new Submission(false, 0);
+                return new Submission(false, 0, null);
             }
             // The server answered with a definite HTTP status: report it
             // at once, never poll a receipt it refused (#124). A 404 here
@@ -142,15 +139,15 @@ final class PlanTripClient {
                 throw new OvsaClient.Failure(OvsaClient.Problem.ENDPOINT_NOT_FOUND, 404,
                     explicitRejection.explicitError);
             throw explicitRejection;
-        } catch (StackOverflowError e) {
+        } catch (JSONException | CharacterCodingException | StackOverflowError e) {
             throw new OvsaClient.Failure(OvsaClient.Problem.INVALID_REPLY,200);
-        } catch (IOException | JSONException uncertain) {
+        } catch (IOException uncertain) {
             // No definite answer: keep the original receipt and let the
             // caller query it immediately (#124), unless the whole-request
             // budget is already spent.
             if (System.nanoTime() >= deadline)
                 throw new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT,0);
-            return new Submission(false, 0);
+            return new Submission(false, 0, null);
         }
     }
 
@@ -194,8 +191,7 @@ final class PlanTripClient {
             Consumer<String> progress) throws IOException {
         try {
             Reply reply = call(status,authorization,null,deadline,progress);
-            return new Poll(reply.json == null ? null : parse(reply.json,route),
-                reply.retryAfterMs);
+            return new Poll(reply.draftFor(route), reply.retryAfterMs);
         } catch (JSONException | CharacterCodingException | StackOverflowError e) {
             // A terminal 200 whose body cannot even be decoded (e.g.
             // non-ASCII text transcoded to Latin-1 but labelled
@@ -211,7 +207,11 @@ final class PlanTripClient {
 
     /** A 200/202 reply body; retryAfterMs only on a waiting 202,
      *  whether the submit acceptance (#662) or a status poll (#456). */
-    private record Reply(JSONObject json, int retryAfterMs) {}
+    private record Reply(JSONObject json, int retryAfterMs) {
+        Draft draftFor(ItineraryRoute route) throws JSONException, OvsaClient.Failure {
+            return json == null ? null : parse(json, route);
+        }
+    }
 
     private Reply call(URL url, String authorization, byte[] body, long deadline, Consumer<String> progress)
             throws IOException, JSONException {
@@ -235,7 +235,7 @@ final class PlanTripClient {
             int code=c.getResponseCode();
             // Classify by the server's error code, not the status alone:
             // a stopped trip must not read as a damaged reply (#126).
-            if(code!=202 && (body!=null || code!=200)) {
+            if(code!=202 && code!=200) {
                 OvsaClient.Failure failure=OvsaClient.failure(c,code,deadline,READ_MS);
                 // Only the status GET gets this grace here: the ticket
                 // is already accepted, and a bare gateway 502/503/504

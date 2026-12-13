@@ -155,7 +155,11 @@ final class AsyncPlanTrip {
             PlanTripClient.Submission submission = client.submit(
                 selected, goal, authorization, deadline,
                 stage -> reportStage(stage, progress));
-            if (submission.confirmed()) {
+            if (submission.draft() != null) {
+                // A same-receipt replay completed on POST (#788). Retain it
+                // even when this owner is destroyed before the reply arrives.
+                recordCompleted(submission.draft());
+            } else if (submission.confirmed()) {
                 int waitMs = submission.retryAfterMs() > 0
                     ? submission.retryAfterMs() : 2_000;
                 recordNextPollWait(waitMs);
@@ -234,7 +238,7 @@ final class AsyncPlanTrip {
     private PlanTripClient.Draft waitForNextPollWindow()
             throws InterruptedException, OvsaClient.Failure {
         long remainingNanos = nextPollNotBeforeNanos - System.nanoTime();
-        if (remainingNanos <= 0) return null;
+        if (remainingNanos <= 0) return settledDraft();
         return pause((int) Math.min(Integer.MAX_VALUE,
             (remainingNanos + 999_999L) / 1_000_000L));
     }

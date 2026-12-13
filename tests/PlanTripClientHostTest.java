@@ -182,6 +182,7 @@ final class PlanTripClientHostTest {
         check(mapWait > 5_000 && mapWait <= 7_000,
             "map-draft Retry-After HTTP-date honoured, wait was " + mapWait + " ms");
 
+        completedSubmitUsesValidatedDraft();
         endpointSchemeCaseIsIgnored();
         stalledPollRecoversOnOriginalReceipt();
         gateway503RecoversOnOriginalReceipt();
@@ -238,6 +239,46 @@ final class PlanTripClientHostTest {
         validDraftSurvivesLaterCorruptPoll();
 
         System.out.println("PASS_PLAN_TRIP_CLIENT " + assertions + " assertions");
+    }
+
+    // #788: an intermediary retry with the same receipt can return the
+    // completed draft directly on POST. Check the GET rules apply here too.
+    private static void completedSubmitUsesValidatedDraft() throws Exception {
+        String valid = roadDraft();
+        for (String body : List.of(valid, valid.replace("甲测试点", "其他地点"),
+                valid.replace("120.12", "120.13"), valid.substring(0, 40))) {
+            AtomicInteger posts = new AtomicInteger(), gets = new AtomicInteger();
+            HttpServer server = server(exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                if ("POST".equals(exchange.getRequestMethod())) posts.incrementAndGet();
+                else gets.incrementAndGet();
+                reply(exchange, 200, body);
+            });
+            try {
+                var client = new PlanTripClient(endpoint(server), true);
+                var trip = new AsyncPlanTrip(twoStops(), "慢慢逛");
+                if (body.equals(valid)) {
+                    var draft = trip.await(client, () -> true, stage -> { });
+                    check(draft.revision().equals("123e4567-e89b-12d3-a456-426614174000")
+                            && draft.legs().get(0).road().seconds() == 600,
+                        "issue 788: same-receipt POST keeps the draft revision and road");
+                    check(trip.await(client, () -> true, stage -> { }) == draft,
+                        "issue 788: a recreated owner receives the same completed draft");
+                } else {
+                    try {
+                        trip.await(client, () -> true, stage -> { });
+                        throw new AssertionError("issue 788: invalid POST draft was accepted");
+                    } catch (OvsaClient.Failure bad) {
+                        check(bad.problem == OvsaClient.Problem.INVALID_REPLY && bad.status == 200,
+                            "issue 788: mismatched or damaged drafts fail like a terminal GET");
+                    }
+                }
+                check(posts.get() == 1 && gets.get() == 0,
+                    "issue 788: terminal POST is neither resubmitted nor polled");
+            } finally {
+                server.stop(0);
+            }
+        }
     }
 
     /** Issue #169: "HTTP://" / "HtTp://" to a local host in a debug build
