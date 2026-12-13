@@ -259,7 +259,10 @@ public final class PlacesMapActivity extends Activity {
                     Place place = loaded.get(i);
                     names.add(place.name);
                     ids.add(place.id);
-                    labels.add(place.demo ? "本地示例" : place.address);
+                    labels.add(place.demo ? "本地示例" : PinLabels.plannerDetail(
+                        MapPinCodec.isLocalMarker(place),
+                        place.description, place.address,
+                        place.latitude, place.longitude));
                     coords[i * 2] = place.longitude;
                     coords[i * 2 + 1] = place.latitude;
                     realCoordinates[i] = place.routeStop() != null;
