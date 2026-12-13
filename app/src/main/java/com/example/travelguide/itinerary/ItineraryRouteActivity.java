@@ -939,7 +939,10 @@ public final class ItineraryRouteActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (saving) return;
-        if (!dirty()) { super.onBackPressed(); return; }
+        if (!HistoryRouteLoad.confirmDiscard(dirty(), pendingOriginal, pendingDraft)) {
+            super.onBackPressed();
+            return;
+        }
         new AlertDialog.Builder(this).setTitle("离开并放弃未保存的修改？")
             .setNegativeButton("继续编辑", null).setPositiveButton("放弃修改", (d, w) -> finish()).show();
     }
