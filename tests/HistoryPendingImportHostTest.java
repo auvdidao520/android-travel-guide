@@ -56,6 +56,38 @@ public final class HistoryPendingImportHostTest {
         check(!running.tryConsume(), "running import cannot be consumed");
         cases++;
 
+        // #781: after B takes the subscription, returning A needs
+        // either an explicit release or a live listener, never silence.
+        for (HistoryPendingImport.Outcome result : HistoryPendingImport.Outcome.values()) {
+            HistoryPendingImport taken = new HistoryPendingImport();
+            int[] deliveries = {0};
+            Runnable a = () -> deliveries[0]++;
+            Runnable b = () -> {
+                check(taken.tryConsume(), "B claims the outcome");
+                deliveries[0]++;
+            };
+            check(taken.attach(a) && taken.attach(b), "B takes over a live import");
+            taken.complete(result);
+            check(!taken.attach(a), "returning A releases its wait after B consumed");
+            check(deliveries[0] == 1, "returning A does not repeat B's notice");
+            cases++;
+
+            for (boolean settled : new boolean[]{false, true}) {
+                HistoryPendingImport back = new HistoryPendingImport();
+                deliveries[0] = 0;
+                back.attach(a);
+                back.attach(b);
+                back.detach(b);
+                if (settled) back.complete(result);
+                check(back.attach(a), "A reclaims import when B left");
+                if (!settled) back.complete(result);
+                check(deliveries[0] == 1 && back.outcome() == result && back.tryConsume(),
+                    "A receives the original result before or after resuming");
+                check(!back.attach(a) && deliveries[0] == 1, "delivered exactly once");
+                cases++;
+            }
+        }
+
         System.out.println("HistoryPendingImportHostTest: " + cases + " cases passed");
     }
 
