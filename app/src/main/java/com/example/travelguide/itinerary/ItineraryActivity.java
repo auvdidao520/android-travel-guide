@@ -35,6 +35,7 @@ public final class ItineraryActivity extends Activity {
     private static final String PLANNED_ROUTE = "itinerary_planned_route";
     private static final String PLAN = "displayed_plan";
     private static final String REVISION = "draft_revision";
+    private static final String MAP_OWNER = "map_preview_owner";
     private static final int EDIT_DRAFT = 36;
     private static final String DEMO = "is_demo_plan";
     private static final String ERROR = "request_error";
@@ -65,6 +66,8 @@ public final class ItineraryActivity extends Activity {
     private final String mapDraftEndpoint = BuildConfig.OVSA_MAP_DRAFT_URL.trim();
     private volatile long requestGeneration;
     private String draftRevision;
+    // A local display ticket, never a server receipt or a save identifier.
+    private String mapOwner;
     private AsyncMapDraft asyncDraft;
     private AsyncPlanTrip asyncPlan;
     private Future<?> receiptCheck;
@@ -260,6 +263,8 @@ public final class ItineraryActivity extends Activity {
         selectedRoute = ItineraryRoute.parse(restoredSelection
             ? state.getString(SELECTED_ROUTE)
             : getIntent().getStringExtra(SELECTED_ROUTE));
+        if (state == null && getIntent().hasExtra(PLACES) && !places.isEmpty())
+            mapOwner = TripMapPreview.claim(null);
         LinearLayout page = column();
         // Lightweight glass bar floating over the page gradient.
         LinearLayout bar = new LinearLayout(this);
@@ -344,6 +349,7 @@ public final class ItineraryActivity extends Activity {
                 savedFingerprint = state.getString(SAVED);
                 pendingSaveFingerprint = state.getString(PENDING_SAVE);
                 saveOperationId = state.getString(SAVE_OPERATION);
+                mapOwner = state.getString(MAP_OWNER);
             }
             composer.setText(state.getString(DRAFT, ""));
             // Process death dropped the in-process map preview
@@ -409,7 +415,7 @@ public final class ItineraryActivity extends Activity {
         }
         cancelPlanWork();
         // The new selection supersedes any unconsumed preview from the old one.
-        TripMapPreview.clear();
+        mapOwner = TripMapPreview.claim(null);
         setIntent(intent);
         places = selection.names();
         originalIds = selection.ids();
@@ -448,6 +454,7 @@ public final class ItineraryActivity extends Activity {
         state.putString(SAVED, savedFingerprint);
         state.putString(PENDING_SAVE, pendingSaveFingerprint);
         state.putString(SAVE_OPERATION, saveOperationId);
+        state.putString(MAP_OWNER, mapOwner);
         state.putStringArrayList(PLAN, encodeRows(rows));
         if (plannedRoute != null) state.putString(PLANNED_ROUTE, plannedRoute.toJson());
         state.putString(ERROR, asyncDraft != null || asyncPlan != null
@@ -511,7 +518,7 @@ public final class ItineraryActivity extends Activity {
         lastRequest = text;
         draftRevision = null;
         // A new request supersedes any unconsumed preview from the previous draft.
-        TripMapPreview.clear();
+        mapOwner = TripMapPreview.claim(null);
         taskStage = null;
         savedFingerprint = null;
         pendingSaveFingerprint = null;
@@ -723,12 +730,13 @@ public final class ItineraryActivity extends Activity {
                     && PlannerInput.normalize(composer.getText().toString()).isEmpty())
                 composer.setText(text);
             showBottom();
-            if (completedDraft != null) {
-                TripMapPreview.publish(completedDraft);
-                if (screenResumed) {
-                    startActivity(new Intent(this, com.example.travelguide.MainActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP));
-                }
+            // Finish this chat even when a later selection owns the map.
+            // Publish while the map is in front too; only navigation is
+            // conditional on this chat still being in the foreground.
+            if (completedDraft != null && TripMapPreview.tryPublish(mapOwner, completedDraft)
+                    && screenResumed) {
+                startActivity(new Intent(this, com.example.travelguide.MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP));
             }
         });
     }
@@ -837,7 +845,10 @@ public final class ItineraryActivity extends Activity {
         // this edit switches to its own stops without borrowing that
         // draft's modes. After process death the restored revision
         // still lets the stops reach the map (#238).
-        TripMapPreview.publishEdited(edit, draftRevision);
+        if (draftRevision != null) {
+            mapOwner = TripMapPreview.claim(mapOwner);
+            TripMapPreview.publishEdited(edit, draftRevision);
+        }
         // Changed legs now show their pending road state in the session
         // too, not only on the map (#162).
         syncRoadRows();

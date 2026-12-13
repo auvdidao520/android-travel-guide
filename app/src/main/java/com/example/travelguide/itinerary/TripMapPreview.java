@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * finishes while the map is already in the foreground is delivered immediately instead
  * of waiting for a later {@code onResume}. Without a listener the preview stays pending
  * for {@link #take()} (the map page's resume fallback). A new selection or a new plan
- * request calls {@link #clear()} so a stale, unconsumed preview is never drawn against
+ * request takes ownership, so a stale, unconsumed preview is never drawn against
  * a selection it no longer belongs to. All entry points are called on the main thread.
  *
  * <p>Once the map page draws a preview it {@link #retain(TripMapPreview) retains} it
@@ -93,6 +93,11 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
     // leg present in every edit since the claim keeps it (#329).
     private static final Map<String,TripMapPreview> roadQueriesInFlight=new HashMap<>();
 
+    // UI-thread publication right (#796), independent of the draft
+    // revision and save operation. Keep it even while no preview is
+    // drawn: an older chat must not win while the new one is waiting.
+    private static String owner;
+
     /** A preview without leg bookkeeping (no edit can be derived from it). */
     public TripMapPreview(ItineraryRoute route,List<Line> lines) {
         this(route,lines,List.of(),null,false);
@@ -114,6 +119,25 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
         List<Leg> waiting=new ArrayList<>();
         for(Leg leg:legs)if(leg.roadPending())waiting.add(leg);
         return List.copyOf(waiting);
+    }
+
+    /**
+     * Only explicit actions can take over the map. A new selection or
+     * plan passes null; an applied edit may keep roads only when its
+     * own session still owns the map. Rotate the ticket before callbacks.
+     */
+    static String claim(String previous) {
+        if (previous == null || !previous.equals(owner)) clear();
+        owner = java.util.UUID.randomUUID().toString();
+        return owner;
+    }
+
+    /** A late answer still belongs in its chat, but must not switch tabs. */
+    static boolean tryPublish(String ticket, PlanTripClient.Draft draft) {
+        if (ticket == null || !ticket.equals(owner) || draft == null
+                || pending.get() != null || retained.get() != null) return false;
+        publish(draft);
+        return true;
     }
 
     static void publish(PlanTripClient.Draft draft) {
@@ -188,42 +212,18 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
      * invented or borrowed from another draft, and no new draft
      * request is sent; the map says the roads were not restored.
      *
-     * <p>Same-process recreation (rotation) already has this draft
-     * on the map, roads included: when the current preview is the
-     * same revision over the same stops, nothing is republished,
-     * so drawn roads are never downgraded to stops-only. A null
-     * revision is an unconfirmed draft and restores nothing.
+     * <p>Only seed an unclaimed process. Rotation is not an explicit
+     * change of route, even when this chat's revision differs or a new
+     * request has cleared both preview slots but has not finished yet.
      *
      * @return whether a stops-only preview was published
      */
     static boolean restoreConfirmed(ItineraryRoute route,String revision) {
-        if(route==null||revision==null)return false;
-        TripMapPreview current=pending.get();
-        if(current==null)current=retained.get();
-        if(current!=null&&revision.equals(current.draftRevision())
-                &&sameStops(current.route(),route))return false;
-        List<Leg> legs=new ArrayList<>();
-        List<ItineraryRoute.Stop> stops=route.stops();
-        for(int i=0;i+1<stops.size();i++)
-            legs.add(new Leg(stops.get(i).id,stops.get(i+1).id,null,false));
-        TripMapPreview next=new TripMapPreview(route,List.of(),
-            List.copyOf(legs),revision,true);
-        retained.set(next);
-        publish(next);
-        return true;
-    }
-
-    /** Same stops in the same order, ids, names and coordinates alike. */
-    private static boolean sameStops(ItineraryRoute a,ItineraryRoute b) {
-        if(a==null||b==null||a.stops().size()!=b.stops().size())return false;
-        for(int i=0;i<a.stops().size();i++){
-            var x=a.stops().get(i);
-            var y=b.stops().get(i);
-            if(!x.id.equals(y.id)||!x.name.equals(y.name)
-                    ||x.latitude!=y.latitude||x.longitude!=y.longitude)
-                return false;
-        }
-        return true;
+        if (route == null || revision == null || owner != null
+                || pending.get() != null || retained.get() != null) return false;
+        claim(null);
+        // With no baseline, the existing edit fallback publishes stops only.
+        return publishEdited(route, revision);
     }
 
     /**
@@ -453,7 +453,12 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
     public static TripMapPreview retained() { return retained.get(); }
 
     /** Drops an unconsumed preview and the retained trip; a new selection/request supersedes both. */
-    public static void clear() { pending.set(null); retained.set(null); }
+    public static void clear() {
+        owner = null;
+        pending.set(null);
+        retained.set(null);
+        synchronized (roadQueriesInFlight) { roadQueriesInFlight.clear(); }
+    }
 
     /**
      * Whether the trip a reused map panel still shows was superseded by a

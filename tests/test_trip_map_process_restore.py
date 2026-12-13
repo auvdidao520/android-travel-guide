@@ -18,6 +18,25 @@ class TripMapProcessRestore(unittest.TestCase):
         self.assertIn('TripMapPreview.restoreConfirmed(plannedRoute, draftRevision)',
                       ACTIVITY)
 
+    def test_only_explicit_changes_claim_the_map(self):
+        self.assertIn('state.putString(MAP_OWNER, mapOwner);', ACTIVITY)
+        self.assertIn('mapOwner = state.getString(MAP_OWNER);', ACTIVITY)
+        begin = ACTIVITY[ACTIVITY.index('private void begin('):ACTIVITY.index('private void showBottom(')]
+        self.assertIn('mapOwner = TripMapPreview.claim(null);', begin)
+        intent = ACTIVITY[ACTIVITY.index('protected void onNewIntent('):
+                          ACTIVITY.index('protected void onSaveInstanceState(')]
+        self.assertLess(intent.index('PlaceSelection.sameSelection('),
+                        intent.index('mapOwner = TripMapPreview.claim(null);'))
+        self.assertIn('mapOwner = TripMapPreview.claim(mapOwner);', ACTIVITY)
+
+    def test_publication_gates_navigation_not_chat_completion(self):
+        finish = ACTIVITY[ACTIVITY.index('private void finishPlan('):
+                          ACTIVITY.index('private static String planFailure(')]
+        guard = finish.index('TripMapPreview.tryPublish(mapOwner, completedDraft)')
+        self.assertLess(finish.index('showBottom();'), guard)
+        self.assertLess(guard, finish.index('&& screenResumed'))
+        self.assertLess(guard, finish.index('startActivity('))
+
     def test_preview_supports_stops_only_restore(self):
         self.assertIn('restoreConfirmed', PREVIEW)
         self.assertIn('stopsOnly', PREVIEW)

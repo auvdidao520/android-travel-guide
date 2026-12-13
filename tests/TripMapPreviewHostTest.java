@@ -737,6 +737,7 @@ final class TripMapPreviewHostTest {
             List.of(new PlanTripClient.Leg("taxi", "ready", roadABFor328()),
                     new PlanTripClient.Leg("taxi", "ready", roadBCFor328())),
             List.of());
+        checkPublicationOwner(draftA, draftB, swapped);
         TripMapPreview.publish(draftA);
         TripMapPreview.retain(TripMapPreview.take());
         TripMapPreview.publish(draftB);
@@ -980,6 +981,56 @@ final class TripMapPreviewHostTest {
         return new RouteEstimate.Result(900, List.of(List.of(
             new RouteEstimate.Point(30.22, 120.10),
             new RouteEstimate.Point(30.24, 120.10))));
+    }
+
+    private static void checkPublicationOwner(PlanTripClient.Draft a,
+            PlanTripClient.Draft b, ItineraryRoute edit) {
+        // #796: a late receipt and an old chat restored by rotation are
+        // both passive. Neither may replace B, even before B has roads.
+        String old = TripMapPreview.claim(null);
+        String current = TripMapPreview.claim(null);
+        check(!TripMapPreview.restoreConfirmed(a.route(), a.revision())
+                && !TripMapPreview.tryPublish(old, a)
+                && TripMapPreview.take() == null && TripMapPreview.retained() == null,
+            "issue 796: B owns the empty map while waiting");
+        check(TripMapPreview.tryPublish(new String(current), b),
+            "issue 796: B can finish using its restored ticket");
+        check(!TripMapPreview.restoreConfirmed(a.route(), a.revision())
+                && !TripMapPreview.tryPublish(old, a),
+            "issue 796: A cannot overwrite the waiting handoff");
+        List<TripMapPreview> frames = new ArrayList<>();
+        TripMapPreview.Listener listener = trip -> {
+            frames.add(trip);
+            TripMapPreview.retain(trip);
+        };
+        TripMapPreview.listen(listener);
+        var shown = TripMapPreview.retained();
+        check(shown != null && shown.draftRevision().equals(b.revision())
+                && shown.lines().size() == 2 && frames.size() == 1,
+            "issue 796: B reaches the map with both roads");
+        check(!TripMapPreview.restoreConfirmed(b.route(), b.revision())
+                && !TripMapPreview.restoreConfirmed(a.route(), a.revision())
+                && !TripMapPreview.tryPublish(old, a)
+                && frames.size() == 1 && TripMapPreview.retained() == shown,
+            "issue 796: rotating either chat and completing A do not redraw B");
+        // An explicit change can take over, unlike a passive restoration.
+        TripMapPreview.claim(current);
+        check(TripMapPreview.publishEdited(edit, b.revision())
+                && !TripMapPreview.retained().pendingRoads().isEmpty(),
+            "issue 796: the owning editor keeps its route modes");
+        String waiting = TripMapPreview.claim(null);
+        TripMapPreview.claim(old);
+        check(TripMapPreview.publishEdited(edit, a.revision())
+                && TripMapPreview.retained().stopsOnly()
+                && !TripMapPreview.tryPublish(waiting, b),
+            "issue 796: applying A takes ownership without borrowing B's roads");
+        TripMapPreview.unlisten(listener);
+        TripMapPreview.clear();
+        check(TripMapPreview.restoreConfirmed(a.route(), a.revision())
+                && !TripMapPreview.restoreConfirmed(b.route(), b.revision())
+                && TripMapPreview.take().draftRevision().equals(a.revision()),
+            "issue 796: only the first confirmed restoration seeds a fresh process");
+        TripMapPreview.clear();
     }
 
     private static List<String> ids(TripMapPreview trip) {
