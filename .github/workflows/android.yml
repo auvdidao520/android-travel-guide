@@ -931,5 +931,7 @@ jobs:
         run: python3 tests/test_sheet_collapse_keeps_handle.py
       - name: Check saved pin selection survives missing marker (#794)
         run: python3 tests/test_travel_pin_selected_before_drawn.py
+      - name: Check history refresh keeps expanded page (#806)
+        run: python3 tests/test_history_refresh_keeps_expanded.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
