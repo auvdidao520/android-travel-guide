@@ -33,6 +33,7 @@ public final class ItineraryDaysActivity extends Activity {
     private static final String EDIT = "day_edit_draft";
     private static final String PICKER_DATE = "day_edit_picker_date";
     private static final String STATE_SELECTED_DAY = "selected_day";
+    private static final String RESTORE_SINGLE = "restore_single";
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private long id;
     private ItineraryDayStore.State original;
@@ -67,6 +68,11 @@ public final class ItineraryDaysActivity extends Activity {
     private final ItineraryDaysSaveMailbox.Listener saveListener =
         this::handleSaveOutcome;
     private String saveNotice;
+    // The current draft came from 恢复原始单日安排 (#832): the write
+    // transaction must recheck that one-jump merge against the
+    // visited marks it reads, not the ones this page loaded. Any
+    // manual edit clears it; recreation carries it with the draft.
+    private boolean restoreSingle;
 
     static Intent open(Activity host, long id) {
         return new Intent(host, ItineraryDaysActivity.class).putExtra(TRIP, id);
@@ -190,6 +196,7 @@ public final class ItineraryDaysActivity extends Activity {
                         if (recovered.keepsEditedVisited(state.days, state.visited)) {
                             draft = recovered;
                             draftRecovered = true;
+                            restoreSingle = restored.getBoolean(RESTORE_SINGLE);
                         }
                     }
                 }
@@ -344,7 +351,7 @@ public final class ItineraryDaysActivity extends Activity {
             Button restore = control("恢复原始单日安排", v -> new AlertDialog.Builder(this)
                 .setTitle("恢复原始单日安排？").setMessage("保存后清除此行程的分天设置，不改变原始安排。")
                 .setNegativeButton("取消", null)
-                .setPositiveButton("恢复", (dialog, which) -> change(single)).show());
+                .setPositiveButton("恢复", (dialog, which) -> change(single, true)).show());
             LinearLayout.LayoutParams restoreSpace = new LinearLayout.LayoutParams(-1, -2);
             restoreSpace.topMargin = dp(20);
             content.addView(restore, restoreSpace);
@@ -506,11 +513,19 @@ public final class ItineraryDaysActivity extends Activity {
     }
 
     private boolean change(ItineraryDays next) {
-        if (busy || !next.keepsEditedVisited(original.days, original.visited)) {
+        return change(next, false);
+    }
+
+    private boolean change(ItineraryDays next, boolean restore) {
+        boolean keeps = restore
+            ? next.keepsVisitedOnRestore(original.days, original.visited)
+            : next.keepsEditedVisited(original.days, original.visited);
+        if (busy || !keeps) {
             status.setText("不能移动已到访的站点，也不能改它所属的日期。");
             return false;
         }
         draft = next;
+        restoreSingle = restore;
         saveNotice = null;
         render();
         return true;
@@ -530,7 +545,7 @@ public final class ItineraryDaysActivity extends Activity {
             ItineraryDayStore.Result outcome = ItineraryDayStore.Result.UNAVAILABLE;
             ItineraryDayStore.State saved = null;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                outcome = ItineraryDayStore.save(store, before, next);
+                outcome = ItineraryDayStore.save(store, before, next, restoreSingle);
                 if (outcome == ItineraryDayStore.Result.SAVED) {
                     // Committed is committed (#196): a failed read-back
                     // must not turn this into "not saved" and invite a
@@ -643,12 +658,15 @@ public final class ItineraryDaysActivity extends Activity {
                 out.putIntArray(DRAFT_ORIGINS, pendingRestore.getIntArray(DRAFT_ORIGINS));
             if (pendingRestore.containsKey(PICKER_DATE))
                 out.putLong(PICKER_DATE, pendingRestore.getLong(PICKER_DATE));
+            if (pendingRestore.getBoolean(RESTORE_SINGLE))
+                out.putBoolean(RESTORE_SINGLE, true);
         } else if (dirty() || pendingEdit != null) {
             out.putString(BEFORE, original.stored);
             out.putString(ROUTE, original.entry.routeJson);
             if (dirty()) {
                 out.putString(DRAFT, draft.json());
                 out.putIntArray(DRAFT_ORIGINS, draft.editOrigins());
+                out.putBoolean(RESTORE_SINGLE, restoreSingle);
             }
             if (pendingEdit != null) out.putString(EDIT, pendingEdit.encode());
             // Calendar still open (#452): save its tentative
