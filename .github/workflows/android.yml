@@ -788,6 +788,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.places.PinLabelsHostTest
       - name: Check late notebook launch waits for profile page
         run: python3 tests/test_profile_notes_deferred.py
+      - name: Check different note supersedes earlier notebook launch
+        run: python3 tests/test_profile_notes_different_note_supersedes.py
       - name: Check day date picker covers the model year range
         run: python3 tests/test_days_picker_range.py
       - name: Check history route conflict is not retryable

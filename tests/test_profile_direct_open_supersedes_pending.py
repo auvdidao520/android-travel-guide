@@ -41,7 +41,7 @@ class ProfileDirectOpenSupersedesPending(unittest.TestCase):
         notes = body.index('openNotes(null, trigger)')
         self.assertNotIn('claimLaunch', body[body.rindex('TravelNotesActivity', 0, notes):notes])
         notes_body = method('openNotes', r'String noteId, View trigger')
-        self.assertLess(notes_body.index('notesLaunch.tryBegin()'),
+        self.assertLess(notes_body.index('notesLaunch.tryBegin(noteId)'),
                         notes_body.index('pendingLaunches.claimLaunch()'))
 
     def test_history_row_direct_open_claims_before_launching(self):
