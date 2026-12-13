@@ -162,6 +162,14 @@ public final class PlacesActivity extends Activity {
         }
         accountId = account;
         store = new PlaceStore(getApplicationContext(), account);
+        // Low landscape windows (#820): hero + search controls +
+        // status + actions alone exceed the window, so a weight-1
+        // results area was allocated zero height and neither
+        // results nor the retry card could be seen. Compact windows
+        // scroll the whole page together with a floored results
+        // height; tall windows keep the fixed-chrome layout.
+        int screenHeightDp = getResources().getConfiguration().screenHeightDp;
+        boolean compactHeight = screenHeightDp > 0 && screenHeightDp <= 480;
         LinearLayout page = column();
         TravelUi.inset(this, page);
 
@@ -302,10 +310,17 @@ public final class PlacesActivity extends Activity {
         resultsScroll = scroll;
         scroll.setPadding(dp(16), 0, dp(16), dp(16));
         scroll.setClipToPadding(false);
+        scroll.setNestedScrollingEnabled(true);
         results = column();
         scroll.addView(results);
-        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(page);
+        page.addView(scroll, new LinearLayout.LayoutParams(
+            -1, compactHeight ? dp(300) : 0, 1));
+        ScrollView pageScroll = new ScrollView(this);
+        pageScroll.setFillViewport(true);
+        pageScroll.setClipToPadding(false);
+        if (compactHeight)
+            pageScroll.addView(page, new ScrollView.LayoutParams(-1, -2));
+        setContentView(compactHeight ? pageScroll : page);
         // Chrome rises top-to-bottom; result cards stagger in render().
         TravelUi.reveal(heroWrap);
         TravelUi.reveal(controlsWrap, TravelUi.STAGGER_STEP_MS);

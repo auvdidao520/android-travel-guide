@@ -109,6 +109,12 @@ public final class TravelMapPanel extends FrameLayout {
     private TextureMapView mapView;
     private final LinearLayout dock;
     private View header;
+    // Compact-height chrome (#830): the pin list whose height can
+    // shrink, and whether the top search header is currently
+    // yielding to the expanded pin drawer.
+    private ScrollView pinScroll;
+    private boolean headerHiddenForPins;
+    private int headerBottomWhenVisible;
     private AlertDialog dialog;
     // Unsubmitted add-pin draft (#337): position plus typed text, kept
     // outside the dialog closure so saveMap can carry it across
@@ -257,7 +263,7 @@ public final class TravelMapPanel extends FrameLayout {
         importParams.topMargin = dp(10);
         importParams.bottomMargin = dp(6);
         pinPanel.addView(importButton, importParams);
-        ScrollView pinScroll = new ScrollView(host);
+        pinScroll = new ScrollView(host);
         pinRows = TravelUi.column(host);
         pinScroll.addView(pinRows);
         pinPanel.addView(pinScroll, new LinearLayout.LayoutParams(-1, dp(128)));
@@ -317,7 +323,11 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void positionChrome() {
-        int topSpace = header == null ? 0 : header.getBottom();
+        if (header != null && !headerHiddenForPins
+                && header.getVisibility() == View.VISIBLE)
+            headerBottomWhenVisible = header.getBottom();
+        int topSpace = header == null || headerHiddenForPins
+            ? 0 : header.getBottom();
         int bottomSpace = dock.getHeight() + dp(9);
         stateWrap.setTranslationY((topSpace - bottomSpace) / 2f);
         if (mapView != null) mapView.getMap().getUiSettings().setLogoBottomMargin(bottomSpace + dp(7));
@@ -654,6 +664,52 @@ public final class TravelMapPanel extends FrameLayout {
     private void togglePins(boolean open) {
         pinSheet.setVisibility(open ? View.VISIBLE : View.GONE);
         updateToggle();
+        // Layout settles after the visibility change; then check
+        // whether the expanded dock reaches the search header.
+        post(this::adjustCompactChrome);
+    }
+
+    /**
+     * Low landscape windows (#830): expanding the pin drawer pushed
+     * the dock up until the centre of the visible 收起标记点 button
+     * sat inside the top search controls' touch area, so the tap
+     * opened search instead. When the expanded dock would overlap
+     * the header, the header yields while pins are open (restored
+     * on close or when the window grows) and the pin list shrinks
+     * so the toggle stays inside the window. Tall windows keep
+     * both, untouched. Idempotent: heights are judged against the
+     * list's default 128dp, so re-running after a shrink is stable.
+     */
+    private void adjustCompactChrome() {
+        if (pinScroll == null || getHeight() == 0) return;
+        boolean open = !pinPanelIsClosed();
+        int defaultListHeight = dp(128);
+        int currentListHeight = pinScroll.getLayoutParams().height;
+        // Dock top as it would be with the default list height.
+        int dockTopAtDefault = dock.getTop()
+            - (defaultListHeight - currentListHeight);
+        boolean overlapsHeader = open && header != null
+            && headerBottomWhenVisible > 0
+            && dockTopAtDefault < headerBottomWhenVisible;
+        if (overlapsHeader && !headerHiddenForPins) {
+            headerHiddenForPins = true;
+            header.setVisibility(View.GONE);
+        } else if (!overlapsHeader && headerHiddenForPins) {
+            headerHiddenForPins = false;
+            header.setVisibility(View.VISIBLE);
+        }
+        int targetListHeight = defaultListHeight;
+        if (open && dockTopAtDefault < dp(8)) {
+            // Keep the toggle row inside the window even when the
+            // header has yielded: shrink only by the overflow.
+            targetListHeight = Math.max(dp(48),
+                defaultListHeight - (dp(8) - dockTopAtDefault));
+        }
+        if (targetListHeight != currentListHeight) {
+            pinScroll.getLayoutParams().height = targetListHeight;
+            pinScroll.requestLayout();
+        }
+        positionChrome();
     }
 
     private void updateToggle() {
@@ -946,6 +1002,9 @@ public final class TravelMapPanel extends FrameLayout {
 
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh) {
         super.onSizeChanged(w,h,oldw,oldh);
+        // A resized window may stop (or start) overlapping the
+        // header with the pin drawer open (#830).
+        post(this::adjustCompactChrome);
         if (w > 0 && h > 0 && (tripPending || (trip == null
                 && (!tripMarkers.isEmpty() || !tripLines.isEmpty()))))
             post(this::drawTrip);
