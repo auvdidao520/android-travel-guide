@@ -25,14 +25,20 @@ final class HistoryPendingImport {
     private boolean consumed;
     private Runnable wakeup;
 
-    /** Wake {@code listener} when the outcome lands (or at once, if it already has). */
-    void attach(Runnable listener) {
+    /**
+     * Subscribe (or reclaim the subscription on resume). A ready
+     * outcome wakes the listener synchronously. False means another
+     * page has already consumed it: release this page's wait (#781).
+     */
+    boolean attach(Runnable listener) {
         Runnable wake;
         synchronized (this) {
+            if (consumed) return false;
             wakeup = listener;
-            wake = outcome != null && !consumed ? listener : null;
+            wake = outcome != null ? listener : null;
         }
         if (wake != null) wake.run();
+        return true;
     }
 
     /** The destroyed instance stops receiving wakeups; the outcome stays retained. */
@@ -65,6 +71,7 @@ final class HistoryPendingImport {
     synchronized boolean tryConsume() {
         if (outcome == null || consumed) return false;
         consumed = true;
+        wakeup = null;
         return true;
     }
 }

@@ -945,7 +945,14 @@ public final class ItineraryHistoryActivity extends Activity {
      * import/export while the run is in flight.
      */
     private void attachRetainedHistoryImport() {
-        if (legacy || attachedHistoryImport != null) return;
+        if (legacy) return;
+        if (attachedHistoryImport != null) {
+            // Another page may have taken over this import (#781).
+            // Reclaim a live listener even if that page already left,
+            // or give up this page's wait if it showed the result.
+            if (attachedHistoryImport.attach(historyImportWakeup)) return;
+            releaseHistoryImport();
+        }
         if (retainedHistoryImport == null
                 || retainedHistoryImport.isConsumed()) return;
         attachedHistoryImport = retainedHistoryImport;
@@ -958,20 +965,7 @@ public final class ItineraryHistoryActivity extends Activity {
         if (!active() || attachedHistoryImport == null) return;
         HistoryPendingImport.Outcome outcome = attachedHistoryImport.outcome();
         if (outcome == null || !attachedHistoryImport.tryConsume()) return;
-        if (retainedHistoryImport == attachedHistoryImport)
-            retainedHistoryImport = null;
-        attachedHistoryImport = null;
-        // A newer transfer may already own the shared occupation
-        // (started after this import settled, before its outcome
-        // showed): adopt that occupation instead of clearing it.
-        long active = TRANSFER.activeToken();
-        if (active != 0) {
-            adoptedTransfer = active;
-            importingOrExporting = true;
-        } else {
-            adoptedTransfer = 0;
-            importingOrExporting = false;
-        }
+        releaseHistoryImport();
         switch (outcome) {
             case SUCCESS:
                 notifyUser("已导入为新的本机行程，原有记录未更改。");
@@ -1001,6 +995,17 @@ public final class ItineraryHistoryActivity extends Activity {
                 notifyUser("暂时无法读取该文件，未导入。请重试原文件。");
                 break;
         }
+    }
+
+    /** Release this import only, not a newer transfer or this page's own picker/export. */
+    private void releaseHistoryImport() {
+        if (retainedHistoryImport == attachedHistoryImport)
+            retainedHistoryImport = null;
+        attachedHistoryImport = null;
+        adoptedTransfer = TRANSFER.activeToken();
+        importingOrExporting = adoptedTransfer != 0 || pickerOpen || exportPreparationRunning;
+        if (!importingOrExporting && preparingExport != null)
+            prepareExport(preparingExport.tripId);
     }
 
     private void writeExport(Uri file, byte[] payload) {

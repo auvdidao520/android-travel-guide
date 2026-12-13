@@ -74,6 +74,21 @@ class HistoryImportRotation(unittest.TestCase):
         self.assertIn('isConsumed()', helper)
         self.assertIn('.attach(historyImportWakeup)', helper)
 
+    def test_returning_owner_reclaims_or_releases_consumed_attachment(self):
+        # #781: a reference left in the back stack does not imply
+        # this page still owns the single wakeup or owes a notice.
+        helper = ACTIVITY[ACTIVITY.index('private void attachRetainedHistoryImport('):]
+        helper = helper[:helper.index('\n    }')]
+        self.assertNotIn('legacy || attachedHistoryImport != null', helper)
+        self.assertIn('if (attachedHistoryImport.attach(historyImportWakeup)) return;', helper)
+        self.assertLess(helper.index('releaseHistoryImport();'),
+                        helper.index('attachedHistoryImport = retainedHistoryImport;'))
+        release = ACTIVITY[ACTIVITY.index('private void releaseHistoryImport('):]
+        release = release[:release.index('\n    }')]
+        self.assertIn('attachedHistoryImport = null;', release)
+        self.assertIn('adoptedTransfer = TRANSFER.activeToken();', release)
+        self.assertIn('adoptedTransfer != 0 || pickerOpen || exportPreparationRunning', release)
+
     def test_recreated_page_receives_and_detaches(self):
         self.assertIn('deliverHistoryImportOutcome', ACTIVITY)
         self.assertIn('.detach(', ACTIVITY,
