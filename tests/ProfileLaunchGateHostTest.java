@@ -29,21 +29,58 @@ public final class ProfileLaunchGateHostTest {
         // until delivery releases it; another place still proceeds,
         // and releasing one key never re-arms another.
         ProfileLaunchGate keyed = new ProfileLaunchGate();
-        check("first tap on a place proceeds", true, keyed.tryBegin("pin-a"));
-        check("double tap on same place blocked", false, keyed.tryBegin("pin-a"));
-        check("different place proceeds", true, keyed.tryBegin("pin-b"));
-        check("different place double tap blocked", false, keyed.tryBegin("pin-b"));
+        ProfileLaunchGate order = new ProfileLaunchGate();
+        check("first tap on a place proceeds", true, keyed.beginLaunch("pin-a", order) != 0);
+        check("double tap on same place blocked", false, keyed.beginLaunch("pin-a", order) != 0);
+        check("different place proceeds", true, keyed.beginLaunch("pin-b", order) != 0);
+        check("different place double tap blocked", false, keyed.beginLaunch("pin-b", order) != 0);
         keyed.finish("pin-a");
-        check("tap after delivery proceeds", true, keyed.tryBegin("pin-a"));
-        check("other place still gated", false, keyed.tryBegin("pin-b"));
+        check("tap after delivery proceeds", true, keyed.beginLaunch("pin-a", order) != 0);
+        check("other place still gated", false, keyed.beginLaunch("pin-b", order) != 0);
         keyed.finish("pin-b");
         keyed.finish("pin-b");
-        check("double finish re-arms once", true, keyed.tryBegin("pin-b"));
-        check("and blocks again", false, keyed.tryBegin("pin-b"));
-        check("null key gates as one request", true, keyed.tryBegin(null));
-        check("null key double tap blocked", false, keyed.tryBegin(null));
+        check("double finish re-arms once", true, keyed.beginLaunch("pin-b", order) != 0);
+        check("and blocks again", false, keyed.beginLaunch("pin-b", order) != 0);
+        check("null key gates as one request", true, keyed.beginLaunch(null, order) != 0);
+        check("null key double tap blocked", false, keyed.beginLaunch(null, order) != 0);
         keyed.finish(null);
-        check("null key re-armed", true, keyed.tryBegin(null));
+        check("null key re-armed", true, keyed.beginLaunch(null, order) != 0);
+
+        // #784: a repeated key never queues a second read, but can
+        // become latest again, even across different entry types.
+        for (boolean crossType : new boolean[]{false, true}) {
+            ProfileLaunchGate shared = new ProfileLaunchGate();
+            ProfileLaunchGate maps = new ProfileLaunchGate();
+            ProfileLaunchGate other = crossType ? new ProfileLaunchGate() : maps;
+            String id = crossType ? "a" : "b";
+            long a = maps.beginLaunch("a", shared);
+            long b = other.beginLaunch(id, shared);
+            check("A and B distinct", true, a != 0 && b != 0 && a != b);
+            check("A → B chooses B", true, shared.isLatestLaunch(b));
+            check("return to A reuses the read", 0L, maps.beginLaunch("a", shared));
+            check("A → B → A chooses A", true, shared.isLatestLaunch(a));
+            check("no longer B", false, shared.isLatestLaunch(b));
+            long c = shared.claimLaunch();
+            check("a direct choice never aliases pending B", false, c == b);
+            check("direct choice supersedes A", false, shared.isLatestLaunch(a));
+        }
+
+        ProfileLaunchGate shared = new ProfileLaunchGate();
+        ProfileLaunchGate entries = new ProfileLaunchGate();
+        long a = entries.beginLaunch(null, shared); // notebook overview
+        long b = entries.beginLaunch("b", shared);
+        java.util.List<String> outcomes = new java.util.ArrayList<>();
+        shared.deferLaunch(b, () -> outcomes.add("B"),
+            () -> { entries.finish("b"); outcomes.add("released B"); });
+        check("reselect overview", 0L, entries.beginLaunch(null, shared));
+        check("deferred B released", java.util.List.of("released B"), outcomes);
+        shared.deferLaunch(a, () -> { entries.finish(null); outcomes.add("A"); },
+            () -> outcomes.add("released A"));
+        check("duplicate A reuses deferred launch", 0L, entries.beginLaunch(null, shared));
+        shared.takePendingLaunch().run();
+        check("only A opens", java.util.List.of("released B", "A"), outcomes);
+        check("second resume opens nothing", null, shared.takePendingLaunch());
+        check("next tap rereads after delivery", true, entries.beginLaunch(null, shared) > b);
 
         // Issue #627: map tapped first, notes second, both reads
         // land while the page is paused. One resume must launch

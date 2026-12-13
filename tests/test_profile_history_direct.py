@@ -16,7 +16,7 @@ class ProfileHistoryDirect(unittest.TestCase):
     def test_route_less_direct_opens_selected_detail(self):
         block = re.search(r'historyDirect\.put\(.*?\}\)\);', PROFILE, re.S).group(0)
         self.assertIn('ItineraryDetailActivity.open(this, selected, false, false)', block)
-        self.assertNotIn('open(ItineraryHistoryActivity.class, null)', block)
+        self.assertNotIn('open(ItineraryHistoryActivity.class)', block)
 
 
 if __name__ == '__main__':

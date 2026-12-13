@@ -34,8 +34,8 @@ class ProfileNotesDeferred(unittest.TestCase):
     def test_both_entries_claim_the_same_launch_order(self):
         saved = re.search(r'private void openSavedOnMap\(.*?\n    \}\n', PROFILE, re.S).group(0)
         notes = re.search(r'private void openNotes\(.*?\n    \}\n', PROFILE, re.S).group(0)
-        self.assertIn('claimLaunch()', saved)
-        self.assertIn('claimLaunch()', notes)
+        self.assertIn('beginLaunch(id, pendingLaunches)', saved)
+        self.assertIn('beginLaunch(noteId, pendingLaunches)', notes)
         self.assertIn('deferLaunch(', saved)
 
 

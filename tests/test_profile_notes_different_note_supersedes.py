@@ -26,7 +26,7 @@ def open_notes():
 class ProfileNotesDifferentNoteSupersedes(unittest.TestCase):
     def test_notes_gate_is_keyed_by_note_id(self):
         body = open_notes()
-        self.assertIn('notesLaunch.tryBegin(noteId)', body,
+        self.assertIn('notesLaunch.beginLaunch(noteId, pendingLaunches)', body,
                       'a different note must not be refused as a '
                       'double tap (#715)')
         self.assertNotIn('notesLaunch.tryBegin()', body)
@@ -36,7 +36,7 @@ class ProfileNotesDifferentNoteSupersedes(unittest.TestCase):
 
     def test_later_tap_claims_shared_launch_order(self):
         body = open_notes()
-        self.assertIn('pendingLaunches.claimLaunch()', body)
+        self.assertLess(body.index('if (claim == 0) return;'), body.index('links.execute'))
         self.assertIn('pendingLaunches.isLatestLaunch(claim)', body,
                       'the superseded earlier note must not launch')
 
