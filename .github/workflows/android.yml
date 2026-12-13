@@ -42,6 +42,9 @@ jobs:
 
       - name: Check single saved map can supplement planner stops
         run: python3 tests/test_single_saved_map_planner.py
+      - name: Check note pin map jump survives rotation
+        run: python3 tests/test_note_pin_map_survives_rotation.py
+
       - name: Check map planner survives supplement read failure
         run: python3 tests/test_places_map_planner_supplement_failure.py
       - name: Check saved map keeps multi-line-name place plannable
