@@ -20,12 +20,16 @@ final class AsyncPlanTrip {
     private final String authorization;
     private final long deadline = System.nanoTime() + PlanTripClient.TIMEOUT_MS * 1_000_000L;
     private boolean started;
-    // Earliest first status query after a confirmed submission:
-    // the acceptance's Retry-After when advertised (#662), else the
-    // default pause. Shared so a page recreated during that wait
-    // does not query early either; 0 when no wait applies (resumed
-    // or uncertain submission, asked at once as before).
-    private volatile long firstPollNotBeforeNanos;
+    // Earliest next status query on this receipt: the acceptance's
+    // Retry-After before the first GET (#662), then each waiting
+    // reply's Retry-After (#456) or the default pause. Shared on
+    // the ticket, not kept in one await() call, so a page recreated
+    // during any of those waits only waits out the remainder
+    // instead of querying early (#703); 0 when no wait applies
+    // (resumed or uncertain submission, asked at once as before).
+    // An elapsed window is never reused: only a positive remainder
+    // is waited out.
+    private volatile long nextPollNotBeforeNanos;
     private IOException submitFailure;
     private volatile String stage;
     private volatile PlanTripClient.Draft completed;
@@ -55,21 +59,23 @@ final class AsyncPlanTrip {
         if (!active.getAsBoolean()) return null;
         // A confirmed submission waits before its first GET: the
         // acceptance's Retry-After when it advertised one (#662),
-        // else one default poll interval, as before. A resumed
-        // receipt whose wait already elapsed is checked at once so
-        // the recreated page does not sit on a stale waiting label,
-        // and so is a submission whose POST outcome was uncertain
-        // (#124): the original receipt is asked directly, never
-        // resent. pause() still caps the wait by the deadline.
-        long firstWaitNanos = firstPollNotBeforeNanos - System.nanoTime();
-        if (firstWaitNanos > 0) {
-            PlanTripClient.Draft done = pause(
-                (int) Math.min(Integer.MAX_VALUE,
-                    (firstWaitNanos + 999_999L) / 1_000_000L));
-            if (done != null) return done;
-        }
+        // else one default poll interval, as before. The same
+        // shared window paces a recreated owner resuming during a
+        // later reply's wait (#703). A resumed receipt whose wait
+        // already elapsed is checked at once so the recreated page
+        // does not sit on a stale waiting label, and so is a
+        // submission whose POST outcome was uncertain (#124): the
+        // original receipt is asked directly, never resent.
+        // pause() still caps the wait by the deadline.
+        PlanTripClient.Draft waited = waitForNextPollWindow();
+        if (waited != null) return waited;
         while (active.getAsBoolean()) {
             if (Thread.interrupted()) throw new InterruptedException();
+            // The other owner may have recorded a later window
+            // while this one was between polls (#703).
+            PlanTripClient.Draft windowed = waitForNextPollWindow();
+            if (windowed != null) return windowed;
+            if (!active.getAsBoolean()) return null;
             PlanTripClient.Draft draft;
             int waitMs = 2_000;
             try {
@@ -111,6 +117,11 @@ final class AsyncPlanTrip {
                 draft = null;
             }
             if (draft != null) return recordCompleted(draft);
+            // Record this reply's wait on the shared ticket before
+            // pausing, so a page recreated during the pause waits
+            // only the remainder (#703) -- even if this owner is
+            // already gone by the time the pause would start.
+            recordNextPollWait(waitMs);
             // The other owner's poll may have settled this receipt
             // while this one was still waiting: serve that one
             // terminal outcome instead of polling again.
@@ -147,8 +158,7 @@ final class AsyncPlanTrip {
             if (submission.confirmed()) {
                 int waitMs = submission.retryAfterMs() > 0
                     ? submission.retryAfterMs() : 2_000;
-                firstPollNotBeforeNanos =
-                    System.nanoTime() + waitMs * 1_000_000L;
+                recordNextPollWait(waitMs);
             }
         } catch (IOException failure) {
             submitFailure = failure;
@@ -209,6 +219,24 @@ final class AsyncPlanTrip {
     private PlanTripClient.Draft recordTimeout() throws OvsaClient.Failure {
         return recordTerminal(
             new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT, 0));
+    }
+
+    // The latest advertised wait wins, but a shorter concurrent
+    // hint never shortens a window already promised to the server.
+    private synchronized void recordNextPollWait(int waitMs) {
+        long until = System.nanoTime() + waitMs * 1_000_000L;
+        if (until > nextPollNotBeforeNanos) nextPollNotBeforeNanos = until;
+    }
+
+    // Wait out only the still-valid remainder of the shared window
+    // (#703); an elapsed hint is not reused. Returns the settled
+    // draft if the other owner landed it meanwhile.
+    private PlanTripClient.Draft waitForNextPollWindow()
+            throws InterruptedException, OvsaClient.Failure {
+        long remainingNanos = nextPollNotBeforeNanos - System.nanoTime();
+        if (remainingNanos <= 0) return null;
+        return pause((int) Math.min(Integer.MAX_VALUE,
+            (remainingNanos + 999_999L) / 1_000_000L));
     }
 
     private PlanTripClient.Draft pause(int millis)
