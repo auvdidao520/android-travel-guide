@@ -378,7 +378,7 @@ public final class ItineraryDaysActivity extends Activity {
         name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ItineraryDays.MAX_NAME)});
         name.setHint("日程名称");
         name.setText(restoredEdit != null ? restoredEdit.name
-            : old == null ? "第 " + (draft.days.size() + 1) + " 天" : old.name);
+            : old == null ? draft.defaultName() : old.name);
         editor.addView(name);
         LocalDate[] date = {restoredEdit != null ? restoredEdit.date
             : old == null ? null : old.date};
