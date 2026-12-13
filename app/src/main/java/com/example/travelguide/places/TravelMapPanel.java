@@ -94,6 +94,10 @@ public final class TravelMapPanel extends FrameLayout {
     // One requested fix across pause/recreation (#343); saved as a
     // boolean only, never a coordinate.
     private final PendingLocate pendingLocate = new PendingLocate();
+    // Camera-claim snapshot from when the current fix was asked
+    // (#699): a drag while it is pending keeps the user's framing
+    // when the fix lands late; the dot still updates.
+    private int locateClaim;
     private final Button importButton;
     private final TextView pinStatus;
     // Pin-load state apart from base-map readiness, so the map
@@ -542,6 +546,7 @@ public final class TravelMapPanel extends FrameLayout {
                 Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATE_PERMISSION);
             return;
         }
+        locateClaim = tripCamera.claimSequence();
         pendingLocate.request();
         startLocationIfReady();
     }
@@ -554,6 +559,7 @@ public final class TravelMapPanel extends FrameLayout {
             locationNotice("未开启定位，仍可正常浏览地图。");
             return;
         }
+        locateClaim = tripCamera.claimSequence();
         pendingLocate.request();
         startLocationIfReady();
     }
@@ -579,11 +585,18 @@ public final class TravelMapPanel extends FrameLayout {
                         .anchor(.5f, .5f).zIndex(120).icon(BitmapDescriptorFactory.fromBitmap(locationDot())));
                     if (next == null) throw new IllegalStateException("No location marker");
                     locationMarker.replace(next);
-                    map.animateCamera(CameraUpdateFactory.newLatLngZoom(center, precise ? 16f : 13f));
-                    // The user's own fix owns the camera now: a late
-                    // same-draft road result must not pull it back to
-                    // the trip when it redraws (#198).
-                    tripCamera.userMovedCamera();
+                    // The dot always updates, but the camera only
+                    // follows when the user has not re-framed since
+                    // asking (#699): a drag while the fix was
+                    // pending keeps the place they dragged to.
+                    // Tapping the crosshair again re-requests it.
+                    if (!tripCamera.claimedSince(locateClaim)) {
+                        map.animateCamera(CameraUpdateFactory.newLatLngZoom(center, precise ? 16f : 13f));
+                        // The user's own fix owns the camera now: a
+                        // late same-draft road result must not pull
+                        // it back to the trip when it redraws (#198).
+                        tripCamera.userMovedCamera();
+                    }
                     announceForAccessibility(label + "已显示在地图上");
                 } catch (RuntimeException | LinkageError error) {
                     // The new fix could not be shown; drop any dot rather than
