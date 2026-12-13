@@ -99,6 +99,11 @@ public final class ItineraryRouteActivity extends Activity {
     private boolean routeReplaced;
     private boolean rowsEntered;
     private boolean sheetCollapsed;
+    // Sheet geometry for the collapsed cap (#833): the stage the
+    // sheet floats in, its top margin and the desired offset.
+    private android.widget.FrameLayout sheetStage;
+    private int sheetTopMarginPx;
+    private int desiredCollapsedPx;
     // Only the latest 替换 request may show its picker (#360): tapping
     // two stops before the saved-places read returns used to stack
     // two dialogs, and the stale one resurfaced tappable but inert.
@@ -128,6 +133,21 @@ public final class ItineraryRouteActivity extends Activity {
         return ItineraryRoute.parse(result.getStringExtra(DRAFT));
     }
 
+    /**
+     * Collapsed translation that keeps the whole handle inside the
+     * stage (#833): sheet top margin + offset + handle bottom
+     * (2dp padding + 28dp handle) must not pass the stage height.
+     * Before first layout (height 0) the desired offset stands and
+     * the layout listener re-caps it; a stage too short for any
+     * collapse returns 0, leaving the handle visible expanded.
+     */
+    private int collapsedOffsetPx() {
+        if (sheetStage == null || sheetStage.getHeight() <= 0)
+            return desiredCollapsedPx;
+        int room = sheetStage.getHeight() - sheetTopMarginPx - dp(30);
+        return Math.min(desiredCollapsedPx, Math.max(0, room));
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         id = getIntent().getLongExtra(ID, 0);
@@ -140,6 +160,7 @@ public final class ItineraryRouteActivity extends Activity {
         TravelUi.inset(this, root);
         // Stage: map on top, white sheet floating up over its lower edge.
         FrameLayout stage = new FrameLayout(this);
+        sheetStage = stage;
         map = new ItineraryRouteMap(this, state);
         boolean landscape = getResources().getConfiguration().orientation
             == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
@@ -173,10 +194,12 @@ public final class ItineraryRouteActivity extends Activity {
             dp(44), dp(5), Gravity.CENTER));
         sheet.addView(handle, new LinearLayout.LayoutParams(-1, dp(28)));
         // Two snaps like the preview: expanded 0 / collapsed 196dp
-        // (120dp in landscape so the handle and status stay on stage).
+        // (120dp in landscape), capped by the stage height so a low
+        // window never pushes the handle off stage (#833).
         // Reveal is never applied to the sheet itself: its translationY
         // belongs to the drag/snap system.
-        int collapsedPx = dp(landscape ? 120 : 196);
+        desiredCollapsedPx = dp(landscape ? 120 : 196);
+        sheetTopMarginPx = dp(landscape ? 190 : 300);
         // Recreation of the same trip keeps the sheet choice the
         // user last made (#711), re-applied at this orientation's
         // collapsed offset below -- never the old pixel translation.
@@ -184,9 +207,9 @@ public final class ItineraryRouteActivity extends Activity {
         sheetCollapsed = state != null && state.getBoolean(SHEET_COLLAPSED);
         TravelUi.makeSheetDraggable(sheet, handle,
             (index, offsetPx) -> sheetCollapsed = offsetPx != 0,
-            0, collapsedPx);
+            () -> new int[]{0, collapsedOffsetPx()});
         handle.setOnClickListener(v -> {
-            int target = sheetCollapsed ? 0 : collapsedPx;
+            int target = sheetCollapsed ? 0 : collapsedOffsetPx();
             sheetCollapsed = !sheetCollapsed;
             if (TravelUi.animationsEnabled(this)) {
                 sheet.animate().translationY(target)
@@ -196,7 +219,14 @@ public final class ItineraryRouteActivity extends Activity {
                 sheet.setTranslationY(target);
             }
         });
-        sheet.setTranslationY(sheetCollapsed ? collapsedPx : 0);
+        sheet.setTranslationY(sheetCollapsed ? collapsedOffsetPx() : 0);
+        // A stage that shrinks under a collapsed sheet (split
+        // screen, low landscape) re-caps the offset so the handle
+        // stays reachable (#833); expanded sheets are untouched.
+        stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (sheetCollapsed && b - t != ob - ot)
+                sheet.setTranslationY(sheetCollapsed ? collapsedOffsetPx() : 0);
+        });
         LinearLayout body = TravelUi.column(this);
         body.setPadding(0, 0, 0, dp(8));
         status = TravelUi.text(this, "正在读取本机行程…", 13, TravelUi.SECONDARY, false);
@@ -249,7 +279,7 @@ public final class ItineraryRouteActivity extends Activity {
         scroll.addView(body);
         sheet.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         FrameLayout.LayoutParams sheetSpace = new FrameLayout.LayoutParams(-1, -1, Gravity.BOTTOM);
-        sheetSpace.topMargin = dp(landscape ? 190 : 300);
+        sheetSpace.topMargin = sheetTopMarginPx;
         sheetSpace.leftMargin = dp(10);
         sheetSpace.rightMargin = dp(10);
         stage.addView(sheet, sheetSpace);
