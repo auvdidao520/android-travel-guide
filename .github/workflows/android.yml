@@ -400,6 +400,8 @@ jobs:
             tests/PlaceSaveMailboxHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlaceSaveMailboxHostTest
           python3 tests/test_place_save_outcome.py
+      - name: Check restored place detail keeps saving state
+        run: python3 tests/test_place_save_rotation_detail.py
       - name: Check undrawn saved pins stay visible and redraw
         run: python3 tests/test_travel_pin_draw_partial.py
       - name: Check late road result keeps the user camera
