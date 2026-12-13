@@ -816,6 +816,20 @@ public final class PlacesActivity extends Activity {
         if (map != null) startActivity(map);
     }
 
+    /** Built-in hot words, each with the category it means (#716). */
+    private enum HotWord {
+        WEST_LAKE("西湖", PoiSearch.Category.SIGHT),
+        LINGYIN("灵隐寺", PoiSearch.Category.SIGHT),
+        LONGJING_TEA("龙井茶", PoiSearch.Category.FOOD),
+        HANGBANG("杭帮菜", PoiSearch.Category.FOOD);
+        final String label;
+        final PoiSearch.Category category;
+        HotWord(String label, PoiSearch.Category category) {
+            this.label = label;
+            this.category = category;
+        }
+    }
+
     /** Glass suggestion panel shown while the keyword box is focused. */
     private LinearLayout buildSuggestions() {
         LinearLayout panel = column();
@@ -841,8 +855,17 @@ public final class PlacesActivity extends Activity {
         suggestions.addView(categories, categoriesSpace);
         suggestions.addView(suggestionLabel("热门搜索"), spaced(12));
         LinearLayout hot = row();
-        for (String word : new String[] {"西湖", "灵隐寺", "龙井茶", "杭帮菜"}) {
-            Button chip = suggestionChip(word, () -> { keyword.setText(word); search(); });
+        for (HotWord word : HotWord.values()) {
+            // A built-in shortcut carries its own intended category
+            // (#716): tapping the cuisine 「杭帮菜」 from the default
+            // 景点 tab must search 餐饮, not submit the word under
+            // whatever tab happens to be selected. Selecting it
+            // here also redraws the tabs via runSearch/selectScreen.
+            Button chip = suggestionChip(word.label, () -> {
+                keyword.setText(word.label);
+                category = word.category;
+                search();
+            });
             weight(hot, chip);
         }
         LinearLayout.LayoutParams hotSpace = new LinearLayout.LayoutParams(-1, -2);
