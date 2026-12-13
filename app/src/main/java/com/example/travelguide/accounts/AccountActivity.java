@@ -307,11 +307,18 @@ public final class AccountActivity extends Activity {
         if (isFinishing() && retainedAvatarSave == attachedAvatarSave)
             retainedAvatarSave = null;
         // Same for the guest-auth outcome (#602): it stays retained
-        // for the recreated instance; leaving for good drops it, so
-        // a stale notice cannot pop up on the next visit (whose own
-        // session re-read shows the real state either way).
+        // for the recreated instance. Leaving for good drops only
+        // an outcome that already finished -- the next visit's own
+        // session re-read shows the real state, so no stale notice
+        // pops up. A still-running submitted operation stays
+        // retained (#695): the page reopened at once may read the
+        // not-yet-signed-in state first, and only this outcome can
+        // refresh it to the real session (or show the failure)
+        // when the write lands. It is never re-submitted.
         if (attachedGuestAuth != null) attachedGuestAuth.detach(guestAuthWakeup);
-        if (isFinishing() && retainedGuestAuth == attachedGuestAuth)
+        if (isFinishing() && retainedGuestAuth == attachedGuestAuth
+                && attachedGuestAuth != null
+                && attachedGuestAuth.isFinished())
             retainedGuestAuth = null;
         // Same for the logout outcome (#617): it stays retained
         // for the recreated instance; leaving for good drops it,
