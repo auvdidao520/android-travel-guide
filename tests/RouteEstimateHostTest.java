@@ -178,6 +178,54 @@ final class RouteEstimateHostTest {
             "issue 471: an invalid point makes the whole geometry undrawable");
         check(RouteEstimate.providerGeometry(List.of(List.of(one)), Function.identity(), Function.identity()).isEmpty(),
             "one point is not a route; never add itinerary endpoints");
+        // Issue #722: a complete candidate whose steps are
+        // A->B, B->B, B->C. The middle zero-length step's point is
+        // exactly where its neighbours already join, so there is
+        // no road gap: dropping the whole line kept only the
+        // duration, or let a slower complete alternative replace
+        // both line and duration. The Node lookup already keeps
+        // this candidate; Android must too, with its own duration.
+        var joinedSteps = Arrays.asList(List.of(one, two),
+            List.of(two, two), List.of(two, three));
+        check(RouteEstimate.providerGeometry(joinedSteps,
+                Function.identity(), Function.identity())
+                .equals(List.of(List.of(one, two), List.of(two, three))),
+            "issue 722: joined zero-length step is skipped, road kept whole");
+        var joinedFirst = RouteEstimate.providerResult(true, List.of(420L, 600L),
+            Long::longValue,
+            n -> RouteEstimate.providerGeometry(
+                n == 420L ? joinedSteps
+                    : Arrays.asList(List.of(one, two), List.of(two, three)),
+                Function.identity(), Function.identity()), one, three);
+        check(joinedFirst.seconds() == 420
+                && joinedFirst.lines().equals(List.of(List.of(one, two), List.of(two, three))),
+            "issue 722: joined candidate keeps its own duration and line");
+        // Only that exact join may be skipped. A zero-length step
+        // anywhere else is a real gap (#471): separated, leading,
+        // trailing, or joining only one side all stay undrawable,
+        // and no connecting line is invented.
+        check(RouteEstimate.providerGeometry(
+                Arrays.asList(List.of(one, two), List.of(four, four), List.of(four, three)),
+                Function.identity(), Function.identity()).isEmpty(),
+            "issue 722: separated zero-length step still fails the road");
+        check(RouteEstimate.providerGeometry(
+                Arrays.asList(List.of(one, one), List.of(two, three)),
+                Function.identity(), Function.identity()).isEmpty(),
+            "issue 722: leading zero-length step still fails the road");
+        check(RouteEstimate.providerGeometry(
+                Arrays.asList(List.of(one, two), List.of(three, three)),
+                Function.identity(), Function.identity()).isEmpty(),
+            "issue 722: trailing zero-length step still fails the road");
+        check(RouteEstimate.providerGeometry(
+                Arrays.asList(List.of(one, two), List.of(two, two), List.of(four, three)),
+                Function.identity(), Function.identity()).isEmpty(),
+            "issue 722: zero-length step not joining the next step fails");
+        check(RouteEstimate.providerGeometry(
+                Arrays.asList(List.of(one, two), List.of(two, two),
+                    List.of(two, two), List.of(two, three)),
+                Function.identity(), Function.identity())
+                .equals(List.of(List.of(one, two), List.of(two, three))),
+            "issue 722: consecutive joined zero-length steps are skipped");
         check(RouteEstimate.providerGeometry(List.of(Collections.nCopies(20_001, one)),
             Function.identity(), Function.identity()).isEmpty(), "oversized geometry unavailable rather than truncated");
         // Issue #463: with a saved day layout the straight-line total
