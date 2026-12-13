@@ -181,7 +181,12 @@ final class ItineraryExchange {
     }
 
     static Trip read(InputStream input) throws IOException {
-        if (input == null) throw new BadFile(Problem.INVALID);
+        // No stream at all (#764): openInputStream() returns null
+        // when the document provider crashed, so zero bytes were
+        // read and the file was never judged. That is an unreadable
+        // file the user can retry, not an invalid one; only content
+        // actually read and failing validation is BadFile.
+        if (input == null) throw new IOException("No input stream");
         ByteArrayOutputStream data = new ByteArrayOutputStream();
         byte[] buffer = new byte[4096];
         int len;

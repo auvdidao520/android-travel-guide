@@ -101,6 +101,8 @@ jobs:
         run: python3 tests/test_note_import_failure.py
       - name: Check itinerary import survives close failure, save reported apart
         run: python3 tests/test_itinerary_import_close_failure.py
+      - name: Check itinerary import null stream is unreadable, not invalid
+        run: python3 tests/test_itinerary_import_null_stream.py
       - name: Check replacement picker never stacks two dialogs
         run: python3 tests/test_replacement_picker_single.py
       - name: Check directions supersedes pending replacement picker
