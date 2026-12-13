@@ -53,6 +53,11 @@ public final class ItineraryRouteActivity extends Activity {
     private DeviceItineraryStore.Entry entry;
     private ItineraryRoute route;
     private Set<String> visited;
+    // A failed visit write's retry notice (#802): page state, not a
+    // one-off label, so an unrelated re-render (a late road result)
+    // cannot erase it. Cleared when the next visit attempt starts
+    // and when a visit write settles successfully.
+    private String visitFailureNotice;
     // Accepted visit write whose result this page has not seen yet;
     // carried through recreation so the restored page can replay it
     // instead of trusting a read from before it committed (#367).
@@ -685,19 +690,27 @@ public final class ItineraryRouteActivity extends Activity {
         nextStop.setVisibility(!dirty && progress != null && progress.next != null
             ? android.view.View.VISIBLE : android.view.View.GONE);
         nextStop.setEnabled(!saving);
+        String text;
         if (comparingDraft())
-            progressStatus.setText("未保存的站序：" + ItineraryRoute.parse(pendingDraft).title());
-        else if (dirty) progressStatus.setText("保存站点改动后可继续记录到访。");
-        else if (progress == null) progressStatus.setText("暂时无法读取到访进度，请从历史行程重新打开。");
+            text = "未保存的站序：" + ItineraryRoute.parse(pendingDraft).title();
+        else if (dirty) text = "保存站点改动后可继续记录到访。";
+        else if (progress == null) text = "暂时无法读取到访进度，请从历史行程重新打开。";
         else {
             String count = "到访进度 " + progress.visited + "/" + entry.route.stops().size();
-            progressStatus.setText(count + (progress.next == null
-                ? " · 全部到访" : " · 下一站：" + progress.next.name));
+            text = count + (progress.next == null
+                ? " · 全部到访" : " · 下一站：" + progress.next.name);
         }
+        // The failure notice rides every render until the user
+        // retries or another visit settles (#802); road results
+        // update durations without wiping it.
+        if (visitFailureNotice != null) text = visitFailureNotice + " " + text;
+        progressStatus.setText(text);
     }
 
     private void markVisit(ItineraryRoute.Stop stop, boolean mark) {
         if (saving || dirty() || visited == null) return;
+        // A new attempt supersedes the old failure notice (#802).
+        visitFailureNotice = null;
         // Record the write before dispatching it: if the page is
         // recreated before the result returns, saved state carries
         // it to the restored page, which replays it (#367).
@@ -768,8 +781,16 @@ public final class ItineraryRouteActivity extends Activity {
                     scheduleDays = null;
                     readOnly = scheduleUnknown = true;
                 }
+                // Only the retryable failure is retained as state
+                // (#802); the other outcomes already render through
+                // progress being unknown/replaced. A settled visit
+                // clears any earlier failure.
+                visitFailureNotice = outcome
+                        == ItineraryVisitProgress.PendingVisit.Outcome.FAILED
+                    ? outcome.notice : null;
                 render();
-                if (outcome.notice != null) progressStatus.setText(outcome.notice);
+                if (outcome.notice != null && visitFailureNotice == null)
+                    progressStatus.setText(outcome.notice);
             });
         });
     }
