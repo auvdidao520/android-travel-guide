@@ -62,32 +62,27 @@ record PlanRow(Kind kind, String text, String time) {
         for (PlanRow row : rows) {
             if (text.length() > 0) text.append('\n');
             if (row.time() != null) text.append(row.time()).append(' ');
-            text.append(snapshotText(row));
+            text.append(snapshotText(row, Snapshot.HISTORY));
         }
         return text.toString();
     }
 
-    /**
-     * Row text as persisted (#552). 路线待查询 is a live state, not
-     * history: a leg still being queried when the user saves would
-     * otherwise claim forever that a query is coming, even after the
-     * road lands in the chat. The snapshot states what was true at
-     * save time. Only a transport row's trailing live label is
-     * rewritten -- a stop named like the label keeps its name (#113).
-     */
-    private static String snapshotText(PlanRow row) {
-        // Every live pending label (#727) is a state at save time, not
-        // history: queued, awaiting consent, and unconfigured alike.
-        if (row.kind() == Kind.TRANSPORT) {
-            for (String pending : new String[] {" · 路线待查询",
-                    " · 同意高德地图后可查路线", " · 本机未配置，不能查路"}) {
-                if (row.text().endsWith(pending))
-                    return row.text().substring(0,
-                        row.text().length() - pending.length())
-                        + " · 保存时未获得用时";
-            }
+    private enum Snapshot { HISTORY, STOPS_ONLY }
+
+    /** Only a transport row can lose a live query promise (#552, #727, #783). */
+    private static String snapshotText(PlanRow row, Snapshot target) {
+        String text = row.text();
+        if (row.kind() != Kind.TRANSPORT) return text;
+        int split = text.lastIndexOf(" · ");
+        if (split < 0) return text;
+        String status = text.substring(split);
+        boolean history = target == Snapshot.HISTORY;
+        // An unconfigured build still cannot query after a process restart.
+        if (status.equals(" · 路线待查询") || status.equals(" · 同意高德地图后可查路线")
+                || (history && status.equals(" · 本机未配置，不能查路"))) {
+            return text.substring(0, split) + (history ? " · 保存时未获得用时" : " · 道路未恢复");
         }
-        return row.text();
+        return text;
     }
 
     static String identityText(List<PlanRow> rows) {
@@ -165,6 +160,15 @@ record PlanRow(Kind kind, String text, String time) {
         }
         PlanRow[] oldLabels = alignedLegLabels(route, rows);
         if (oldLabels == null) return null;
+        if (preview.stopsOnly()) {
+            // A reclaimed process lost its queries, not the saved durations (#783).
+            ArrayList<PlanRow> restored = new ArrayList<>(rows.size());
+            for (PlanRow row : rows) {
+                String label = snapshotText(row, Snapshot.STOPS_ONLY);
+                restored.add(label.equals(row.text()) ? row : transport(label));
+            }
+            return restored;
+        }
         // Tips belong to the stop above them and keep that place; only
         // the transport row after each stop is re-derived.
         List<List<PlanRow>> tips = new ArrayList<>();
