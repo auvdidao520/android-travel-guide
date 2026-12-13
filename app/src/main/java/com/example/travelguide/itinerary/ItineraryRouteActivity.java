@@ -191,7 +191,11 @@ public final class ItineraryRouteActivity extends Activity {
                 queryingLegs.add(key);
                 legWalk.remove(key);
                 legDrive.remove(key);
-                if (route != null && entry != null) render();
+                // A draft holds only the route, no history entry
+                // (#706): its timeline must still show 查询中 and
+                // the queried durations, so any route on screen
+                // re-renders, not only a loaded history trip.
+                if (route != null) render();
             }
             @Override public void onRoadResult(RouteEstimate.Segment segment,
                     RouteEstimate.Mode mode, RouteEstimate.Result result) {
@@ -199,7 +203,7 @@ public final class ItineraryRouteActivity extends Activity {
                 String key = legKey(segment.from(), segment.to());
                 (mode == RouteEstimate.Mode.WALK ? legWalk : legDrive).put(key, result);
                 if (legWalk.containsKey(key) && legDrive.containsKey(key)) queryingLegs.remove(key);
-                if (route != null && entry != null) render();
+                if (route != null) render();
             }
             @Override public void onInvalidate() {
                 map.onInvalidate();
@@ -937,7 +941,8 @@ public final class ItineraryRouteActivity extends Activity {
                 && !saving)
             load(null);
         // onStop invalidated provider durations; repaint legs so they show "—" again.
-        if (route != null && entry != null) render();
+        // Draft routes repaint too (#706), not only history trips.
+        if (route != null) render();
     }
     @Override protected void onPause() { if (map != null) map.pause(); super.onPause(); }
     @Override protected void onStop() {
