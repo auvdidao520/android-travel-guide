@@ -90,7 +90,7 @@ const coordinates = ({ longitude, latitude }) => longitude.toFixed(6) + ',' + la
 /** Returns no adapter when deployment has not supplied a Web Service key. */
 export function createAmapRoadLookup({ apiKey, fetchImpl = globalThis.fetch } = {}) {
   if (typeof apiKey !== 'string' || !apiKey.trim()) return undefined;
-  return async (binding, { signal, allowMultipart = false, fits } = {}) => {
+  const lookup = async (binding, { signal, allowMultipart = false, fits } = {}) => {
     const mode = MODES.get(binding.mode);
     if (!mode || binding.coordinateSystem !== 'GCJ-02' || signal?.aborted) return null;
     const origin = coordinates(binding.from), destination = coordinates(binding.to);
@@ -136,4 +136,7 @@ export function createAmapRoadLookup({ apiKey, fetchImpl = globalThis.fetch } = 
       return null;
     }
   };
+  // Static capabilities let the bridge skip work without calling the adapter.
+  lookup.supportedModes = Object.freeze([...MODES.keys()]);
+  return lookup;
 }

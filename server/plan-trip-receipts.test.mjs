@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
+import { createAmapRoadLookup } from './amap-road-lookup.mjs';
 import { createBridge } from './bridge.mjs';
 import { buildPlanTripDraft } from './plan-trip-contract.mjs';
 import { createPlanTripReceipts, receiptKey } from './plan-trip-receipts.mjs';
@@ -403,6 +404,50 @@ test('a validated single-stop draft with no legs settles without the started not
   assert.equal(calls, 0);
   // The dispatch slot is free for the next normal request.
   await expect(s.start(other), 202, waiting);
+});
+
+const transitOnly = { ...proposedRoute, modes: ['publicTransit', 'publicTransit'] };
+const noRoads = (draft) => ({ draft: { ...draft,
+  legs: draft.legs.map((leg) => ({ ...leg, status: 'unavailable' })) } });
+
+test('AMap settles transit-only drafts without started but waits for mixed routes (#786)', async (t) => {
+  let calls = 0;
+  const roadLookup = createAmapRoadLookup({ apiKey: 'fixture', fetchImpl() {
+    calls++;
+    return Response.json({ status: '0' });
+  } });
+  const s = await scenario(t, { roadLookup });
+  const first = key(), next = key();
+  await expect(s.start(first, roadRequest, undefined, optIn), 202, waiting);
+  const done = await s.complete(s.events[0], { proposal: transitOnly });
+  assert.equal(done.received.ok, true, done.received.error);
+  await expect(s.status(first), 200, noRoads(done.draft));
+  assert.equal(calls, 0);
+
+  // The next dispatch can start now, but walking still needs a trusted notice.
+  await expect(s.start(next, roadRequest, undefined, optIn), 202, waiting);
+  const mixed = await s.complete(s.events[1], { proposal: proposedRoute });
+  assert.equal(mixed.received.ok, true, mixed.received.error);
+  await expect(s.status(next), 202, waiting);
+  assert.equal(calls, 0);
+  assert.equal((await s.mark(s.events[1])).ok, true);
+  await expect(finished(s, next), 200, noRoads(mixed.draft));
+  assert.equal(calls, 1);
+});
+
+test('an adapter without declared modes can still look up transit after started (#786)', async (t) => {
+  const calls = [];
+  const s = await scenario(t, { roadLookup({ mode }) { calls.push(mode); return null; } });
+  const authorization = key();
+  await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  const done = await s.complete(event, { proposal: transitOnly });
+  assert.equal(done.received.ok, true, done.received.error);
+  await expect(s.status(authorization), 202, waiting);
+  assert.deepEqual(calls, []);
+  assert.equal((await s.mark(event)).ok, true);
+  await expect(finished(s, authorization), 200, noRoads(done.draft));
+  assert.deepEqual(calls, transitOnly.modes);
 });
 
 test('a started notice for a different task than the artifact degrades without road calls (#362)', async (t) => {
