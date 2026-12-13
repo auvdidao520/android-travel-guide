@@ -38,9 +38,10 @@ class HistoryMapLoadTimeoutRetry(unittest.TestCase):
                       'the dead instance must be released')
         self.assertIn('startMap()', retry,
                       'a fresh base map must be created in place')
-        for kept in ('route =', 'mode =', 'rows', 'shownSegments ='):
-            self.assertNotIn(kept, retry,
-                             'retry must keep route/mode/edits: ' + kept)
+        for kept in (r'\broute\s*=[^=]', r'\bmode\s*=[^=]', r'\brows\b',
+                     r'\bshownSegments\s*=[^=]'):
+            self.assertNotRegex(retry, kept,
+                                'retry must keep route/mode/edits: ' + kept)
 
     def test_resume_after_timeout_recreates_instead_of_rewaiting(self):
         resume = body(r'void resume\(\) \{.*?\n    }')

@@ -46,6 +46,12 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     // which owns the layout, so pins never renumber by route order.
     private java.util.Map<String, String> labels = java.util.Map.of();
     private boolean resumed, ready, closed;
+    // The created SDK view never sent its loaded callback within
+    // the wait (#707): the status offers an in-place reload and
+    // returning to the page recreates the base map instead of
+    // re-waiting on that instance. Only the SDK view is replaced;
+    // the prepared route, mode and edits below stay as they are.
+    private boolean loadTimedOut;
     // A draw that threw after the base map was ready (#430): the
     // map is hidden rather than half-drawn, but the prepared route
     // is still owed one redraw when the page resumes — the SDK may
@@ -66,7 +72,10 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     private final Bundle restoredMapState;
     private boolean cameraRestoredPending;
     private final Runnable timeout = () -> {
-        if (!ready && !closed) stateText("地图尚未加载，可先编辑下方站点。");
+        if (ready || closed) return;
+        loadTimedOut = true;
+        stateText("地图尚未加载，可先编辑下方站点。点击重新加载。");
+        state.setClickable(true);
     };
 
     private final RadioButton walkButton, driveButton;
@@ -109,6 +118,11 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         LayoutParams stateSpace = new LayoutParams(-2, -2, Gravity.CENTER);
         stateSpace.setMargins(dp(24), 0, dp(24), 0);
         addView(state, stateSpace);
+        // In-place reload after a load timeout (#707); inert in
+        // every other state, where the status is only a label.
+        state.setOnClickListener(v -> {
+            if (loadTimedOut && !ready) retryLoad();
+        });
 
         // Glass segmented control floating over the map surface.
         modeControls = new RadioGroup(host);
@@ -257,6 +271,7 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
             // and surface punch-through.
             TextureMapView view = new TextureMapView(host);
             mapView = view;
+            loadTimedOut = false;
             view.onCreate(restoredMapState);
             // Keep vertical map drags from being stolen by the surrounding ScrollView.
             view.setOnTouchListener((v, event) -> {
@@ -386,8 +401,35 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         }
     }
 
+    /**
+     * Recreates only the base map after a load timeout (#707).
+     * The replaced instance's late loaded callback is ignored by
+     * the view-identity check in startMap, so it cannot mark the
+     * new instance ready or draw over it.
+     */
+    private void retryLoad() {
+        if (closed || ready || route == null) return;
+        loadTimedOut = false;
+        releaseMap();
+        startMap();
+        if (mapView == null && !closed) {
+            // Gate/creation failed again: keep the tap-to-retry
+            // armed on the failure message startMap just showed.
+            loadTimedOut = true;
+            state.setText(state.getText() + "点击重新加载。");
+            state.setClickable(true);
+        }
+    }
+
     void resume() {
         resumed = true;
+        if (loadTimedOut && mapView != null && !ready && !closed && route != null) {
+            // Returning after a timeout recreates the base map
+            // (#707) instead of re-arming the wait on the instance
+            // that never called back.
+            retryLoad();
+            return;
+        }
         if (mapView == null) {
             // Returning to the page retries a failed SDK start (#461);
             // startMap re-checks key/ABI/consent, and the edits below
@@ -421,6 +463,9 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     private void stateText(String message) {
         state.setText(message);
         state.setVisibility(View.VISIBLE);
+        // Only the timeout (and a failed reload) arms the tap;
+        // every other status is a plain label.
+        state.setClickable(false);
     }
     private int dp(int n) { return TravelUi.dp(host, n); }
 }
