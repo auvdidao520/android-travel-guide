@@ -62,11 +62,22 @@ public final class PlacesActivity extends Activity {
     private static final String STATE_SAVED = "places_saved";
     private static final String STATE_PICKER_SELECTION = "places_picker_selection";
     private static final String STATE_DETAIL_PLACE = "places_detail_place";
+    private static final String STATE_LIST_ANCHOR_ID = "places_list_anchor_id";
+    private static final String STATE_LIST_ANCHOR_INDEX = "places_list_anchor_index";
+    private static final String STATE_LIST_ANCHOR_OFFSET = "places_list_anchor_offset";
     private Future<?> query;
     private Future<?> photoQuery;
     private boolean saved;
     private PlaceStore store;
     private LinearLayout controls, results;
+    private ScrollView resultsScroll;
+    // Result rows parallel to displayed, for the browsing anchor.
+    private final ArrayList<View> resultRowViews = new ArrayList<>();
+    // Place being browsed, saved across recreation so rotation
+    // returns to it instead of the list top (#701); consumed by
+    // the first render after recreation, dropped by a fresh
+    // user search.
+    private PlacesListAnchor listAnchor = PlacesListAnchor.none();
     private View controlsWrap;
     private EditText city, keyword;
     private TextView status;
@@ -123,6 +134,10 @@ public final class PlacesActivity extends Activity {
                 state.getStringArrayList(STATE_PICKER_SELECTION);
             if (restoredSelection != null) pickerSelection.addAll(restoredSelection);
         }
+        if (state != null) listAnchor = PlacesListAnchor.restore(
+            state.getString(STATE_LIST_ANCHOR_ID),
+            state.getInt(STATE_LIST_ANCHOR_INDEX, -1),
+            state.getInt(STATE_LIST_ANCHOR_OFFSET));
         // The detail open at rotation time rides the saved state
         // (#689): parse it now, reopen it once the page is built.
         // A place that no longer parses falls back to the list
@@ -162,7 +177,12 @@ public final class PlacesActivity extends Activity {
         LinearLayout nav = row();
         nav.setPadding(dp(4), dp(4), dp(4), dp(4));
         searchButton = action("地点搜索", this::search);
-        savedButton = action("我的地图标记点", this::loadSaved);
+        savedButton = action("我的地图标记点", () -> {
+            // A user switch to the saved list starts at its top;
+            // only the recreation reload restores the anchor (#701).
+            listAnchor = PlacesListAnchor.none();
+            loadSaved();
+        });
         weight(nav, searchButton); weight(nav, savedButton);
         LinearLayout.LayoutParams navParams = new LinearLayout.LayoutParams(-1, -2);
         navParams.topMargin = dp(14);
@@ -266,6 +286,7 @@ public final class PlacesActivity extends Activity {
         page.addView(actions, actionsParams);
 
         ScrollView scroll = new ScrollView(this);
+        resultsScroll = scroll;
         scroll.setPadding(dp(16), 0, dp(16), dp(16));
         scroll.setClipToPadding(false);
         results = column();
@@ -318,6 +339,10 @@ public final class PlacesActivity extends Activity {
             out.putString(STATE_COMMITTED_CATEGORY, pageState.committedCategory);
             out.putBoolean(STATE_SAVED, saved);
         }
+        captureVisibleListAnchor();
+        out.putString(STATE_LIST_ANCHOR_ID, listAnchor.placeId);
+        out.putInt(STATE_LIST_ANCHOR_INDEX, listAnchor.index);
+        out.putInt(STATE_LIST_ANCHOR_OFFSET, listAnchor.offset);
         out.putStringArrayList(STATE_PICKER_SELECTION, new ArrayList<>(pickerSelection));
         if (openDetail != null) {
             try {
@@ -389,8 +414,14 @@ public final class PlacesActivity extends Activity {
 
     /** User-triggered search: the box text is confirmed and committed. */
     private void search() {
-        String wantedCity = city.getText().toString().trim();
-        String words = keyword.getText().toString().trim();
+        // A fresh user search starts at its own top; the browsing
+        // anchor only serves the recreation reload (#701).
+        listAnchor = PlacesListAnchor.none();
+        // strip(), not trim(): a city/keyword of only full-width
+        // spaces (U+3000) is invisible blank and must take the same
+        // path as ASCII blank (#717, as in #683).
+        String wantedCity = city.getText().toString().strip();
+        String words = keyword.getText().toString().strip();
         pageState.commit(wantedCity, words, category.name());
         runSearch(wantedCity, words, category, true);
     }
@@ -415,8 +446,14 @@ public final class PlacesActivity extends Activity {
         runSearch(pageState.committedCity, pageState.committedKeyword, category, recordHistory);
     }
 
-    private void runSearch(String wantedCity, String words,
+    private void runSearch(String rawCity, String rawWords,
                            PoiSearch.Category wantedCategory, boolean recordHistory) {
+        // A committed query restored from saved state may still
+        // carry full-width blank (#717): normalise here too, so an
+        // all-blank city is rejected below and a blank keyword
+        // searches by category without a history entry.
+        final String wantedCity = rawCity.strip();
+        final String words = rawWords.strip();
         selectScreen(false);
         int token = newRevision();
         if (suggestions != null) suggestions.setVisibility(View.GONE);
@@ -470,6 +507,7 @@ public final class PlacesActivity extends Activity {
     private int newRevision() {
         if (query != null) query.cancel(true);
         displayed.clear();
+        resultRowViews.clear();
         results.removeAllViews();
         mapButton.setEnabled(false);
         int token = pageState.beginQuery();
@@ -572,8 +610,59 @@ public final class PlacesActivity extends Activity {
             addressParams.topMargin = dp(6);
             content.addView(address, addressParams);
             results.addView(entry, cardParams());
+            resultRowViews.add(entry);
         }
         TravelUi.enterStagger(results);
+        restoreListAnchor();
+    }
+
+    /**
+     * Anchor the place being browsed at save time (#701), so
+     * rotation without opening a detail restores this
+     * neighbourhood instead of the list top. An existing anchor
+     * (restored but not yet consumed) is never overwritten by
+     * the not-yet-scrolled viewport, and an unrendered list has
+     * no visible row to capture.
+     */
+    private void captureVisibleListAnchor() {
+        if (listAnchor.isActive() || resultRowViews.isEmpty()
+                || resultsScroll == null) return;
+        int[] bottoms = new int[resultRowViews.size()];
+        for (int i = 0; i < bottoms.length; i++)
+            bottoms[i] = resultRowViews.get(i).getBottom();
+        int index = PlacesListAnchor.visibleIndex(bottoms,
+            resultsScroll.getScrollY());
+        if (index < 0 || index >= displayed.size()) return;
+        listAnchor = PlacesListAnchor.of(displayed.get(index).id, index,
+            resultRowViews.get(index).getTop()
+                - resultsScroll.getScrollY());
+    }
+
+    /**
+     * Scroll the reloaded list back to the browsed place (#701),
+     * found by id so a changed list still lands on it or its
+     * nearest surviving neighbour. Consumed only once the posted
+     * scroll actually applies, so a second rotation in the post
+     * window hands the anchor on untouched (notes #681).
+     */
+    private void restoreListAnchor() {
+        if (!listAnchor.isActive() || resultsScroll == null) return;
+        final PlacesListAnchor pending = listAnchor;
+        List<String> ids = new ArrayList<>();
+        for (Place place : displayed) ids.add(place.id);
+        int target = pending.resolveIndex(ids);
+        if (target < 0 || target >= resultRowViews.size()) {
+            listAnchor = PlacesListAnchor.none();
+            return;
+        }
+        View row = resultRowViews.get(target);
+        int offset = pending.offset;
+        resultsScroll.post(() -> {
+            if (listAnchor == pending)
+                listAnchor = PlacesListAnchor.none();
+            resultsScroll.scrollTo(0,
+                Math.max(0, row.getTop() - offset));
+        });
     }
 
     private void details(Place place) {
@@ -926,14 +1015,14 @@ public final class PlacesActivity extends Activity {
         List<String> history = new ArrayList<>();
         if (raw != null) {
             for (String word : raw.split("\n")) {
-                if (!word.trim().isEmpty() && history.size() < 8) history.add(word);
+                if (!word.strip().isEmpty() && history.size() < 8) history.add(word.strip());
             }
         }
         return history;
     }
 
     private void recordSearch(String word) {
-        String clean = word.replace("\n", " ").trim();
+        String clean = word.replace("\n", " ").strip();
         if (clean.isEmpty()) return;
         List<String> history = readSearchHistory();
         history.remove(clean);
