@@ -255,7 +255,18 @@ public final class HistoryDetail {
                 && stopNames != null && !stopNames.isEmpty()
                 ? " · 站点为原始顺序" : "");
         boolean hasSnapshot = snapshot != null && !snapshot.trim().isEmpty();
+        // An applied day layout (#702) leaves the snapshot
+        // describing the pre-layout walk while the chain above
+        // groups by day; label it as the original arrangement
+        // like a manual edit (#549) instead of presenting two
+        // different walks as current. Text kept verbatim.
         String body = !hasSnapshot ? "（这份行程没有保存正文。）"
+            : grouped && routeEdited
+                ? "原始安排（不随手动编辑与分天调整更新，以上方分天分组为准）：\n"
+                    + snapshot.trim()
+            : grouped
+                ? "原始安排（分天调整前的计划，以上方分天分组为准）：\n"
+                    + snapshot.trim()
             : routeEdited ? "原始安排（不随手动编辑更新）：\n" + snapshot.trim()
             : snapshot.trim();
         String prefs = preferences == null ? "" : preferences.trim();

@@ -69,5 +69,37 @@ class HistoryMapDrawRetry(unittest.TestCase):
         # #425: a camera the user already moved is not yanked back.
         self.assertIn('draw(failedFit && !userMovedCamera)', resume)
 
+
+
+class TripOverlayRemovalFailure(unittest.TestCase):
+    """Issue #719: redraw cleared tripPending, then removed the old
+    trip overlays OUTSIDE the try. One marker.remove() throwing in
+    the SDK escaped the UI callback and left tripPending=false, so
+    the same retained draft never redrew even after the SDK
+    recovered. Cleanup failure must take the same bounded-retry
+    path as a draw failure (#230), and a failed removal must keep
+    the overlay tracked so the retry can remove it instead of
+    orphaning it on the map."""
+
+    def test_cleanup_runs_inside_the_protected_draw(self):
+        body = draw_trip_body()
+        try_at = body.index('try {')
+        cleanup_at = body.index('removeTripOverlays()')
+        self.assertGreater(cleanup_at, try_at,
+                           'old-overlay cleanup must be inside the try '
+                           'whose catch restores tripPending')
+        # A cleanup that reports failure aborts this draw before any
+        # new marker is added, so the catch keeps the draft pending.
+        self.assertIn('if (!removeTripOverlays())', body)
+
+    def test_removal_failure_is_contained_and_overlay_stays_tracked(self):
+        body = re.search(r'private boolean removeTripOverlays\(\) \{.*?\n    \}\n',
+                         PANEL, re.S)
+        self.assertIsNotNone(body, 'removeTripOverlays must report success/failure')
+        text = body.group(0)
+        self.assertIn('catch (RuntimeException | LinkageError', text,
+                      'one overlay remove() throwing must not escape')
+        self.assertIn('return removed;', text)
+
 if __name__ == '__main__':
     unittest.main()
