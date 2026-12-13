@@ -895,5 +895,7 @@ jobs:
         run: python3 tests/test_avatar_replace_commit_verified.py
       - name: Check legacy text planner accepts newline preference
         run: python3 tests/test_legacy_text_planner_newline_preference.py
+      - name: Check collapsed sheet keeps its handle on stage
+        run: python3 tests/test_sheet_collapse_keeps_handle.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

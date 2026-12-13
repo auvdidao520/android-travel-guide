@@ -32,10 +32,12 @@ class HistoryMapSheetRestore(unittest.TestCase):
             r'sheetCollapsed\s*=\s*state != null && state\.getBoolean\(',
             'recreation restores the choice; fresh open defaults '
             'expanded (#711)')
-        self.assertIn('sheet.setTranslationY(sheetCollapsed ? collapsedPx : 0)',
-                      ACTIVITY,
-                      'restore applies the new orientation collapsed '
-                      'offset, not the old pixels (#711)')
+        self.assertIn(
+            'sheet.setTranslationY(sheetCollapsed ? collapsedOffsetPx() : 0)',
+            ACTIVITY,
+            'restore applies the new orientation collapsed '
+            'offset (capped by stage height, #833), not the old '
+            'pixels (#711)')
 
 
 if __name__ == '__main__':
