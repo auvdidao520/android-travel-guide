@@ -18,6 +18,17 @@ ROUTE = (ROOT / 'app/src/main/java/com/example/travelguide/itinerary'
 
 
 class DraftLegDurationRefresh(unittest.TestCase):
+    def test_conversation_retains_map_delivery_and_refreshes_before_save(self):
+        chat = (ROOT / 'app/src/main/java/com/example/travelguide/itinerary'
+                '/ItineraryActivity.java').read_text(encoding='utf-8')
+        resume = chat[chat.index('protected void onResume()'):chat.index('protected void onPause()')]
+        pause = chat[chat.index('protected void onPause()'):chat.index('protected void onDestroy()')]
+        self.assertIn('TripMapPreview.observeRoadResults(roadRefresh)', resume)
+        self.assertIn('TripMapPreview.unobserveRoadResults(roadRefresh)', pause)
+        self.assertNotIn('TripMapPreview.take()', resume)
+        save = chat[chat.index('private void saveCurrent()'):]
+        self.assertLess(save.index('syncRoadRows();'), save.index('String plan = planText();'))
+
     def test_listener_rerenders_for_draft_route(self):
         self.assertNotIn('if (route != null && entry != null) render();',
                          ROUTE,

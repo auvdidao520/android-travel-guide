@@ -70,6 +70,7 @@ public final class ItineraryActivity extends Activity {
     private Future<?> receiptCheck;
     private AsyncMapDraft.Progress receiptProgress;
     private boolean screenResumed;
+    private final Runnable roadRefresh = this::refreshRoadRows;
     private long sequence;
     private java.util.concurrent.Future<?> planJob;
     private TextView progressLabel;
@@ -1177,6 +1178,8 @@ public final class ItineraryActivity extends Activity {
         long generation = requestGeneration;
         String request = lastRequest;
         String title = currentTitle();
+        // Snapshot results already accepted for this draft at tap time (#795).
+        syncRoadRows();
         String plan = planText();
         ItineraryRoute route = plannedRoute;
         String fingerprint = currentFingerprint();
@@ -1243,14 +1246,20 @@ public final class ItineraryActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         screenResumed = true;
-        // A road query that landed while the map page was foreground
-        // updates the session labels on return (#162).
+        TripMapPreview.observeRoadResults(roadRefresh);
+        refreshRoadRows();
+    }
+    // Catch up on return (#162), then also when a query finishes while
+    // the conversation stays visible (#795). Never consume the map handoff.
+    private void refreshRoadRows() {
+        if (!screenResumed || isFinishing() || isDestroyed()) return;
         ArrayList<PlanRow> before = rows;
         syncRoadRows();
         if (rows != before && lastRequest != null) render();
     }
     @Override protected void onPause() {
         screenResumed = false;
+        TripMapPreview.unobserveRoadResults(roadRefresh);
         super.onPause();
     }
     @Override protected void onDestroy() {

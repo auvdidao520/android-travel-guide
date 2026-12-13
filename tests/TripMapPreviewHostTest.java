@@ -549,6 +549,8 @@ final class TripMapPreviewHostTest {
                     row -> row.text().contains("路线待查询")),
             "issue 330: delivered unqueried leg is not labelled pending");
 
+        foregroundRoadSnapshot(taxiDraft, replacedFirst, afterReplace);
+
         // Issue #162: the changed leg's fresh road result must reach the
         // session rows, not only the map geometry. While it is pending the
         // session says so; once the query lands, the leg shows the mode it
@@ -892,6 +894,42 @@ final class TripMapPreviewHostTest {
         TripMapPreview.clear();
 
         System.out.println("PASS_TRIP_MAP_PREVIEW " + assertions + " assertions");
+    }
+
+    // #795: the user returned to the conversation BEFORE the edited
+    // leg finished. No second resume is needed to see or save its duration.
+    private static void foregroundRoadSnapshot(PlanTripClient.Draft draft,
+            ItineraryRoute edit, List<PlanRow> editedRows) {
+        TripMapPreview.clear();
+        TripMapPreview.publish(draft);
+        TripMapPreview.retain(TripMapPreview.take());
+        TripMapPreview.publishEdited(edit, draft.revision());
+        var trip = TripMapPreview.take();
+        var leg = trip.pendingRoads().get(0);
+        var snapshots = new ArrayList<String>();
+        Runnable refresh = () -> snapshots.add(PlanRow.historyText(PlanRow.withRoadResults(
+            edit, editedRows, TripMapPreview.retained(), draft.revision(), PlanRow.RoadQuery.QUEUED)));
+        refresh.run();
+        check(snapshots.get(0).contains("保存时未获得用时"), "issue 795: still pending at save");
+        TripMapPreview.observeRoadResults(refresh);
+        try {
+            var stale = new TripMapPreview(edit, trip.lines(), trip.legs(), "another-revision");
+            check(!TripMapPreview.publishRoadResult(stale, leg, List.of(), 900)
+                    && snapshots.size() == 1, "issue 795: reject same route from another draft");
+            check(TripMapPreview.publishRoadResult(trip, leg, List.of(), 660)
+                    && snapshots.size() == 2 && snapshots.get(1).contains("建议步行 · 高德约 11 分钟")
+                    && snapshots.get(1).contains("建议打车 · 高德约 7 分钟")
+                    && !snapshots.get(1).contains("保存时未获得用时"),
+                "issue 795: save includes the accepted duration before returning to the map");
+            check(TripMapPreview.take() == TripMapPreview.retained() && TripMapPreview.take() == null,
+                "issue 795: the map still gets its handoff exactly once");
+        } finally {
+            TripMapPreview.unobserveRoadResults(refresh);
+        }
+        TripMapPreview.retain(trip);
+        check(TripMapPreview.publishRoadResult(trip, leg, List.of(), 0) && snapshots.size() == 2,
+            "issue 795: paused conversation receives no notifications");
+        TripMapPreview.clear();
     }
 
     private static PlanTripClient.Draft draft(ItineraryRoute route) {
