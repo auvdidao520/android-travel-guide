@@ -30,6 +30,13 @@ import java.util.concurrent.Executors;
 public final class ItineraryHistoryActivity extends Activity {
     public static final String LEGACY_ACCOUNT = "legacy_account";
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    // Local read-only history queries run apart from transfers
+    // (#807): a slow external file write must not keep a reopened
+    // list from even starting its local read. Transfers (import,
+    // export write, export preparation) stay serial on IO, so a
+    // second transfer is still blocked; a read during an import
+    // sees the pre-import snapshot, never a half-committed trip.
+    private static final ExecutorService READ = Executors.newSingleThreadExecutor();
     private static final int PICK_IMPORT = 31, PICK_EXPORT = 32;
     private static final String PENDING_EXPORT = "history_pending_export";
     private static final String PREPARING_EXPORT = "history_preparing_export";
@@ -256,7 +263,7 @@ public final class ItineraryHistoryActivity extends Activity {
         long boundaryId = oldestLoaded != null ? oldestLoaded.id : restoredOldestId;
         long boundaryCreatedAt = oldestLoaded != null ? oldestLoaded.createdAt
             : restoredOldestCreatedAt;
-        IO.execute(() -> {
+        READ.execute(() -> {
             List<DeviceItineraryStore.Entry> values = null;
             int older = -1;
             String message = "暂时无法读取本机行程。";
@@ -626,7 +633,7 @@ public final class ItineraryHistoryActivity extends Activity {
         loadingOlder = true;
         List<DeviceItineraryStore.Entry> shownAtStart = shown;
         DeviceItineraryStore.Entry cursor = shownAtStart.get(shownAtStart.size() - 1);
-        IO.execute(() -> {
+        READ.execute(() -> {
             List<DeviceItineraryStore.Entry> page = null;
             // Unknown until the recount below actually reads it: if the
             // page appends but counting then fails, the pre-append count
