@@ -74,9 +74,13 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
     private final Runnable timeout = () -> {
         if (ready || closed) return;
         loadTimedOut = true;
+        showLoadTimeout();
+    };
+
+    private void showLoadTimeout() {
         stateText("地图尚未加载，可先编辑下方站点。点击重新加载。");
         state.setClickable(true);
-    };
+    }
 
     private final RadioButton walkButton, driveButton;
 

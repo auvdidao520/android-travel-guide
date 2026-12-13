@@ -27,8 +27,11 @@ class HistoryMapLoadTimeoutRetry(unittest.TestCase):
         timeout = body(r'private final Runnable timeout = \(\) -> \{.*?\n    };')
         self.assertIn('loadTimedOut = true', timeout,
                       'timeout must arm the reload state, not just text')
-        self.assertIn('点击重新加载', timeout,
+        self.assertIn('showLoadTimeout()', timeout)
+        helper = body(r'private void showLoadTimeout\(\) \{.*?\n    }')
+        self.assertIn('点击重新加载', helper,
                       'timeout text must tell the user how to retry')
+        self.assertIn('state.setClickable(true)', helper)
         self.assertRegex(MAP, r'state\.setOnClickListener\(v -> \{[^}]*retryLoad\(\)',
                          'tapping the status must reload in place')
 
