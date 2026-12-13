@@ -75,7 +75,21 @@ final class PlaceStore extends SQLiteOpenHelper {
         values.put("poi_id", place.id);
         values.put("place_json", place.json().toString());
         values.put("saved_at", System.currentTimeMillis());
-        return db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1;
+        if (db.insertWithOnConflict(TABLE, null, values,
+                SQLiteDatabase.CONFLICT_IGNORE) != -1) return true;
+        // Already saved. A local marker keeps its original row (the
+        // sameMarker rule above, #327); a network POI re-saved from
+        // a fresh search refreshes its stored fields instead of
+        // freezing the first save's hours/address/photos (#814).
+        // saved_at stays, so the list order does not jump, and the
+        // caller still hears "already existed", not "newly saved".
+        if (!MapPinCodec.isLocalMarker(place)) {
+            ContentValues refresh = new ContentValues();
+            refresh.put("place_json", place.json().toString());
+            db.update(TABLE, refresh, "account_id = ? AND poi_id = ?",
+                new String[]{account, place.id});
+        }
+        return false;
     }
 
     List<Place> list() throws JSONException {

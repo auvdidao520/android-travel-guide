@@ -36,6 +36,15 @@ final class PlannerInputHostTest {
                 + "> but was <" + actual + ">");
     }
 
+    private static void checkHint(String composer, String failed,
+            boolean deliberateStop, String expected, String label) {
+        assertions++;
+        String actual = PlannerInput.failureHint(composer, failed, deliberateStop);
+        if (expected == null ? actual != null : !expected.equals(actual))
+            throw new AssertionError(label + ": expected <" + expected
+                + "> but was <" + actual + ">");
+    }
+
     public static void main(String[] args) {
         check("", "", "empty");
         check("  ", "", "half-width spaces");
@@ -71,6 +80,19 @@ final class PlannerInputHostTest {
             "blank-only composer makes no claim (#757)");
         checkHint("下午改为打车", null, null,
             "no failed request makes no claim (#757)");
+        // #853: a deliberately stopped/cancelled plan keeps its
+        // editable preference but must not be nudged to retry.
+        checkHint("上午只走步行路线", "上午只走步行路线", true,
+            "你的偏好还在输入框里，可修改后再发送。",
+            "stopped plan gets no retry nudge (#853)");
+        checkHint("下午改为打车", "上午只走步行路线", true,
+            "输入框里是你新写的草稿，不是刚才停止的偏好；直接发送会发送新草稿。",
+            "new draft after stop is still named new (#853)");
+        checkHint("上午只走步行路线", "上午只走步行路线", false,
+            "你的偏好还在输入框里，可直接发送重试。",
+            "ordinary failure keeps retry hint (#853)");
+        checkHint("", "上午只走步行路线", true, null,
+            "empty composer after stop makes no claim (#853)");
         System.out.println("PlannerInputHostTest: " + assertions + " cases passed");
     }
 }

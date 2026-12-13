@@ -45,8 +45,13 @@ final class PoiSearch {
             LatLonPoint point = p.getLatLonPoint();
             Business business = p.getBusiness();
             List<String> photos = photoUrls(p.getPhotos());
-            String hours = business == null ? "" :
-                    first(clean(business.getOpentimeToday()), clean(business.getOpentimeWeek()));
+            // Weekly table over the search day's hours, and a
+            // today-only value keeps its query date (#814): the
+            // saved place must not freeze one day as permanent.
+            String hours = business == null ? "" : OpeningHours.resolve(
+                    clean(business.getOpentimeToday()),
+                    clean(business.getOpentimeWeek()),
+                    java.time.LocalDate.now());
             String cost = category == Category.SIGHT || business == null ? "" : clean(business.getCost());
             results.add(new Place(id, category.label, name, "", clean(p.getSnippet()),
                     clean(p.getTypeDes()), hours, cost, "", photos,
@@ -72,5 +77,4 @@ final class PoiSearch {
     }
 
     private static String clean(String value) { return value == null ? "" : value.trim(); }
-    private static String first(String a, String b) { return a.isEmpty() ? b : a; }
 }
