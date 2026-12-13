@@ -2,6 +2,8 @@ package com.example.travelguide.itinerary;
 
 import java.io.IOException;
 import java.net.SocketTimeoutException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -32,6 +34,9 @@ final class AsyncPlanTrip {
     private volatile long nextPollNotBeforeNanos;
     private IOException submitFailure;
     private volatile String stage;
+    // Retry-After limits the next GET, not delivery of an already settled
+    // receipt. Wake every waiting owner on that one terminal result (#811).
+    private final CountDownLatch terminalReady = new CountDownLatch(1);
     private volatile PlanTripClient.Draft completed;
     private volatile OvsaClient.Failure terminalFailure;
 
@@ -209,14 +214,19 @@ final class AsyncPlanTrip {
 
     private synchronized PlanTripClient.Draft recordCompleted(
             PlanTripClient.Draft draft) throws OvsaClient.Failure {
-        if (completed == null && terminalFailure == null) completed = draft;
+        if (completed == null && terminalFailure == null) {
+            completed = draft;
+            terminalReady.countDown();
+        }
         return settledDraft();
     }
 
     private synchronized PlanTripClient.Draft recordTerminal(
             OvsaClient.Failure terminal) throws OvsaClient.Failure {
-        if (completed == null && terminalFailure == null)
+        if (completed == null && terminalFailure == null) {
             terminalFailure = terminal;
+            terminalReady.countDown();
+        }
         return settledDraft();
     }
 
@@ -246,7 +256,8 @@ final class AsyncPlanTrip {
     private PlanTripClient.Draft pause(int millis)
             throws InterruptedException, OvsaClient.Failure {
         try {
-            Thread.sleep(Math.min(millis, OvsaClient.remaining(deadline)));
+            terminalReady.await(Math.min(millis, OvsaClient.remaining(deadline)),
+                TimeUnit.MILLISECONDS);
         } catch (SocketTimeoutException expired) {
             return recordTimeout();
         }

@@ -248,7 +248,8 @@ final class PlanTripClientHostTest {
         rotationResumesOriginalReceipt();
         recreationDuringSubmitDoesNotResendPost();
         lateCreatedDoesNotRegressStartedStage();
-        validDraftSurvivesLaterCorruptPoll();
+        validDraftWinsOverlappingPoll(false);
+        validDraftWinsOverlappingPoll(true);
 
         System.out.println("PASS_PLAN_TRIP_CLIENT " + assertions + " assertions");
     }
@@ -1056,12 +1057,15 @@ final class PlanTripClientHostTest {
      *  validated draft must reach the recreated page, the later
      *  INVALID_REPLY must not overwrite it, and no second POST is
      *  sent to recover. A lone corrupt reply stays terminal (covered
-     *  by truncated200DraftBodyIsTerminal). */
-    private static void validDraftSurvivesLaterCorruptPoll() throws Exception {
+     *  by truncated200DraftBodyIsTerminal).
+     *  #811 reverses the order: a 202 reaches the recreated page
+     *  first. Its Retry-After must not delay an already validated draft. */
+    private static void validDraftWinsOverlappingPoll(boolean waiting) throws Exception {
         AtomicInteger posts = new AtomicInteger();
         AtomicInteger gets = new AtomicInteger();
         CountDownLatch firstGetArrived = new CountDownLatch(1);
         CountDownLatch secondGetArrived = new CountDownLatch(1);
+        CountDownLatch enteredRetry = new CountDownLatch(1);
         CountDownLatch releaseFirstGet = new CountDownLatch(1);
         CountDownLatch releaseSecondGet = new CountDownLatch(1);
         HttpServer server = server(exchange -> {
@@ -1078,8 +1082,13 @@ final class PlanTripClientHostTest {
                 reply(exchange, 200, roadDraft());
             } else {
                 secondGetArrived.countDown();
-                releaseSecondGet.await(10, TimeUnit.SECONDS);
-                reply(exchange, 200, roadDraft().substring(0, 40));
+                if (waiting) {
+                    exchange.getResponseHeaders().set("Retry-After", "15");
+                    reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+                } else {
+                    releaseSecondGet.await(10, TimeUnit.SECONDS);
+                    reply(exchange, 200, roadDraft().substring(0, 40));
+                }
             }
         });
         try {
@@ -1101,7 +1110,12 @@ final class PlanTripClientHostTest {
             AtomicReference<Throwable> newFailure = new AtomicReference<>();
             Thread newOwner = new Thread(() -> {
                 try {
-                    newDraft.set(request.await(client, () -> true, stage -> { }));
+                    newDraft.set(request.await(client, () -> {
+                        // First activity check after the second GET: the 202
+                        // has been processed, before the next poll is allowed.
+                        if (secondGetArrived.getCount() == 0) enteredRetry.countDown();
+                        return true;
+                    }, stage -> { }));
                 } catch (Throwable failure) {
                     newFailure.set(failure);
                 }
@@ -1109,16 +1123,20 @@ final class PlanTripClientHostTest {
             newOwner.start();
             check(secondGetArrived.await(10, TimeUnit.SECONDS),
                 "recreated owner's GET polls the same receipt");
-            // The old GET lands a complete draft first and caches it;
-            // only then does the corrupt reply reach the new owner.
+            if (waiting) check(enteredRetry.await(5, TimeUnit.SECONDS),
+                "issue 811: resumed owner enters the advertised wait");
             releaseFirstGet.countDown();
             oldOwner.join(10_000);
             check(oldFailure.get() == null && oldDraft.get() != null,
                 "old owner received the valid draft, failure=" + oldFailure.get());
             releaseSecondGet.countDown();
-            newOwner.join(10_000);
-            check(newFailure.get() == null,
-                "later corrupt reply does not overwrite the valid draft, failure="
+            newOwner.join(waiting ? 3_000 : 10_000);
+            if (newOwner.isAlive()) {
+                newOwner.interrupt();
+                throw new AssertionError("validated draft still blocked by the other GET");
+            }
+            check(newFailure.get() == null && newDraft.get() == oldDraft.get(),
+                "both owners receive one validated draft, failure="
                     + newFailure.get());
             check(newDraft.get() != null
                     && newDraft.get().route().stops().stream()
