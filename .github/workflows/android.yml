@@ -923,9 +923,13 @@ jobs:
         run: python3 tests/test_legacy_text_planner_newline_preference.py
       - name: Check saving shown history order keeps manual camera
         run: python3 tests/test_history_save_keeps_camera.py
+      - name: Check edit-trip after chat exit adopts map draft
+        run: python3 tests/test_edit_trip_after_chat_exit.py
       - name: Check legacy wait is never shortened by a stale reply
         run: python3 tests/test_legacy_wait_not_shortened.py
       - name: Check collapsed sheet keeps its handle on stage
         run: python3 tests/test_sheet_collapse_keeps_handle.py
+      - name: Check saved pin selection survives missing marker (#794)
+        run: python3 tests/test_travel_pin_selected_before_drawn.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

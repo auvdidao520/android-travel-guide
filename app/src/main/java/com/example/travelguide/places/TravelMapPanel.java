@@ -834,10 +834,24 @@ public final class TravelMapPanel extends FrameLayout {
         }
         // Reuse the conversation that produced this draft, like the
         // bottom tab does; a bare launch opens a blank chat (#270).
-        Button edit = button("回对话修改行程", v ->
-            host.startActivity(new Intent(host, ItineraryActivity.class).addFlags(
+        // The shown draft rides along (#849): if that conversation
+        // was exited meanwhile, reuse finds nothing and a fresh chat
+        // would open blank while this map still shows the draft --
+        // the route and revision let the new chat adopt exactly
+        // what is drawn here. A live chat holding the same draft
+        // ignores the extras and keeps its conversation.
+        Button edit = button("回对话修改行程", v -> {
+            Intent intent = new Intent(host, ItineraryActivity.class).addFlags(
                 Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if (trip != null && trip.route() != null) {
+                intent.putExtra(ItineraryActivity.MAP_DRAFT_ROUTE,
+                    trip.route().toJson());
+                intent.putExtra(ItineraryActivity.MAP_DRAFT_REVISION,
+                    trip.draftRevision());
+            }
+            host.startActivity(intent);
+        });
         TravelUi.soften(host, edit, 0x8cd9ecec, TravelUi.BLUE, 16);
         edit.setTextSize(14);
         LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(-1, -2);
@@ -1087,13 +1101,19 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void focusPin(Place place) {
+        // Record the selection even when this pin's marker has not
+        // drawn yet (#794): the camera and detail already move to
+        // it, so a later redraw must highlight this pin, not the
+        // previously selected one. selectPin resets the old marker
+        // and tolerates the missing new one; renderMarkers applies
+        // the selected icon when the marker finally draws.
+        if (place.hasCoordinates()) selectPin(place.id);
         if (ready && mapView != null && place.hasCoordinates()) {
             try {
                 mapView.getMap().animateCamera(CameraUpdateFactory.newLatLngZoom(coordinates(place), 16f));
                 tripCamera.userMovedCamera();
                 Marker marker = markers.get(place.id);
                 if (marker != null) {
-                    selectPin(place.id);
                     marker.showInfoWindow();
                     return;
                 }
