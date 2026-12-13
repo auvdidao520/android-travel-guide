@@ -129,3 +129,45 @@ test('an oversized first road candidate falls back to a fitting candidate in the
     }
   }
 });
+
+test('driving restrictions are respected when enriching the draft (#858)', async () => {
+  const { enrichDraftReply } = await import('./plan-trip-reply.mjs');
+  const { createAmapRoadLookup } = await import('./amap-road-lookup.mjs');
+  const roadRequest = { ...request, selectedPlaces: [
+    { ...request.selectedPlaces[0], longitude: 120.14, latitude: 30.25 },
+    { ...request.selectedPlaces[1], longitude: 120.15, latitude: 30.27 },
+  ] };
+  const makePath = (duration, middle) => ({ cost: { duration }, steps: [
+    { polyline: `120.14,30.25;${middle};120.15,30.27` },
+  ] });
+  const flagged = { ...makePath('450', '120.143,30.261'), restriction: '1' };
+  const clear = { ...makePath('570', '120.145,30.26'), restriction: '0' };
+  const legacy = makePath('500', '120.144,30.265');
+  for (const [label, mode, paths, expected] of [
+    ['take the unrestricted alternative', 'taxi', [flagged, clear],
+      { durationSeconds: 570, geometry: [[120.14, 30.25], [120.145, 30.26], [120.15, 30.27]] }],
+    ['retain the unrestricted first candidate', 'taxi', [clear, flagged],
+      { durationSeconds: 570, geometry: [[120.14, 30.25], [120.145, 30.26], [120.15, 30.27]] }],
+    ['no known usable alternative', 'taxi', [flagged], null],
+    ['retain a legacy path without a flag', 'taxi', [flagged, legacy],
+      { durationSeconds: 500, geometry: [[120.14, 30.25], [120.144, 30.265], [120.15, 30.27]] }],
+    ['walking does not interpret the driving field', 'walk', [flagged],
+      { durationSeconds: 450, geometry: [[120.14, 30.25], [120.143, 30.261], [120.15, 30.27]] }],
+  ]) {
+    const parsed = { proposal: { stops: [{ placeId: 'one' }, { placeId: 'two' }], modes: [mode], notes: [] } };
+    const pathsRequested = [];
+    const roadLookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: (url) => {
+      pathsRequested.push(url.pathname);
+      return Response.json({ status: '1', route: {
+        origin: '120.140000,30.250000', destination: '120.150000,30.270000', paths,
+      } });
+    } });
+    const draft = await enrichDraftReply(parsed, { request: roadRequest, revision, taskId: 't1', roadLookup,
+      signal: new AbortController().signal });
+    assert.deepEqual(pathsRequested, ['/v5/direction/' + (mode === 'taxi' ? 'driving' : 'walking')], label);
+    assert.deepEqual(draft.stops.map(({ placeId }) => placeId), ['one', 'two'], label);
+    assert.deepEqual(draft.legs[0], { fromPlaceId: 'one', toPlaceId: 'two', mode,
+      ...(expected ? { status: 'ready', ...expected } : { status: 'unavailable' }),
+    }, label);
+  }
+});

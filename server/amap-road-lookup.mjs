@@ -109,6 +109,9 @@ export function createAmapRoadLookup({ apiKey, fetchImpl = globalThis.fetch } = 
       // later one. Each candidate is judged whole -- its own geometry
       // with its own duration, never spliced across candidates.
       for (const path of route.paths) {
+        // AMap driving marks paths that still include a restriction with "1".
+        // Do not present those roads as ready; an omitted flag keeps legacy behavior.
+        if (mode === 'driving' && path?.restriction === '1') continue;
         const duration = path?.cost?.duration;
         const line = geometry(path?.steps, allowMultipart);
         if (!line || typeof duration !== 'string' || !/^\d{1,10}$/.test(duration)
