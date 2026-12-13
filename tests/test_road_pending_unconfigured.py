@@ -28,9 +28,9 @@ class RoadPendingUnconfigured(unittest.TestCase):
         # 路线待查询 is earned only by the queued/running state.
         label = PLAN_ROW[PLAN_ROW.index('private static PlanRow roadLabel'):]
         label = label[:label.index('\n    }')]
-        self.assertIn('RoadQuery.QUEUED', label)
-        self.assertIn('RoadQuery.UNCONFIGURED', label)
-        self.assertIn('RoadQuery.AWAITING_CONSENT', label)
+        self.assertIn('case QUEUED', label)
+        self.assertIn('case UNCONFIGURED', label)
+        self.assertIn('case AWAITING_CONSENT', label)
 
     def test_session_sync_reads_key_before_consent(self):
         sync = ACTIVITY[ACTIVITY.index('private void syncRoadRows()'):]
