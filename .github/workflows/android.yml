@@ -85,6 +85,8 @@ jobs:
         run: python3 tests/test_edit_trip_reuse.py
       - name: Check context card keeps submitted places after map edit
         run: python3 tests/test_context_card_original_places.py
+      - name: Check same-name draft swap still shows current draft
+        run: python3 tests/test_draft_context_same_name.py
       - name: Check Amap consent granted elsewhere applies on resume
         run: python3 tests/test_amap_consent_resume.py
       - name: Check detail refresh failure keeps last readable trip
@@ -718,6 +720,13 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/ReplacementLabels.java \
             tests/ReplacementLabelsHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.ReplacementLabelsHostTest
+      - name: Check draft divergence decided by stop identity
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/itinerary/DraftContext.java \
+            tests/DraftContextHostTest.java
+          java -cp "$classes" com.example.travelguide.itinerary.DraftContextHostTest
       - name: Check orphan photo prune keeps restored draft photos
         run: |
           classes="$(mktemp -d)"
