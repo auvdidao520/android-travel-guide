@@ -697,6 +697,13 @@ public final class ItineraryRouteActivity extends Activity {
     }
 
     private void chooseDirections(ItineraryRoute.Stop stop) {
+        // Opening directions supersedes a replacement pick still
+        // reading saved places (or already open), like a route
+        // change does (#360): otherwise the late picker stacks
+        // over this chooser and must be closed before the
+        // directions mode can be picked (#700).
+        replacementRequest++;
+        if (replacementPicker != null) replacementPicker.dismiss();
         AmapRouteHandoff.Mode[] modes = AmapRouteHandoff.Mode.values();
         String[] labels = new String[modes.length];
         for (int i = 0; i < modes.length; i++) labels[i] = modes[i].label;
