@@ -9,6 +9,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.TextView;
 
@@ -108,7 +109,7 @@ final class MapDraftFlowCheck {
             require(ItineraryRouteActivity.readDraftResult(wrong, "new") == null,
                 "an older editor result must not apply to a newer draft");
 
-            click(waitFor(chat, "保存行程", false));
+            saveWhileComposing(chat);
             waitFor(chat, "已保存", false);
             List<DeviceItineraryStore.Entry> saved = entries(app);
             require(saved.size() == 1 && saved.get(0).route != null
@@ -120,7 +121,7 @@ final class MapDraftFlowCheck {
                 "saved title follows the edited route order");
 
             // A ready leg's mode/duration and the per-stop note reach the chat card.
-            submit(chat, "道路已返回");
+            click(waitFor(chat, "发送", true));
             waitFor(chat, "建议步行 · 约 25 分钟", false);
             waitFor(chat, "提示：先看湖边日落", false);
             require(entries(app).size() == 1, "a new draft does not save itself");
@@ -173,6 +174,23 @@ final class MapDraftFlowCheck {
         ArrayList<String> names = new ArrayList<>(), ids = new ArrayList<>();
         for (ItineraryRoute.Stop stop : stops) { names.add(stop.name); ids.add(stop.id); }
         return ItineraryActivity.chatIntent(test.getTargetContext(), names, ids, stops);
+    }
+
+    private void saveWhileComposing(Activity chat) {
+        View save = waitFor(chat, "保存行程", false);
+        View send = waitFor(chat, "发送", true);
+        EditText input = (EditText) waitFor(chat, v -> v instanceof EditText, "composer");
+        test.runOnMainSync(() -> {
+            // Hold saveOnce at its normal serialization point (#824). No
+            // sleeps and no database I/O on this thread.
+            synchronized (DeviceItineraryStore.class) {
+                require(save.isEnabled() && save.performClick(), "start saving A");
+                require(input.isEnabled() && !send.isEnabled(), "allow typing but not sending");
+                input.setText("道路已返回");
+                input.onEditorAction(EditorInfo.IME_ACTION_SEND);
+                require("道路已返回".contentEquals(input.getText()), "IME keeps unsent B");
+            }
+        });
     }
 
     private void submit(Activity activity, String goal) {

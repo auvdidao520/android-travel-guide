@@ -19,6 +19,14 @@ public final class ItinerarySaveIdentityHostTest {
     private static int cases;
 
     public static void main(String[] args) {
+        // #824: a queued write or a process-restoration check owns the
+        // current draft until it settles, even when no planner is busy.
+        equal(false, ItinerarySaveIdentity.canSubmit(false, true, false));
+        equal(false, ItinerarySaveIdentity.canSubmit(false, false, true));
+        equal(false, ItinerarySaveIdentity.canSubmit(true, false, false));
+        equal(true, ItinerarySaveIdentity.canSubmit(false, false, false));
+        cases++;
+
         String request = "慢慢逛";
         String snapshot = "西湖\n灵隐寺\n龙井村";
         String routeA = "{\"stops\":[\"west\",\"lingyin\",\"longjing-a\"]}";

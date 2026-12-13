@@ -28,6 +28,12 @@ import java.util.Objects;
 final class ItinerarySaveIdentity {
     private ItinerarySaveIdentity() { }
 
+    // Only live work may block the next submission (#824). A saved-state
+    // fingerprint alone is not a running write after process death.
+    static boolean canSubmit(boolean loading, boolean writing, boolean reconciling) {
+        return !loading && !writing && !reconciling;
+    }
+
     /** Save/edit controls as one render must show them. */
     record Control(String saveLabel, boolean saveEnabled, boolean editVisible) {}
 
