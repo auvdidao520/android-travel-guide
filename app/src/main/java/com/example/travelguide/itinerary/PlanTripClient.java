@@ -91,7 +91,10 @@ final class PlanTripClient {
      * and the caller must ask the
      * original receipt directly instead of reporting a timeout or resending
      * the POST (#124). Acceptance is never assumed: if the receipt does not
-     * exist, the status GET's own answer says so.
+     * exist, the status GET's own answer says so. But once the 202
+     * headers themselves arrived, acceptance is known even if the
+     * waiting body then stalls (#697): the submission is confirmed
+     * and the remaining Retry-After paces the first query.
      */
     /** Submit outcome: confirmed acceptance plus its Retry-After
      *  pacing for the first poll (0 = no usable hint), or
@@ -271,9 +274,14 @@ final class PlanTripClient {
             // unknown receipt, a definite submit rejection) arrive as
             // non-202 statuses and were handled above, and a damaged
             // 200 draft body stays terminal below. A body that cannot
-            // even be read (dropped/stalled) is not swallowed here:
-            // that IOException keeps #124's uncertain-outcome path.
+            // even be read (dropped/stalled) after the 202 headers
+            // arrived is likewise still awaiting (#697): the status
+            // and its Retry-After are already known, so the hint
+            // must not be dropped with the body. Only a failure
+            // before any response headers keeps #124's
+            // uncertain-outcome path.
             boolean waitingPoll=code==202;
+            long headersAtNanos=System.nanoTime();
             // A still-processing 202 may advertise when to ask again
             // -- on a status poll (#456) and on the submit acceptance
             // itself, pacing the first query (#662). Read the hint
@@ -304,20 +312,44 @@ final class PlanTripClient {
                     if(code==200) return new Reply(json,0);
                     OvsaClient.fields(json,"state");
                     if(!"awaiting_reply".equals(json.opt("state"))) throw new JSONException("Unknown waiting state");
-                    return new Reply(null,retryAfterMs);
+                    return new Reply(null,remainingRetryAfterMs(retryAfterMs,headersAtNanos));
                 }
             } catch (JSONException | CharacterCodingException | StackOverflowError unreadable) {
-                if(waitingPoll) return new Reply(null,retryAfterMs);
+                if(waitingPoll) return new Reply(null,remainingRetryAfterMs(retryAfterMs,headersAtNanos));
                 throw unreadable;
             } catch (OvsaClient.Failure unreadable) {
                 // fields() and the oversized-body guard report a damaged
                 // body as INVALID_REPLY; on a waiting poll that is the
                 // same unreadable 202 as above, not a terminal outcome.
                 if(waitingPoll && unreadable.problem==OvsaClient.Problem.INVALID_REPLY)
-                    return new Reply(null,retryAfterMs);
+                    return new Reply(null,remainingRetryAfterMs(retryAfterMs,headersAtNanos));
                 throw unreadable;
+            } catch (IOException stalledBody) {
+                // The 202 headers (and Retry-After) already arrived;
+                // only the waiting body stalled or dropped (#697).
+                // Still awaiting, with the hint's remainder -- the
+                // time spent waiting for the body counts toward it,
+                // so the next query is neither early nor a whole
+                // hint late. The caller's pause still caps by the
+                // whole-request deadline. A 200 body failing this
+                // way stays on the caller's transient/terminal path.
+                if(waitingPoll)
+                    return new Reply(null,remainingRetryAfterMs(retryAfterMs,headersAtNanos));
+                throw stalledBody;
             }
         } finally {c.disconnect();}
+    }
+
+    // The part of a 202's Retry-After still to wait after reading
+    // (or failing to read) its body (#697): the hint runs from the
+    // response headers, so body time already spent counts toward
+    // it. 0 when the hint has fully elapsed or none was usable;
+    // callers then use their default pause, which only waits
+    // longer, never earlier than the hint.
+    private static int remainingRetryAfterMs(int retryAfterMs, long headersAtNanos) {
+        if(retryAfterMs<=0) return 0;
+        long elapsedMs=(System.nanoTime()-headersAtNanos)/1_000_000L;
+        return (int)Math.max(0,retryAfterMs-elapsedMs);
     }
 
     // Retry-After in delay-seconds or HTTP-date form (#364), capped

@@ -16,6 +16,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.example.travelguide.places.AmapGate;
 import com.example.travelguide.ui.TravelUi;
 import com.example.travelguide.BuildConfig;
 import com.example.travelguide.R;
@@ -324,6 +325,16 @@ public final class ItineraryActivity extends Activity {
                 saveOperationId = state.getString(SAVE_OPERATION);
             }
             composer.setText(state.getString(DRAFT, ""));
+            // Process death dropped the in-process map preview
+            // while this session's confirmed draft survived in
+            // saved state (#726): republish its stops so the
+            // travel map shows the same draft, stops-only with
+            // the roads honestly marked unrestored. Rotation in
+            // the same process keeps the drawn roads instead
+            // (restoreConfirmed no-ops then). No new draft
+            // request is sent either way.
+            if (plannedRoute != null && draftRevision != null)
+                TripMapPreview.restoreConfirmed(plannedRoute, draftRevision);
         }
         Object retained = getLastNonConfigurationInstance();
         boolean resumingReceipt = retained instanceof AsyncMapDraft && lastRequest != null
@@ -802,8 +813,18 @@ public final class ItineraryActivity extends Activity {
      */
     private void syncRoadRows() {
         if (plannedRoute == null || rows == null) return;
+        // A pending leg may only promise 路线待查询 when this device
+        // can really submit the query (#727): no configured AMap
+        // Android key means no local query ever runs, and consent
+        // cannot recover that; with a key but no consent, granting
+        // it on the map page still starts the query.
+        PlanRow.RoadQuery query = !AmapGate.hasConfiguredKey(this)
+            ? PlanRow.RoadQuery.UNCONFIGURED
+            : !AmapGate.hasConsent(this)
+                ? PlanRow.RoadQuery.AWAITING_CONSENT
+                : PlanRow.RoadQuery.QUEUED;
         ArrayList<PlanRow> synced = PlanRow.withRoadResults(
-                plannedRoute, rows, TripMapPreview.retained(), draftRevision);
+                plannedRoute, rows, TripMapPreview.retained(), draftRevision, query);
         if (synced != null) rows = synced;
     }
 
