@@ -37,6 +37,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.function.Supplier;
 
 import com.example.travelguide.MainActivity;
 import com.example.travelguide.R;
@@ -319,10 +320,19 @@ public final class TravelUi {
      */
     public static void makeSheetDraggable(View sheet, View handle,
             SheetSnapListener listener, int... snapOffsetsPx) {
-        if (sheet == null || handle == null || snapOffsetsPx == null
-                || snapOffsetsPx.length == 0) return;
-        int[] snaps = snapOffsetsPx.clone();
-        Arrays.sort(snaps);
+        if (snapOffsetsPx == null) return;
+        int[] fixed = snapOffsetsPx.clone();
+        makeSheetDraggable(sheet, handle, listener, () -> fixed);
+    }
+
+    /**
+     * Same sheet, but the snap offsets are re-read on every touch:
+     * a collapsed offset capped by the stage's current height
+     * (#833) must follow the window, not the size at creation.
+     */
+    public static void makeSheetDraggable(View sheet, View handle,
+            SheetSnapListener listener, Supplier<int[]> snapOffsetsPx) {
+        if (sheet == null || handle == null || snapOffsetsPx == null) return;
         float[] downRawY = new float[1];
         int slop = ViewConfiguration.get(handle.getContext()).getScaledTouchSlop();
         float[] startTranslationY = new float[1];
@@ -330,6 +340,10 @@ public final class TravelUi {
         ValueAnimator[] snapAnimator = new ValueAnimator[1];
         VelocityTracker[] tracker = new VelocityTracker[1];
         handle.setOnTouchListener((v, event) -> {
+            int[] snaps = snapOffsetsPx.get();
+            if (snaps == null || snaps.length == 0) return true;
+            snaps = snaps.clone();
+            Arrays.sort(snaps);
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN: {
                     cancelQuietly(snapAnimator[0]);
