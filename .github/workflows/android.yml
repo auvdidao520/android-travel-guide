@@ -399,6 +399,8 @@ jobs:
             app/src/main/java/com/example/travelguide/places/TripCameraState.java \
             tests/TripCameraStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.TripCameraStateHostTest
+      - name: Check late locate keeps the user camera
+        run: python3 tests/test_late_locate_keeps_user_camera.py
       - name: Check custom pins are not labelled as Amap search results
         run: |
           # MapPinCodec/Place pull in org.json; reuse the pinned,
