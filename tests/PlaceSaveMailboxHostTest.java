@@ -88,6 +88,32 @@ public final class PlaceSaveMailboxHostTest {
         check(seen.isEmpty(), "self-settled save holds no outcome");
         cases++;
 
+        // Issue #696: the in-flight save is tracked per place, so a
+        // detail restored by rotation for that place can show
+        // saving while other places stay saveable, and settling
+        // clears only that place.
+        PlaceSaveMailbox<String> perPlace = new PlaceSaveMailbox<>();
+        perPlace.begin("acct-a", "place-1");
+        check(perPlace.inFlight("acct-a", "place-1"),
+            "saving place is in flight");
+        check(!perPlace.inFlight("acct-a", "place-2"),
+            "another place is not blocked by the save");
+        check(!perPlace.inFlight("acct-b", "place-1"),
+            "another account is not blocked by the save");
+        perPlace.publish(new PlaceSaveMailbox.Outcome<>(
+            "acct-a", "place-1", "西湖", true, true, "place-1"));
+        check(!perPlace.inFlight("acct-a", "place-1"),
+            "settled place clears its in-flight mark");
+        cases++;
+
+        // A detail that stayed open settles its own place the same
+        // way, holding nothing for the list page.
+        perPlace.begin("acct-a", "place-2");
+        perPlace.settle("acct-a", "place-2");
+        check(!perPlace.inFlight("acct-a", "place-2"),
+            "self-settled place clears its in-flight mark");
+        cases++;
+
         System.out.println("PlaceSaveMailboxHostTest: "
             + cases + " cases passed");
     }

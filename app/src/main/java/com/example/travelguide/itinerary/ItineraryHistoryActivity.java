@@ -490,20 +490,42 @@ public final class ItineraryHistoryActivity extends Activity {
             headline.setGravity(android.view.Gravity.CENTER_VERTICAL);
             // The stored title is the headline (#368); the stop
             // order is the route summary below it, arrows between
-            // structured stops only (#240).
+            // structured stops only (#240). Both follow the saved
+            // day layout the distance total below sums (#463): the
+            // original order above a day-layout total described two
+            // different routes on one card (#710). An unreadable
+            // layout labels the original order instead.
             java.util.List<String> stopNames = null;
             if (item.route != null) {
                 stopNames = new ArrayList<>();
                 for (ItineraryRoute.Stop stop : item.route.stops()) stopNames.add(stop.name);
             }
+            ItineraryDays cardLayout = dayLayouts.get(item.id);
+            java.util.List<String> dayLabels = new ArrayList<>();
+            java.util.List<java.util.List<String>> dayStopNames = new ArrayList<>();
+            if (cardLayout != null && item.route != null) {
+                for (ItineraryDays.Day day : cardLayout.days) {
+                    dayLabels.add(day.name + (day.date == null ? ""
+                        : " · " + ItineraryDays.dateLabel(day.date)));
+                    java.util.List<String> names = new ArrayList<>();
+                    for (String stopId : day.stopIds)
+                        for (ItineraryRoute.Stop stop : item.route.stops())
+                            if (stop.id.equals(stopId)) names.add(stop.name);
+                    dayStopNames.add(names);
+                }
+            }
+            Boolean cardScheduled = scheduled == null ? null
+                : scheduled.contains(item.id);
             headline.addView(TravelUi.text(this,
-                HistoryDetail.headline(item.title, stopNames),
+                HistoryDetail.cardHeadline(item.title, stopNames,
+                    dayLabels, dayStopNames),
                 17, TravelUi.INK, true), new LinearLayout.LayoutParams(0, -2, 1));
             android.widget.TextView chevron = TravelUi.text(this, "›", 22, TravelUi.SECONDARY, false);
             chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             headline.addView(chevron);
             content.addView(headline);
-            String summary = HistoryDetail.routeSummary(item.title, stopNames);
+            String summary = HistoryDetail.cardSummary(item.title, stopNames,
+                cardScheduled, dayLabels, dayStopNames);
             if (!summary.isEmpty()) {
                 android.widget.TextView chain = TravelUi.text(this, summary,
                     13, TravelUi.BLUE, true);
@@ -659,8 +681,15 @@ public final class ItineraryHistoryActivity extends Activity {
                 } catch (RuntimeException ignored) { /* Keep the page already shown. */ }
             } else try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 page = store.listBefore(cursor);
-                olderRemaining = page.isEmpty() ? 0
-                    : store.countOlderThan(page.get(page.size() - 1));
+                // The count fails alone (#714, as in refresh #449):
+                // the page already read must still get its day
+                // layouts below, so only the remainder goes unknown.
+                try {
+                    olderRemaining = page.isEmpty() ? 0
+                        : store.countOlderThan(page.get(page.size() - 1));
+                } catch (RuntimeException countFailed) {
+                    olderRemaining = -1;
+                }
                 try {
                     layouts = ItineraryDayStore.savedIds(store);
                     olderLayouts = readDayLayouts(store, layouts, page);
