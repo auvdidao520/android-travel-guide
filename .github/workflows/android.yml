@@ -26,7 +26,8 @@ jobs:
             tests/PlannablePlacesHostTest.java
           java -cp "$classes" com.example.travelguide.itinerary.PlannablePlacesHostTest
       - name: Check picker system-back cancel clears unsubmitted checks
-        run: python3 tests/test_picker_system_cancel.py      - name: Check restore single day rechecks fresh visited marks
+        run: python3 tests/test_picker_system_cancel.py
+      - name: Check restore single day rechecks fresh visited marks
         run: python3 tests/test_restore_single_visited_recheck.py
 
       - name: Check plan-trip picker opens at one to three stops
