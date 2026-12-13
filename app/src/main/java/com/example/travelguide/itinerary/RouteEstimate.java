@@ -276,11 +276,19 @@ final class RouteEstimate {
      * {@link #providerResult} can prefer a later complete candidate
      * and otherwise keep just the confirmable duration. No straight
      * line is ever invented to bridge the gap.
+     *
+     * One exception (#722), matching the Node lookup: a zero-length
+     * step whose single point is exactly where its neighbours
+     * already join (A-&gt;B, B-&gt;B, B-&gt;C) leaves no gap, so
+     * that step alone is skipped and the candidate keeps its own
+     * line and duration. A collapsed step anywhere else --
+     * separated, leading, trailing, or joining only one side --
+     * still fails the whole road.
      */
     static <S, P> List<List<Point>> providerGeometry(List<S> steps,
             Function<S, List<P>> stepPoints, Function<P, Point> convert) {
         if (steps == null || steps.isEmpty()) return Collections.emptyList();
-        List<List<Point>> polylines = new ArrayList<>();
+        List<List<Point>> parsed = new ArrayList<>();
         int pointCount = 0;
         for (S step : steps) {
             List<P> points = step == null ? null : stepPoints.apply(step);
@@ -297,10 +305,25 @@ final class RouteEstimate {
                     line.add(point);
                 }
             }
-            if (line.size() <= 1) return Collections.emptyList();
-            polylines.add(Collections.unmodifiableList(line));
+            parsed.add(Collections.unmodifiableList(line));
         }
-        return Collections.unmodifiableList(polylines);
+        List<List<Point>> polylines = new ArrayList<>();
+        for (int i = 0; i < parsed.size(); i++) {
+            List<Point> line = parsed.get(i);
+            if (line.size() > 1) {
+                polylines.add(line);
+                continue;
+            }
+            Point point = line.get(0);
+            List<Point> previous = i > 0 ? parsed.get(i - 1) : null;
+            List<Point> next = i + 1 < parsed.size() ? parsed.get(i + 1) : null;
+            boolean joined = previous != null && next != null
+                && previous.get(previous.size() - 1).equals(point)
+                && next.get(0).equals(point);
+            if (!joined) return Collections.emptyList();
+        }
+        return polylines.isEmpty() ? Collections.emptyList()
+            : Collections.unmodifiableList(polylines);
     }
 
     /** Straight-line metres between saved coordinates; labelled as such, never a road distance. */
