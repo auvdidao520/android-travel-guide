@@ -37,6 +37,11 @@ public final class ItineraryActivity extends Activity {
     private static final String PLAN = "displayed_plan";
     private static final String REVISION = "draft_revision";
     private static final String MAP_OWNER = "map_preview_owner";
+    // The draft the travel map is showing, handed back by its
+    // 「回对话修改行程」 entry (#849) so a chat recreated after the
+    // original was exited adopts that draft instead of opening blank.
+    public static final String MAP_DRAFT_ROUTE = "map_draft_route";
+    public static final String MAP_DRAFT_REVISION = "map_draft_revision";
     private static final int EDIT_DRAFT = 36;
     private static final String DEMO = "is_demo_plan";
     private static final String ERROR = "request_error";
@@ -368,6 +373,11 @@ public final class ItineraryActivity extends Activity {
             if (plannedRoute != null && draftRevision != null)
                 TripMapPreview.restoreConfirmed(plannedRoute, draftRevision);
         }
+        // Fresh chat opened from the map's edit entry after the
+        // original conversation was exited (#849): adopt the draft
+        // the map still shows. Saved state (rotation/process death)
+        // already restored its own draft above and wins.
+        if (state == null) adoptMapDraft(getIntent());
         if (getLastNonConfigurationInstance() instanceof DraftEditorRoads roads
                 && roads.owns(plannedRoute, draftRevision)) draftEditorRoads = roads;
         Object retained = getLastNonConfigurationInstance();
@@ -414,8 +424,55 @@ public final class ItineraryActivity extends Activity {
         return asyncPlan != null ? asyncPlan : asyncDraft;
     }
 
+    /**
+     * Adopts the draft the travel map handed back (#849): the route
+     * and revision exactly as drawn, stop rows only -- no request,
+     * times, modes or tips are invented for a conversation this
+     * instance never had. The map owner ticket transfers with the
+     * matching revision so editing keeps the retained roads.
+     */
+    private boolean adoptMapDraft(Intent intent) {
+        if (intent == null || plannedRoute != null) return false;
+        ItineraryRoute route = ItineraryRoute.parse(
+            intent.getStringExtra(MAP_DRAFT_ROUTE));
+        if (route == null) return false;
+        String revision = intent.getStringExtra(MAP_DRAFT_REVISION);
+        places = new ArrayList<>();
+        originalIds = new ArrayList<>();
+        for (ItineraryRoute.Stop stop : route.stops()) {
+            places.add(stop.name);
+            originalIds.add(stop.id);
+        }
+        selectedRoute = route;
+        plannedRoute = route;
+        draftRevision = revision;
+        rows = new ArrayList<>();
+        for (ItineraryRoute.Stop stop : route.stops())
+            rows.add(PlanRow.stop(stop.name));
+        rows.add(PlanRow.tip("提示：已从地图带回这份草案，可继续编辑或保存。"));
+        error = null;
+        savedFingerprint = null;
+        pendingSaveFingerprint = null;
+        saveOperationId = java.util.UUID.randomUUID().toString();
+        mapOwner = TripMapPreview.ownerTicketFor(revision);
+        return true;
+    }
+
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        // The map's edit entry carries the shown draft (#849). A
+        // live chat already holding that draft keeps its whole
+        // conversation; a live chat with no draft (or a different
+        // one still loading) is not clobbered either -- only an
+        // idle chat without a draft adopts, so the entry never
+        // lands on a blank page while the map shows a trip.
+        if (intent.hasExtra(MAP_DRAFT_ROUTE)) {
+            if (plannedRoute == null && !loading && adoptMapDraft(intent)) {
+                setIntent(intent);
+                render();
+            }
+            return;
+        }
         // A tab switch reuses this page with no PLACES extra: keep the
         // conversation exactly as it was. Only an explicit new selection
         // from the map/list replaces the places.
@@ -960,7 +1017,10 @@ public final class ItineraryActivity extends Activity {
         progressLabel = null;
         send.setEnabled(canSubmit());
         replies.removeAllViews();
-        if (lastRequest == null) {
+        // A draft adopted from the map (#849) has rows but no
+        // request this instance ever received: show the draft, not
+        // the hero, and no fabricated request bubble below.
+        if (lastRequest == null && rows == null) {
             View hero = heroGreeting();
             replies.addView(hero);
             if (!heroEntered) {
@@ -987,9 +1047,11 @@ public final class ItineraryActivity extends Activity {
             add(context, label(planned, 15, INK, true), 4);
         }
         replies.addView(context);
-        boolean newRequest = !lastRequest.equals(animatedRequest);
+        boolean newRequest = lastRequest != null
+            && !lastRequest.equals(animatedRequest);
         if (newRequest) TravelUi.reveal(context);
 
+        if (lastRequest != null) {
         TextView mine = TravelUi.text(this, lastRequest, 15, TravelUi.WHITE, false);
         mine.setBackground(TravelUi.fill(TravelUi.BLUE, TravelUi.dp(this, 20)));
         mine.setPadding(TravelUi.dp(this, 16), TravelUi.dp(this, 12), TravelUi.dp(this, 16), TravelUi.dp(this, 12));
@@ -1002,6 +1064,7 @@ public final class ItineraryActivity extends Activity {
         if (newRequest) {
             animatedRequest = lastRequest;
             TravelUi.bubbleIn(mine);
+        }
         }
 
         // Assistant side: white card anchored left, narrower than the page.
@@ -1252,7 +1315,9 @@ public final class ItineraryActivity extends Activity {
     private void saveCurrent() {
         if (!canSubmit()) return;
         long generation = requestGeneration;
-        String request = lastRequest;
+        // An adopted draft (#849) has no request text; the stored
+        // preferences stay honestly empty rather than invented.
+        String request = lastRequest == null ? "" : lastRequest;
         String title = currentTitle();
         // Snapshot results already accepted for this draft at tap time (#795).
         syncRoadRows();
@@ -1328,7 +1393,7 @@ public final class ItineraryActivity extends Activity {
         if (!screenResumed || isFinishing() || isDestroyed()) return;
         ArrayList<PlanRow> before = rows;
         syncRoadRows();
-        if (rows != before && lastRequest != null) render();
+        if (rows != before && rows != null) render();
     }
     @Override protected void onPause() {
         screenResumed = false;
