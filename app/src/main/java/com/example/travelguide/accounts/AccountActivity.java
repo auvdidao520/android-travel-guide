@@ -51,6 +51,9 @@ public final class AccountActivity extends Activity {
     private long chooserAccount = -1;
     private boolean busy;
     private boolean showingGuest;
+    // First onResume follows onCreate, whose own session read is
+    // already in flight; only later returns need a re-check (#718).
+    private boolean resumedOnce;
     private String enteredKind;
     // Unsaved guest-form state (#215): mode plus non-sensitive inputs,
     // restored after recreation; the password is never kept here.
@@ -181,6 +184,26 @@ public final class AccountActivity extends Activity {
             retainedAvatarSave = null;
             showToast("头像保存结果未能确认，请查看当前头像，避免重复选择。");
         }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (!resumedOnce) {
+            resumedOnce = true;
+            return;
+        }
+        // Another account page may have switched the local session
+        // while this page sat in the back stack (#718): a profile
+        // returning to the foreground re-reads the real session
+        // instead of presenting the old account as current. The
+        // guest form is left alone (its typed fields, password
+        // included, are not ours to redraw away), a busy page's
+        // own callback refreshes, and a retained outcome's
+        // delivery refreshes the recreated page. An unsaved
+        // nickname draft survives the re-render for the same
+        // account and is refused for a different one (#345).
+        if (busy || showingGuest || !"profile".equals(enteredKind)) return;
+        enqueue(() -> {}, null);
     }
 
     /** Show the retained guest-auth outcome exactly once (#602). */

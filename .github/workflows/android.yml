@@ -551,6 +551,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.accounts.PendingLogoutHostTest
       - name: Check logout wiring across recreation
         run: python3 tests/test_logout_rotation.py
+      - name: Check stale account page cannot fake a logout
+        run: python3 tests/test_stale_account_page_logout.py
       - name: Check nickname save outcome survives recreation
         run: |
           classes="$(mktemp -d)"
