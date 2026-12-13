@@ -606,9 +606,12 @@ public final class DeviceProfileActivity extends Activity {
     /** Notebook entry, optionally straight into one note (issue #64). */
     private void openNotes(String noteId, View trigger) {
         // The per-record action passes no trigger to disable, so gate
-        // the launch itself: a double tap while pins load must not
-        // stack two notebook pages (issue #258).
-        if (!notesLaunch.tryBegin()) return;
+        // the launch itself: a double tap on the same note while pins
+        // load must not stack two notebook pages (issue #258). The
+        // gate is keyed by note id (#715, as the saved-map gate is):
+        // tapping a different note is a new choice, not a double tap,
+        // and its claim below supersedes the earlier note's launch.
+        if (!notesLaunch.tryBegin(noteId)) return;
         // Same shared launch order as the saved-map entry (#627).
         long claim = pendingLaunches.claimLaunch();
         if (trigger != null) trigger.setEnabled(false);
@@ -629,13 +632,13 @@ public final class DeviceProfileActivity extends Activity {
                 // gone page drops it. Gate and trigger are released
                 // on delivery/drop, never while deferred.
                 Runnable deliver = () -> {
-                    notesLaunch.finish();
+                    notesLaunch.finish(noteId);
                     if (trigger != null) trigger.setEnabled(true);
                     if (!isFinishing() && !isDestroyed())
                         startActivityForResult(notes, NOTE_SCREEN);
                 };
                 Runnable release = () -> {
-                    notesLaunch.finish();
+                    notesLaunch.finish(noteId);
                     if (trigger != null) trigger.setEnabled(true);
                 };
                 switch (ProfilePreview.savedMapDelivery(
