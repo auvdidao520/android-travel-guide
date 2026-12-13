@@ -37,6 +37,8 @@ jobs:
         run: python3 tests/test_saved_map_multiline_name_planner.py
       - name: Check history pages order by original trip date
         run: python3 tests/test_history_order.py
+      - name: Check history refresh keeps visible record after insert above
+        run: python3 tests/test_history_refresh_anchor_insert.py
       - name: Check history card distance follows saved day layout
         run: python3 tests/test_history_card_day_distance.py
       - name: Check history card distance survives visit read failure
