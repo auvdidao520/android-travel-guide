@@ -132,6 +132,22 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
         return owner;
     }
 
+    /**
+     * The publication ticket for the draft currently on the map, for
+     * a chat adopting that draft after the original conversation was
+     * exited (#849). Only the matching revision earns the ticket:
+     * without it the adopting chat's first edit would claim with a
+     * mismatched ticket, clear the retained trip and lose its roads.
+     * Null when no current preview carries that revision.
+     */
+    static String ownerTicketFor(String revision) {
+        if (revision == null) return null;
+        TripMapPreview current = pending.get();
+        if (current == null) current = retained.get();
+        return current != null && revision.equals(current.draftRevision())
+            ? owner : null;
+    }
+
     /** A late answer still belongs in its chat, but must not switch tabs. */
     static boolean tryPublish(String ticket, PlanTripClient.Draft draft) {
         if (ticket == null || !ticket.equals(owner) || draft == null
