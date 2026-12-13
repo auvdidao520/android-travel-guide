@@ -3,8 +3,13 @@ package com.example.travelguide.places;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Background queues for {@link PlacesActivity}. Detail photos keep
@@ -47,6 +52,29 @@ final class PlacesWorkQueues {
     void shutdownNow() {
         search.shutdownNow();
         photos.shutdownNow();
+    }
+
+    /**
+     * Like the single-flight pin import, these queues outlive one panel.
+     * Only validated data joins manual saves, reads and store closes on
+     * the local queue. A provider blocked on open/read/close (#845)
+     * occupies at most one file worker, never one per recreation.
+     */
+    static final class Pins {
+        static final ExecutorService local = serial("pin-store");
+        private static final ExecutorService files = serial("pin-file");
+
+        private static ExecutorService serial(String name) {
+            return new ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS,
+                    new LinkedBlockingQueue<>(), daemonThreads(name));
+        }
+
+        static <T> void importFile(Supplier<T> read, Consumer<T> save) {
+            files.execute(() -> {
+                T data = read.get();
+                if (data != null) local.execute(() -> save.accept(data));
+            });
+        }
     }
 
     private static ThreadFactory daemonThreads(String prefix) {

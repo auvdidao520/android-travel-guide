@@ -11,6 +11,8 @@ import android.graphics.Paint;
 import android.location.Location;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.TextWatcher;
@@ -48,7 +50,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /** Owns the live AMap surface and reports honest disabled states without creating a fake map. */
 public final class TravelMapPanel extends FrameLayout {
@@ -104,7 +105,7 @@ public final class TravelMapPanel extends FrameLayout {
     // finishing loading cannot overwrite a pin-read failure (#245).
     private final TravelPinStatus pinStatusState = new TravelPinStatus();
     private final PlaceStore pinStore;
-    private final ExecutorService pinIo = Executors.newSingleThreadExecutor();
+    private static final ExecutorService pinIo = PlacesWorkQueues.Pins.local;
     private final Map<String, Marker> markers = new HashMap<>();
     private List<Place> pins = new ArrayList<>();
     private String selectedPinId;
@@ -518,7 +519,6 @@ public final class TravelMapPanel extends FrameLayout {
         locator.cancel();
         dismissDialog();
         pinIo.execute(pinStore::close);
-        pinIo.shutdown();
         removeCallbacks(loadTimeout);
         TextureMapView old = mapView;
         mapView = null;
@@ -1245,51 +1245,46 @@ public final class TravelMapPanel extends FrameLayout {
             return true;
         }
         importButton.setEnabled(false);
-        pinIo.execute(() -> importPins(uri, importId));
+        importPins(uri, importId);
         return true;
     }
 
     private void importPins(Uri uri, long importId) {
-        List<Place> incoming;
-        try {
-            InputStream in = host.getContentResolver().openInputStream(uri);
-            if (in == null) throw new IOException("无法打开文件");
-            // readAndClose (#564): a close() failure after the file
-            // was fully read and validated must not discard the
-            // import as an unreadable file.
-            incoming = MapPinCodec.readAndClose(in);
-        } catch (MapPinCodec.InvalidFile error) {
-            deliverImportOutcome(importId, false, "未导入：" + error.getMessage());
-            return;
-        } catch (IOException | RuntimeException error) {
-            deliverImportOutcome(importId, false, "未导入：无法访问文件");
-            return;
-        }
-        try {
-            int count = pinStore.saveAll(incoming);
-            deliverImportOutcome(importId, true,
-                    "新增 " + count + " 个，已存在 " + (incoming.size() - count) + " 个");
-        } catch (Exception error) {
-            deliverImportOutcome(importId, false, "未导入：保存标记失败");
-        }
-    }
-
-    /**
-     * Shows an import outcome on this panel if it is still the live
-     * one; if rotation destroyed it mid-import, hands the outcome to
-     * the successor panel (or leaves it for that panel's resume)
-     * instead of dropping it with the old callback (#350).
-     */
-    private void deliverImportOutcome(long importId, boolean success, String message) {
-        host.runOnUiThread(() -> {
-            if (active()) {
-                applyImportOutcome(importId, success, message);
+        // A slow provider must not retain the Activity across rotation.
+        var app = host.getApplicationContext();
+        PlacesWorkQueues.Pins.importFile(() -> {
+            try {
+                InputStream in = app.getContentResolver().openInputStream(uri);
+                if (in == null) throw new IOException("无法打开文件");
+                return MapPinCodec.readAndClose(in);
+            } catch (MapPinCodec.InvalidFile error) {
+                deliverImportOutcome(importId, false, "未导入：" + error.getMessage());
+            } catch (IOException | RuntimeException error) {
+                deliverImportOutcome(importId, false, "未导入：无法访问文件");
+            }
+            return null;
+        }, incoming -> {
+            // The original panel may already have closed its own store.
+            if (!TravelPinStatus.ownsImport(importId)) return;
+            int count;
+            try (PlaceStore store = new PlaceStore(app, DEVICE_OWNER)) {
+                count = store.saveAll(incoming);
+            } catch (Exception error) {
+                deliverImportOutcome(importId, false, "未导入：保存标记失败");
                 return;
             }
+            deliverImportOutcome(importId, true,
+                    "新增 " + count + " 个，已存在 " + (incoming.size() - count) + " 个");
+        });
+    }
+
+    // Deliver once to the live panel or leave it for the next resume (#350).
+    private static void deliverImportOutcome(long importId, boolean success, String message) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            if (!TravelPinStatus.ownsImport(importId)) return;
             TravelPinStatus.postImportOutcome(importId, success, message);
             TravelMapPanel current = currentPanel == null ? null : currentPanel.get();
-            if (current != null && current != this)
-                current.host.runOnUiThread(current::consumeImportOutcome);
+            if (current != null && current.resumed) current.consumeImportOutcome();
         });
     }
 
