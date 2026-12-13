@@ -10,6 +10,7 @@ import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.util.AtomicFile;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -326,16 +327,45 @@ public final class AccountStore extends SQLiteOpenHelper {
                 if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
                     throw new IOException("Unable to create avatar directory");
                 }
+                // Encode first so the committed file can be
+                // verified byte for byte below (#708).
+                ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, encoded)) {
+                    throw new IOException("Unable to encode avatar");
+                }
+                byte[] jpeg = encoded.toByteArray();
                 AtomicFile file = avatarFile(expectedAccountId);
                 FileOutputStream out = file.startWrite();
                 try {
-                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
-                        throw new IOException("Unable to encode avatar");
-                    }
+                    out.write(jpeg);
                     file.finishWrite(out);
                 } catch (IOException | RuntimeException e) {
                     file.failWrite(out);
                     throw e;
+                }
+                // finishWrite returning is not proof the replace
+                // landed: AOSP only logs a failed final rename,
+                // leaving the old avatar in place (#708). Read the
+                // committed file back and compare with the new
+                // image itself -- an existing old avatar must not
+                // count as this save succeeding. A mismatch (or no
+                // file at all) keeps the old avatar and reports
+                // the save as not updated so the user can retry.
+                byte[] committed;
+                try (InputStream stream = file.openRead()) {
+                    ByteArrayOutputStream readBack = new ByteArrayOutputStream();
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = stream.read(buffer)) != -1) {
+                        readBack.write(buffer, 0, count);
+                        if (readBack.size() > jpeg.length) break;
+                    }
+                    committed = readBack.toByteArray();
+                } catch (java.io.FileNotFoundException missing) {
+                    throw new AccountException("头像未更新，请重试。");
+                }
+                if (!Arrays.equals(jpeg, committed)) {
+                    throw new AccountException("头像未更新，请重试。");
                 }
                 db.setTransactionSuccessful();
             } finally {
