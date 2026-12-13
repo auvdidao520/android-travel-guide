@@ -497,6 +497,12 @@ public final class ItineraryActivity extends Activity {
             composer.setError("偏好最多 " + limit + " 字，请删减后再发送。");
             return;
         }
+        // Check the raw map goal before begin() drops the draft (#789).
+        // normalize() can trim unsupported controls at either edge.
+        if (entry != PlannerEntry.TEXT && !OvsaClient.validCharacters(composer.getText(), true)) {
+            composer.setError("偏好中有不支持的控制字符，请修改后再发送。");
+            return;
+        }
         requestPlan(text);
     }
 
