@@ -32,7 +32,7 @@ def method(name):
 class NicknameSaveRefreshFailureDraft(unittest.TestCase):
     def test_clearing_submitted_draft_keeps_visible_field(self):
         deliver = method('deliverNicknameSave')
-        self.assertIn('pending.submittedInput.equals(currentDraft)', deliver)
+        self.assertIn('nicknameDraftText = nicknameField.getText().toString();', deliver)
         self.assertNotIn('nicknameField = null;', deliver,
                          'nulling the field disconnects the still-'
                          'visible EditText; a newer nickname typed '
@@ -43,8 +43,9 @@ class NicknameSaveRefreshFailureDraft(unittest.TestCase):
         # Draft baseline becomes the submitted input: unchanged text
         # resolves to the stored value, later typing differs from
         # the baseline and is kept as an unsaved edit.
-        self.assertIn('nicknameSaved = currentDraft;', deliver)
-        self.assertIn('nicknameDraftText = currentDraft;', deliver)
+        self.assertIn('nicknameSaved = NicknameDraft.afterSave(', deliver)
+        self.assertIn('pending.accountId, pending.submittedInput, pending.succeeded()', deliver)
+        self.assertIn('pending > 0 || savingNickname(account.id)', method('showProfile'))
         self.assertIn('!draftText.equals(draftSaved)', DRAFT)
 
     def test_render_still_reads_live_field(self):

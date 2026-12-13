@@ -35,7 +35,13 @@ class NicknameSaveRotation(unittest.TestCase):
                       ACCOUNT)
         self.assertIn('nicknameSave.complete(!workFailed, error);', ACCOUNT)
         deliver = method('deliverNicknameSave')
-        self.assertIn('if (!pending.tryConsume()) return;', deliver)
+        self.assertIn('if (!pending.tryConsume(nicknameSaveWakeup)) return;', deliver)
+        state = ACCOUNT[ACCOUNT.index('protected void onSaveInstanceState(Bundle out)'):
+                        ACCOUNT.index('private void captureGuestDraft()')]
+        resume = ACCOUNT[ACCOUNT.index('protected void onResume()'):
+                         ACCOUNT.index('private void deliverGuestAuth()')]
+        self.assertIn('attachedNicknameSave.detach(nicknameSaveWakeup);', state)
+        self.assertIn('attachedNicknameSave.attach(nicknameSaveWakeup);', resume)
         self.assertIn('attachedNicknameSave.detach(nicknameSaveWakeup);',
                       ACCOUNT)
         self.assertIn('showToast(message)', deliver)
@@ -51,14 +57,11 @@ class NicknameSaveRotation(unittest.TestCase):
     def test_success_clears_only_the_submitted_draft(self):
         deliver = method('deliverNicknameSave')
         self.assertIn('pending.succeeded()', deliver)
-        self.assertIn('pending.submittedInput.equals(currentDraft)', deliver,
-                      'a newer edit typed after rotation survives; '
-                      'only the submitted draft gives way to the '
-                      'stored value')
-        # Clearing moves the baseline to the submitted input and
-        # keeps the visible field attached (#655).
-        self.assertIn('nicknameSaved = currentDraft;', deliver)
-        self.assertIn('nicknameDraftText = currentDraft;', deliver)
+        self.assertIn('nicknameSaved = NicknameDraft.afterSave(nicknameAccountId, nicknameSaved,', deliver)
+        self.assertIn('pending.accountId, pending.submittedInput, pending.succeeded()', deliver)
+        self.assertNotIn('pending.submittedInput.equals(', deliver,
+                         'a later edit back to the old stored name must also be rebased')
+        self.assertIn('nicknameDraftText = nicknameField.getText().toString();', deliver)
         self.assertNotIn('nicknameField = null;', deliver)
 
     def test_second_save_blocked_while_one_is_active(self):

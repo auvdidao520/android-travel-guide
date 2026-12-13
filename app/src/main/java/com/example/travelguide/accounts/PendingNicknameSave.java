@@ -88,9 +88,9 @@ final class PendingNicknameSave {
         return !consumed;
     }
 
-    /** Claim delivery of the outcome; only the first claimant shows it. */
-    synchronized boolean tryConsume() {
-        if (!finished || consumed) return false;
+    /** Ignore UI callbacks already queued before the page handed off its snapshot. */
+    synchronized boolean tryConsume(Runnable listener) {
+        if (!finished || consumed || wakeup == null || wakeup != listener) return false;
         consumed = true;
         return true;
     }

@@ -51,6 +51,36 @@ public final class NicknameDraftHostTest {
             "nickname typed after the failed re-read survives recovery");
         cases++;
 
+        // #800: the save landed while a recreated page was editing.
+        // Even another stale intermediate render must not treat a
+        // deliberate return to the old name as an untouched field.
+        String submitted = " 阿明同学 ";
+        String early = NicknameDraft.afterRead(7, "阿明", 7, "阿明同学", true);
+        check("阿明".equals(NicknameDraft.resolve(7, early, 7, "阿明", "阿明")),
+            "a second rotation sees the write before its outcome");
+        check("阿明".equals(NicknameDraft.resolve(7, "阿明同学", 7, null, "阿明")),
+            "a newer draft survives a save consumed during handoff");
+        cases++;
+        String accepted = NicknameDraft.afterSave(7, "阿明", 7, submitted, true);
+        check(submitted.equals(accepted), "successful save advances the comparison baseline");
+        String interim = NicknameDraft.afterRead(7, accepted, 7, "阿明", true);
+        check(accepted.equals(interim), "queued old profile cannot roll back the baseline");
+        for (String input : new String[]{"阿明", "阿青", "", submitted}) {
+            String shown = NicknameDraft.resolve(7, interim, 7, accepted, input);
+            String stored = NicknameDraft.afterRead(7, interim, 7, "阿明同学", false);
+            String expected = input.equals(submitted) ? "阿明同学" : input;
+            check(expected.equals(NicknameDraft.resolve(7, stored, 7, interim, shown)),
+                "only the submitted draft yields to the stored value: " + input);
+            cases++;
+        }
+        check("旧".equals(NicknameDraft.afterSave(7, "旧", 7, "新", false)),
+            "failure keeps the old baseline");
+        check("旧".equals(NicknameDraft.afterSave(7, "旧", 8, "新", true)),
+            "another account's save cannot rebase this field");
+        check("乙".equals(NicknameDraft.afterRead(7, accepted, 8, "乙", true)),
+            "queued reads do not cross accounts");
+        cases++;
+
         // A draft from another account never leaks into this profile.
         check("乙昵称".equals(NicknameDraft.resolve(8, "乙昵称", 7, "旧昵称", "新昵称")),
             "another account's draft is not restored");

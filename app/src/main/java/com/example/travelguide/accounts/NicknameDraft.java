@@ -13,6 +13,21 @@ package com.example.travelguide.accounts;
 final class NicknameDraft {
     private NicknameDraft() { }
 
+    // On success it is the submitted text, not the previous database
+    // value, that is now unedited (#800). Keep raw input as the baseline
+    // so unchanged text still yields to the stored, normalised value.
+    static String afterSave(long accountId, String baseline,
+                            long writerId, String submitted, boolean succeeded) {
+        return succeeded && writerId == accountId ? submitted : baseline;
+    }
+
+    // While the save or a newer read is outstanding, a profile read
+    // can see either side of the write. Neither is authoritative yet.
+    static String afterRead(long accountId, String baseline,
+                            long readerId, String stored, boolean provisional) {
+        return provisional && accountId == readerId && baseline != null ? baseline : stored;
+    }
+
     /**
      * @param accountId       account whose profile is being rendered
      * @param savedNickname   nickname currently stored for that account
