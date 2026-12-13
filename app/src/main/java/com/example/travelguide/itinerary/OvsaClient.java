@@ -74,8 +74,14 @@ public final class OvsaClient {
     static int retryAfterMs(String value, long responseDateMs, long nowMs) {
         if (value == null) return 0;
         String trimmed = value.trim();
-        if (trimmed.matches("[1-9][0-9]{0,5}"))
-            return Math.min(15, Integer.parseInt(trimmed)) * 1_000;
+        // delay-seconds is 1*DIGIT (#799): leading zeros are valid.
+        // Validate every digit, but cap while accumulating to avoid overflow.
+        if (trimmed.matches("[0-9]+")) {
+            int seconds = 0;
+            for (int i = 0; i < trimmed.length() && seconds < 15; i++)
+                seconds = seconds * 10 + (trimmed.charAt(i) - '0');
+            return Math.min(15, seconds) * 1_000;
+        }
         long targetMs = httpDateMs(trimmed);
         if (targetMs <= 0) return 0;
         long delayMs = targetMs - (responseDateMs > 0 ? responseDateMs : nowMs);
