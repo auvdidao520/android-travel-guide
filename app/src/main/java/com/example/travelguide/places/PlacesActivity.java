@@ -62,11 +62,22 @@ public final class PlacesActivity extends Activity {
     private static final String STATE_SAVED = "places_saved";
     private static final String STATE_PICKER_SELECTION = "places_picker_selection";
     private static final String STATE_DETAIL_PLACE = "places_detail_place";
+    private static final String STATE_LIST_ANCHOR_ID = "places_list_anchor_id";
+    private static final String STATE_LIST_ANCHOR_INDEX = "places_list_anchor_index";
+    private static final String STATE_LIST_ANCHOR_OFFSET = "places_list_anchor_offset";
     private Future<?> query;
     private Future<?> photoQuery;
     private boolean saved;
     private PlaceStore store;
     private LinearLayout controls, results;
+    private ScrollView resultsScroll;
+    // Result rows parallel to displayed, for the browsing anchor.
+    private final ArrayList<View> resultRowViews = new ArrayList<>();
+    // Place being browsed, saved across recreation so rotation
+    // returns to it instead of the list top (#701); consumed by
+    // the first render after recreation, dropped by a fresh
+    // user search.
+    private PlacesListAnchor listAnchor = PlacesListAnchor.none();
     private View controlsWrap;
     private EditText city, keyword;
     private TextView status;
@@ -91,6 +102,12 @@ public final class PlacesActivity extends Activity {
      *  so rotation reopens it instead of dropping to the list
      *  (#689); cleared when the user closes the detail. */
     private Place openDetail;
+    // The open detail's dialog, save button and body, so a save
+    // settling after rotation updates this detail instead of only
+    // the list status behind it (#696). Cleared on dismiss.
+    private AlertDialog openDetailAlert;
+    private Button openDetailConfirm;
+    private LinearLayout openDetailBody;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -123,6 +140,10 @@ public final class PlacesActivity extends Activity {
                 state.getStringArrayList(STATE_PICKER_SELECTION);
             if (restoredSelection != null) pickerSelection.addAll(restoredSelection);
         }
+        if (state != null) listAnchor = PlacesListAnchor.restore(
+            state.getString(STATE_LIST_ANCHOR_ID),
+            state.getInt(STATE_LIST_ANCHOR_INDEX, -1),
+            state.getInt(STATE_LIST_ANCHOR_OFFSET));
         // The detail open at rotation time rides the saved state
         // (#689): parse it now, reopen it once the page is built.
         // A place that no longer parses falls back to the list
@@ -162,7 +183,12 @@ public final class PlacesActivity extends Activity {
         LinearLayout nav = row();
         nav.setPadding(dp(4), dp(4), dp(4), dp(4));
         searchButton = action("地点搜索", this::search);
-        savedButton = action("我的地图标记点", this::loadSaved);
+        savedButton = action("我的地图标记点", () -> {
+            // A user switch to the saved list starts at its top;
+            // only the recreation reload restores the anchor (#701).
+            listAnchor = PlacesListAnchor.none();
+            loadSaved();
+        });
         weight(nav, searchButton); weight(nav, savedButton);
         LinearLayout.LayoutParams navParams = new LinearLayout.LayoutParams(-1, -2);
         navParams.topMargin = dp(14);
@@ -266,6 +292,7 @@ public final class PlacesActivity extends Activity {
         page.addView(actions, actionsParams);
 
         ScrollView scroll = new ScrollView(this);
+        resultsScroll = scroll;
         scroll.setPadding(dp(16), 0, dp(16), dp(16));
         scroll.setClipToPadding(false);
         results = column();
@@ -318,6 +345,10 @@ public final class PlacesActivity extends Activity {
             out.putString(STATE_COMMITTED_CATEGORY, pageState.committedCategory);
             out.putBoolean(STATE_SAVED, saved);
         }
+        captureVisibleListAnchor();
+        out.putString(STATE_LIST_ANCHOR_ID, listAnchor.placeId);
+        out.putInt(STATE_LIST_ANCHOR_INDEX, listAnchor.index);
+        out.putInt(STATE_LIST_ANCHOR_OFFSET, listAnchor.offset);
         out.putStringArrayList(STATE_PICKER_SELECTION, new ArrayList<>(pickerSelection));
         if (openDetail != null) {
             try {
@@ -389,8 +420,14 @@ public final class PlacesActivity extends Activity {
 
     /** User-triggered search: the box text is confirmed and committed. */
     private void search() {
-        String wantedCity = city.getText().toString().trim();
-        String words = keyword.getText().toString().trim();
+        // A fresh user search starts at its own top; the browsing
+        // anchor only serves the recreation reload (#701).
+        listAnchor = PlacesListAnchor.none();
+        // strip(), not trim(): a city/keyword of only full-width
+        // spaces (U+3000) is invisible blank and must take the same
+        // path as ASCII blank (#717, as in #683).
+        String wantedCity = city.getText().toString().strip();
+        String words = keyword.getText().toString().strip();
         pageState.commit(wantedCity, words, category.name());
         runSearch(wantedCity, words, category, true);
     }
@@ -415,8 +452,14 @@ public final class PlacesActivity extends Activity {
         runSearch(pageState.committedCity, pageState.committedKeyword, category, recordHistory);
     }
 
-    private void runSearch(String wantedCity, String words,
+    private void runSearch(String rawCity, String rawWords,
                            PoiSearch.Category wantedCategory, boolean recordHistory) {
+        // A committed query restored from saved state may still
+        // carry full-width blank (#717): normalise here too, so an
+        // all-blank city is rejected below and a blank keyword
+        // searches by category without a history entry.
+        final String wantedCity = rawCity.strip();
+        final String words = rawWords.strip();
         selectScreen(false);
         int token = newRevision();
         if (suggestions != null) suggestions.setVisibility(View.GONE);
@@ -470,6 +513,7 @@ public final class PlacesActivity extends Activity {
     private int newRevision() {
         if (query != null) query.cancel(true);
         displayed.clear();
+        resultRowViews.clear();
         results.removeAllViews();
         mapButton.setEnabled(false);
         int token = pageState.beginQuery();
@@ -572,8 +616,59 @@ public final class PlacesActivity extends Activity {
             addressParams.topMargin = dp(6);
             content.addView(address, addressParams);
             results.addView(entry, cardParams());
+            resultRowViews.add(entry);
         }
         TravelUi.enterStagger(results);
+        restoreListAnchor();
+    }
+
+    /**
+     * Anchor the place being browsed at save time (#701), so
+     * rotation without opening a detail restores this
+     * neighbourhood instead of the list top. An existing anchor
+     * (restored but not yet consumed) is never overwritten by
+     * the not-yet-scrolled viewport, and an unrendered list has
+     * no visible row to capture.
+     */
+    private void captureVisibleListAnchor() {
+        if (listAnchor.isActive() || resultRowViews.isEmpty()
+                || resultsScroll == null) return;
+        int[] bottoms = new int[resultRowViews.size()];
+        for (int i = 0; i < bottoms.length; i++)
+            bottoms[i] = resultRowViews.get(i).getBottom();
+        int index = PlacesListAnchor.visibleIndex(bottoms,
+            resultsScroll.getScrollY());
+        if (index < 0 || index >= displayed.size()) return;
+        listAnchor = PlacesListAnchor.of(displayed.get(index).id, index,
+            resultRowViews.get(index).getTop()
+                - resultsScroll.getScrollY());
+    }
+
+    /**
+     * Scroll the reloaded list back to the browsed place (#701),
+     * found by id so a changed list still lands on it or its
+     * nearest surviving neighbour. Consumed only once the posted
+     * scroll actually applies, so a second rotation in the post
+     * window hands the anchor on untouched (notes #681).
+     */
+    private void restoreListAnchor() {
+        if (!listAnchor.isActive() || resultsScroll == null) return;
+        final PlacesListAnchor pending = listAnchor;
+        List<String> ids = new ArrayList<>();
+        for (Place place : displayed) ids.add(place.id);
+        int target = pending.resolveIndex(ids);
+        if (target < 0 || target >= resultRowViews.size()) {
+            listAnchor = PlacesListAnchor.none();
+            return;
+        }
+        View row = resultRowViews.get(target);
+        int offset = pending.offset;
+        resultsScroll.post(() -> {
+            if (listAnchor == pending)
+                listAnchor = PlacesListAnchor.none();
+            resultsScroll.scrollTo(0,
+                Math.max(0, row.getTop() - offset));
+        });
     }
 
     private void details(Place place) {
@@ -621,6 +716,11 @@ public final class PlacesActivity extends Activity {
         Future<?> openedPhoto = photoQuery;
         alert.setOnDismissListener(d -> {
             if (openedPhoto != null) openedPhoto.cancel(true);
+            if (openDetailAlert == alert) {
+                openDetailAlert = null;
+                openDetailConfirm = null;
+                openDetailBody = null;
+            }
             // A user close stays closed across recreation; the
             // dismiss caused by rotation itself must not clear
             // the detail being restored (#689).
@@ -632,9 +732,21 @@ public final class PlacesActivity extends Activity {
             locate.setEnabled(place.hasCoordinates());
             locate.setOnClickListener(v -> showMap(java.util.Collections.singletonList(place)));
             Button confirm = alert.getButton(AlertDialog.BUTTON_POSITIVE);
-            confirm.setEnabled(!saved && place.hasCoordinates());
+            openDetailAlert = alert;
+            openDetailConfirm = confirm;
+            openDetailBody = detail;
+            // A save of this place submitted before rotation may
+            // still be settling (#696): the restored detail keeps
+            // showing saving and offers no second write; the
+            // original outcome updates this button when it lands.
+            // Other places are unaffected.
+            boolean saving = SAVE_MAILBOX.inFlight(accountId, place.id);
+            if (saving) confirm.setText("保存中…");
+            confirm.setEnabled(!saved && place.hasCoordinates() && !saving);
             confirm.setOnClickListener(v -> {
+                if (SAVE_MAILBOX.inFlight(accountId, place.id)) return;
                 confirm.setEnabled(false);
+                confirm.setText("保存中…");
                 savePlaceMark(place, alert, confirm, detail);
             });
         });
@@ -651,7 +763,7 @@ public final class PlacesActivity extends Activity {
      */
     private void savePlaceMark(Place place, AlertDialog alert,
                                Button confirm, LinearLayout detail) {
-        SAVE_MAILBOX.begin(accountId);
+        SAVE_MAILBOX.begin(accountId, place.id);
         database.submit(() -> {
             boolean success = false;
             boolean inserted = false;
@@ -666,20 +778,22 @@ public final class PlacesActivity extends Activity {
             runOnUiThread(() -> {
                 if (alert != null && alert.isShowing()
                         && !isFinishing() && !isDestroyed()) {
-                    SAVE_MAILBOX.settle(accountId);
+                    SAVE_MAILBOX.settle(accountId, place.id);
                     if (savedOk) {
                         confirm.setText(wasInserted ? "已保存" : "已存在");
                         detail.addView(detailLine(wasInserted
                             ? "已加入本账号标记点。"
                             : "此地点已在本账号的标记点中。"));
                     } else {
+                        confirm.setText("保存标记点");
                         confirm.setEnabled(true);
                         detail.addView(detailLine("保存失败，请重试。"));
                     }
                     return;
                 }
                 SAVE_MAILBOX.publish(new PlaceSaveMailbox.Outcome<>(
-                    accountId, place, place.name, savedOk, wasInserted));
+                    accountId, place, place.name, savedOk, wasInserted,
+                    place.id));
             });
         });
     }
@@ -695,21 +809,47 @@ public final class PlacesActivity extends Activity {
         if (accountId == null || !accountId.equals(outcome.account))
             return false;
         if (status == null || isFinishing() || isDestroyed()) return false;
+        // The same place's detail is open (restored by rotation
+        // while the save settled, #696): its button and result
+        // line are the feedback the user is looking at, so update
+        // them here -- saved on success, retryable on failure --
+        // instead of leaving 「保存中…」/unsaved over a list status
+        // they cannot see. A failure handled in the detail needs
+        // no second retry dialog over it.
+        boolean detailUpdated = openDetail != null
+            && outcome.placeId != null
+            && outcome.placeId.equals(openDetail.id)
+            && openDetailAlert != null && openDetailAlert.isShowing()
+            && openDetailConfirm != null && openDetailBody != null;
         if (outcome.success) {
             status.setText(outcome.inserted
                 ? "已保存标记点：" + outcome.placeName
                 : "此地点已在本账号的标记点中：" + outcome.placeName);
+            if (detailUpdated) {
+                openDetailConfirm.setText(outcome.inserted ? "已保存" : "已存在");
+                openDetailConfirm.setEnabled(false);
+                openDetailBody.addView(detailLine(outcome.inserted
+                    ? "已加入本账号标记点。"
+                    : "此地点已在本账号的标记点中。"));
+            }
             if (saved) loadSaved();
         } else {
             status.setText("保存标记点失败：" + outcome.placeName);
-            new AlertDialog.Builder(this)
-                .setTitle("保存标记点失败")
-                .setMessage("「" + outcome.placeName
-                    + "」没有加入本账号标记点。可重试保存同一地点。")
-                .setNegativeButton("关闭", null)
-                .setPositiveButton("重试保存", (d, w) ->
-                    savePlaceMark(outcome.payload, null, null, null))
-                .show();
+            if (detailUpdated) {
+                openDetailConfirm.setText("保存标记点");
+                openDetailConfirm.setEnabled(
+                    !saved && openDetail.hasCoordinates());
+                openDetailBody.addView(detailLine("保存失败，请重试。"));
+            } else {
+                new AlertDialog.Builder(this)
+                    .setTitle("保存标记点失败")
+                    .setMessage("「" + outcome.placeName
+                        + "」没有加入本账号标记点。可重试保存同一地点。")
+                    .setNegativeButton("关闭", null)
+                    .setPositiveButton("重试保存", (d, w) ->
+                        savePlaceMark(outcome.payload, null, null, null))
+                    .show();
+            }
         }
         return true;
     }
@@ -807,6 +947,20 @@ public final class PlacesActivity extends Activity {
         if (map != null) startActivity(map);
     }
 
+    /** Built-in hot words, each with the category it means (#716). */
+    private enum HotWord {
+        WEST_LAKE("西湖", PoiSearch.Category.SIGHT),
+        LINGYIN("灵隐寺", PoiSearch.Category.SIGHT),
+        LONGJING_TEA("龙井茶", PoiSearch.Category.FOOD),
+        HANGBANG("杭帮菜", PoiSearch.Category.FOOD);
+        final String label;
+        final PoiSearch.Category category;
+        HotWord(String label, PoiSearch.Category category) {
+            this.label = label;
+            this.category = category;
+        }
+    }
+
     /** Glass suggestion panel shown while the keyword box is focused. */
     private LinearLayout buildSuggestions() {
         LinearLayout panel = column();
@@ -832,8 +986,17 @@ public final class PlacesActivity extends Activity {
         suggestions.addView(categories, categoriesSpace);
         suggestions.addView(suggestionLabel("热门搜索"), spaced(12));
         LinearLayout hot = row();
-        for (String word : new String[] {"西湖", "灵隐寺", "龙井茶", "杭帮菜"}) {
-            Button chip = suggestionChip(word, () -> { keyword.setText(word); search(); });
+        for (HotWord word : HotWord.values()) {
+            // A built-in shortcut carries its own intended category
+            // (#716): tapping the cuisine 「杭帮菜」 from the default
+            // 景点 tab must search 餐饮, not submit the word under
+            // whatever tab happens to be selected. Selecting it
+            // here also redraws the tabs via runSearch/selectScreen.
+            Button chip = suggestionChip(word.label, () -> {
+                keyword.setText(word.label);
+                category = word.category;
+                search();
+            });
             weight(hot, chip);
         }
         LinearLayout.LayoutParams hotSpace = new LinearLayout.LayoutParams(-1, -2);

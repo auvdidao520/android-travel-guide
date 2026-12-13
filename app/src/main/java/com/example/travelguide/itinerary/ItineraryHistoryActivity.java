@@ -611,7 +611,10 @@ public final class ItineraryHistoryActivity extends Activity {
     /**
      * Day layouts for the scheduled trips among {@code entries} (#463).
      * A trip whose layout cannot be read stays absent, which the card
-     * renders as unknown rather than the original-order total.
+     * renders as unknown rather than the original-order total. The
+     * card shows no visit progress, so layouts are read without
+     * visits (#713): a trip_visits failure alone must not hide a
+     * readable layout's same-day distance.
      */
     private static java.util.Map<Long, ItineraryDays> readDayLayouts(
             DeviceItineraryStore store, Set<Long> scheduledIds,
@@ -621,7 +624,7 @@ public final class ItineraryHistoryActivity extends Activity {
         for (DeviceItineraryStore.Entry entry : entries) {
             if (!scheduledIds.contains(entry.id)) continue;
             try {
-                ItineraryDayStore.State state = ItineraryDayStore.load(store, entry.id);
+                ItineraryDayStore.State state = ItineraryDayStore.loadWithoutVisits(store, entry.id);
                 if (state != null && state.days != null) layouts.put(entry.id, state.days);
             } catch (RuntimeException unreadable) {
                 // Absent from the map: the card says unknown (#463).
@@ -656,8 +659,15 @@ public final class ItineraryHistoryActivity extends Activity {
                 } catch (RuntimeException ignored) { /* Keep the page already shown. */ }
             } else try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
                 page = store.listBefore(cursor);
-                olderRemaining = page.isEmpty() ? 0
-                    : store.countOlderThan(page.get(page.size() - 1));
+                // The count fails alone (#714, as in refresh #449):
+                // the page already read must still get its day
+                // layouts below, so only the remainder goes unknown.
+                try {
+                    olderRemaining = page.isEmpty() ? 0
+                        : store.countOlderThan(page.get(page.size() - 1));
+                } catch (RuntimeException countFailed) {
+                    olderRemaining = -1;
+                }
                 try {
                     layouts = ItineraryDayStore.savedIds(store);
                     olderLayouts = readDayLayouts(store, layouts, page);

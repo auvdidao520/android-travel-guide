@@ -112,7 +112,10 @@ final class SearchHistory {
 
     private static String clean(String value) {
         if (value == null) return "";
+        // strip(), not trim(): a field of only full-width spaces
+        // (U+3000) is blank too (#717), so a legacy blank entry
+        // never reads back and no invisible entry is recorded.
         return value.replace('\t', ' ').replace('\n', ' ')
-            .replace('\r', ' ').trim();
+            .replace('\r', ' ').strip();
     }
 }

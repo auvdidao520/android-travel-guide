@@ -65,6 +65,11 @@ public final class SearchHistoryHostTest {
                 && SearchHistory.parse("\n \n").isEmpty(),
             "issue 723: empty storage is empty history");
 
+        // Full-width blank is blank (#717): never an invisible entry.
+        check(SearchHistory.parse("\u3000\n西湖").size() == 1
+                && !new SearchHistory.Entry("杭州", "SIGHT", "\u3000").complete(),
+            "issue 723/717: full-width blank entry never reads back");
+
         System.out.println("PASS_SEARCH_HISTORY " + cases + " cases");
     }
 

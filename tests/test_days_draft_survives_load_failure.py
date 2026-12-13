@@ -44,5 +44,32 @@ class DaysDraftSurvivesLoadFailure(unittest.TestCase):
         self.assertNotIn('ItineraryDayStore.save', save)
 
 
+
+class DaysBackConfirmsUnrestoredDraft(unittest.TestCase):
+    """Issue #720: after rotation the recreated page could not read
+    the trip yet and sat on the retry page; the unsaved day draft
+    was still held in pendingRestore (retry would restore it), but
+    back only consulted dirty() -- the not-yet-displayed draft has
+    draft == null -- so the page exited with no discard
+    confirmation and the arrangement was lost. Back must confirm
+    whenever a recoverable draft is still waiting to be read back,
+    while a load-failure page with no draft still exits directly.
+    """
+
+    def test_back_consults_the_unrestored_draft_not_only_dirty(self):
+        back = method(r'public void onBackPressed\(\) \{.*?\n    \}')
+        self.assertIn('hasUnsavedDraft()', back,
+                      'back must ask about the unrestored draft too, '
+                      'not only the displayed dirty() state')
+        self.assertIn('放弃未保存的分天安排？', back)
+
+    def test_unrestored_draft_means_a_held_draft_string(self):
+        helper = method(r'private boolean hasUnsavedDraft\(\) \{.*?\n    \}')
+        self.assertIn('dirty()', helper,
+                      'the displayed-draft case keeps confirming')
+        self.assertIn('pendingRestore.getString(DRAFT) != null', helper,
+                      'a held, not-yet-read-back draft must confirm; '
+                      'no held draft means back exits directly')
+
 if __name__ == '__main__':
     unittest.main()
