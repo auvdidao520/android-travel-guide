@@ -350,6 +350,8 @@ jobs:
             app/src/main/java/com/example/travelguide/places/LocationMarkerState.java \
             tests/LocationMarkerStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.LocationMarkerStateHostTest
+      - name: Check coarse-only permission still subscribes GPS
+        run: python3 tests/test_coarse_location_gps.py
       - name: Check interrupted locate resumes after recreation
         run: |
           classes="$(mktemp -d)"
