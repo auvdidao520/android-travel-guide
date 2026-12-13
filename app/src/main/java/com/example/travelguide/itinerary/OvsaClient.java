@@ -182,9 +182,8 @@ public final class OvsaClient {
          * The response's advertised Retry-After delay in
          * milliseconds (capped, date form anchored on the
          * response Date), or 0 when absent/unusable. Only a
-         * caller that may re-ask -- the receipt status poll
-         * after a 429 (#631) -- spends it; a submit rejection
-         * stays terminal regardless.
+         * caller allowed to revisit the original receipt spends
+         * it; a definite submit rejection stays terminal.
          */
         final int retryAfterMs;
 
@@ -380,7 +379,13 @@ public final class OvsaClient {
             String type = connection.getContentType();
             if (type == null || !"application/json".equals(type.split(";", 2)[0].trim().toLowerCase(Locale.ROOT))
                     || connection.getContentLengthLong() > MAX_RESPONSE) {
-                throw new Failure(Problem.INVALID_REPLY, status);
+                // A 202 receipt is still pending even when this representation
+                // is rejected. Keep its valid pacing hint, not its body (#826).
+                int wait = receipt != null && status == 202
+                    ? retryAfterMs(connection.getHeaderField("Retry-After"),
+                        connection.getHeaderFieldDate("Date", 0), System.currentTimeMillis())
+                    : 0;
+                throw new Failure(Problem.INVALID_REPLY, status, false, wait);
             }
             try (InputStream in = connection.getInputStream()) {
                 // Only a pending GET on the original receipt can carry a native milestone.

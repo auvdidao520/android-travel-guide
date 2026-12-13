@@ -72,12 +72,28 @@ final class PlannerInput {
      * new text, and a blank composer makes no claim at all.
      */
     static String failureHint(String composerText, String failedRequest) {
+        return failureHint(composerText, failedRequest, false);
+    }
+
+    /**
+     * The same hint for a plan the user deliberately stopped, or
+     * cancelled waiting for (#853): the preference stays editable,
+     * but the bubble must not nudge the user to immediately retry
+     * the very thing they just stopped. A newer draft is still
+     * named as new; ordinary failures keep the retry hint above.
+     */
+    static String failureHint(String composerText, String failedRequest,
+            boolean deliberateStop) {
         String composer = normalize(composerText);
         String failed = normalize(failedRequest);
         if (composer.isEmpty() || failed.isEmpty()) return null;
-        return composer.equals(failed)
-            ? "你的偏好还在输入框里，可直接发送重试。"
-            : "输入框里是你新写的草稿，不是刚才失败的偏好；直接发送会发送新草稿。";
+        if (!composer.equals(failed))
+            return deliberateStop
+                ? "输入框里是你新写的草稿，不是刚才停止的偏好；直接发送会发送新草稿。"
+                : "输入框里是你新写的草稿，不是刚才失败的偏好；直接发送会发送新草稿。";
+        return deliberateStop
+            ? "你的偏好还在输入框里，可修改后再发送。"
+            : "你的偏好还在输入框里，可直接发送重试。";
     }
 
     private static boolean blank(int codePoint) {
