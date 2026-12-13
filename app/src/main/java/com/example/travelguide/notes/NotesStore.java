@@ -82,6 +82,47 @@ public final class NotesStore extends SQLiteOpenHelper implements AutoCloseable 
         return result;
     }
 
+    /** Exact total plus newest previews from one read (#840). */
+    public static final class Preview {
+        public final int total;
+        public final List<Note> recent;
+
+        private Preview(int total, List<Note> recent) {
+            this.total = total;
+            this.recent = recent;
+        }
+    }
+
+    /**
+     * The 「我的」 preview snapshot (#840): the exact total and the
+     * newest {@code limit} notes from a single statement, in the
+     * same order as {@link #list()}. Bodies past the limit are
+     * never read, so opening the notebook no longer waits behind
+     * copying every old note.
+     */
+    public Preview preview(int limit) {
+        int capped = Math.max(0, limit);
+        List<Note> recent = new ArrayList<>();
+        int total = 0;
+        String sql = "SELECT " + String.join(", ", NOTE_COLUMNS)
+                + ", (SELECT COUNT(*) FROM notes) FROM notes"
+                + " ORDER BY updated_at DESC, id DESC LIMIT ?";
+        try (Cursor rows = getReadableDatabase().rawQuery(sql,
+                new String[]{Integer.toString(capped)})) {
+            while (rows.moveToNext()) {
+                total = rows.getInt(NOTE_COLUMNS.length);
+                recent.add(read(rows, Collections.emptyList()));
+            }
+        }
+        if (recent.isEmpty() && capped == 0) {
+            try (Cursor rows = getReadableDatabase().rawQuery(
+                    "SELECT COUNT(*) FROM notes", null)) {
+                if (rows.moveToFirst()) total = rows.getInt(0);
+            }
+        }
+        return new Preview(total, recent);
+    }
+
     public Note find(String id) {
         requireId(id);
         SQLiteDatabase db = getReadableDatabase();

@@ -34,6 +34,10 @@ final class AsyncPlanTrip {
     private volatile long nextPollNotBeforeNanos;
     private IOException submitFailure;
     private volatile String stage;
+    // The page currently showing this receipt (#835): a stage
+    // advance brought back by the destroyed page's in-flight GET
+    // must reach the recreated page, not only that GET's callback.
+    private Consumer<String> stageListener;
     // Retry-After limits the next GET, not delivery of an already settled
     // receipt. Wake every waiting owner on that one terminal result (#811).
     private final CountDownLatch terminalReady = new CountDownLatch(1);
@@ -48,6 +52,23 @@ final class AsyncPlanTrip {
 
     /** Last native-task stage the receipt reported, for the recreated page. */
     String stage() { return stage; }
+
+    /**
+     * Observe stage advances as the page now showing this receipt
+     * (#835), replacing any destroyed predecessor. The current
+     * stage is replayed at once so an advance landing between
+     * registering and the page's snapshot cannot fall between
+     * them; the page dedupes and never moves backwards.
+     */
+    synchronized void observeStage(Consumer<String> listener) {
+        stageListener = listener;
+        if (listener != null && stage != null) listener.accept(stage);
+    }
+
+    /** Unregister only if {@code listener} is still the observer. */
+    synchronized void clearStageListener(Consumer<String> listener) {
+        if (stageListener == listener) stageListener = null;
+    }
 
     /**
      * Submit once (serialized across recreation), then poll the original
@@ -184,7 +205,12 @@ final class AsyncPlanTrip {
     private synchronized void reportStage(String next, Consumer<String> progress) {
         if (stageRank(next) < stageRank(stage)) return;
         stage = next;
-        progress.accept(next);
+        // Notify the page showing the receipt now (#835): the GET
+        // that brought this advance may belong to the destroyed
+        // predecessor, whose callback the recreated page never
+        // sees. With no observer, the querying owner is told.
+        if (stageListener != null) stageListener.accept(next);
+        else progress.accept(next);
     }
 
     // The native-task stage vocabulary is "t<id> created|started"

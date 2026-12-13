@@ -27,16 +27,31 @@ jobs:
           java -cp "$classes" com.example.travelguide.itinerary.PlannablePlacesHostTest
       - name: Check picker system-back cancel clears unsubmitted checks
         run: python3 tests/test_picker_system_cancel.py
+      - name: Check restore single day rechecks fresh visited marks
+        run: python3 tests/test_restore_single_visited_recheck.py
+
       - name: Check plan-trip picker opens at one to three stops
         run: python3 tests/test_plan_trip_picker_one_to_three.py
+      - name: Check stage advance reaches the recreated page
+        run: python3 tests/test_stage_reaches_recreated_page.py
+
       - name: Check notebook map entry keeps place plannable
         run: python3 tests/test_saved_place_links.py
+      - name: Check saved trip camera belongs to its route
+        run: python3 tests/test_trip_camera_route_identity.py
+
       - name: Check single saved map can supplement planner stops
         run: python3 tests/test_single_saved_map_planner.py
+      - name: Check note pin map jump survives rotation
+        run: python3 tests/test_note_pin_map_survives_rotation.py
+
       - name: Check map planner survives supplement read failure
         run: python3 tests/test_places_map_planner_supplement_failure.py
       - name: Check saved map keeps multi-line-name place plannable
         run: python3 tests/test_saved_map_multiline_name_planner.py
+      - name: Check profile notes preview reads only three bodies
+        run: python3 tests/test_profile_notes_preview_limit.py
+
       - name: Check history pages order by original trip date
         run: python3 tests/test_history_order.py
       - name: Check history refresh keeps visible record after insert above
@@ -427,6 +442,8 @@ jobs:
         run: python3 tests/test_pin_save_rotation.py
       - name: Check pin import keeps the user panel state
         run: python3 tests/test_pin_import_panel_state.py
+      - name: Check expanded pins do not overlap search in low windows
+        run: python3 tests/test_map_pin_toggle_compact_overlap.py
       - name: Check place detail save outcome reaches the list page
         run: |
           classes="$(mktemp -d)"
@@ -919,8 +936,22 @@ jobs:
         run: python3 tests/test_avatar_replace_commit_verified.py
       - name: Check legacy text planner accepts newline preference
         run: python3 tests/test_legacy_text_planner_newline_preference.py
+      - name: Check saving shown history order keeps manual camera
+        run: python3 tests/test_history_save_keeps_camera.py
+      - name: Check edit-trip after chat exit adopts map draft
+        run: python3 tests/test_edit_trip_after_chat_exit.py
+      - name: Check legacy wait is never shortened by a stale reply
+        run: python3 tests/test_legacy_wait_not_shortened.py
       - name: Check collapsed sheet keeps its handle on stage
         run: python3 tests/test_sheet_collapse_keeps_handle.py
+      - name: Check saved pin selection survives missing marker (#794)
+        run: python3 tests/test_travel_pin_selected_before_drawn.py
+      - name: Check history refresh keeps expanded page (#806)
+        run: python3 tests/test_history_refresh_keeps_expanded.py
+      - name: Check visit failure notice survives road result (#802)
+        run: python3 tests/test_visit_failure_notice_kept.py
+      - name: Check notebook pin dedup is linear (#790)
+        run: python3 tests/test_note_pin_dedup_linear.py
       - name: Check profile preview groups stops by day (#805)
         run: python3 tests/test_profile_history_day_groups.py
       - name: Build and lint
