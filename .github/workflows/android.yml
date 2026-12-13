@@ -809,5 +809,7 @@ jobs:
         run: python3 tests/test_place_detail_rotation_restore.py
       - name: Check day date picker reseeds past system year cap
         run: python3 tests/test_day_date_picker_reseed.py
+      - name: Check restored place detail keeps saving state
+        run: python3 tests/test_place_save_rotation_detail.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
