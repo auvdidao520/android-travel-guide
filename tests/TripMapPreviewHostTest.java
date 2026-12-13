@@ -635,6 +635,33 @@ final class TripMapPreviewHostTest {
             "issue 227: no geometry means no drawn line for the leg");
         TripMapPreview.clear();
 
+        // #783: the edited walk was waiting on a query or consent.
+        // The other leg already had a confirmed taxi duration.
+        for (var query : PlanRow.RoadQuery.values()) {
+            TripMapPreview.retain(editedPreview);
+            var live = PlanRow.withRoadResults(replacedFirst, afterReplace, editedPreview, "rev", query);
+            var savedRows = live.stream().map(PlanRow::encode).map(PlanRow::decode).toList();
+            var savedRoute = ItineraryRoute.parse(replacedFirst.toJson());
+            check(!TripMapPreview.restoreConfirmed(savedRoute, "rev")
+                    && PlanRow.withRoadResults(savedRoute, savedRows, TripMapPreview.retained(),
+                        "rev", query).equals(live),
+                "issue 783: rotation preserves the actual query state " + query);
+
+            TripMapPreview.clear();
+            check(TripMapPreview.restoreConfirmed(savedRoute, "rev")
+                    && TripMapPreview.retained().pendingRoads().isEmpty(),
+                "issue 783: process recovery cannot resume the old query");
+            var recovered = PlanRow.withRoadResults(savedRoute, savedRows,
+                TripMapPreview.retained(), "rev", query);
+            var expected = new ArrayList<>(live);
+            if (query != PlanRow.RoadQuery.UNCONFIGURED)
+                expected.set(1, PlanRow.transport("建议步行 · 道路未恢复"));
+            check(recovered.equals(expected)
+                    && recovered.contains(PlanRow.transport("建议打车 · 高德约 7 分钟")),
+                "issue 783: only stale promises change after process death " + query);
+            TripMapPreview.clear();
+        }
+
         // Issue #422: two drafts over the very same stops/coords are
         // still different plans. Session A walked (~5 min); draft B,
         // shown on the map meanwhile, taxis (~14 min). Restoring A
