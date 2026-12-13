@@ -507,6 +507,8 @@ jobs:
             app/src/main/java/com/example/travelguide/notes/PendingExportWrite.java \
             tests/PendingExportWriteHostTest.java
           java -cp "$classes" com.example.travelguide.notes.PendingExportWriteHostTest
+      - name: Check note export snapshot is not reclaimable cache
+        run: python3 tests/test_note_export_snapshot_not_cache.py
       - name: Check photo preview does not stack on double tap
         run: |
           classes="$(mktemp -d)"
