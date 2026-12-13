@@ -49,6 +49,31 @@ class HistoryImportRotation(unittest.TestCase):
         self.assertIn('PENDING_HISTORY_IMPORT', save,
                       'recreation knows an import outcome is still owed')
 
+    def test_reopened_page_receives_without_saved_state(self):
+        # Issue #778: backing out of history mid-import finishes the
+        # page (no saved state), and reopening it fresh only adopted
+        # the shared busy state -- the retained outcome was never
+        # attached, so success/failure was never shown even though
+        # the import ran exactly once. A fresh (or resumed) history
+        # page must attach the retained import whether or not saved
+        # state marked it; the unconfirmed notice stays only for a
+        # saved-state-marked import whose retained outcome is gone
+        # (process death).
+        self.assertIn('attachRetainedHistoryImport', ACTIVITY)
+        create = ACTIVITY[ACTIVITY.index('protected void onCreate('):]
+        create = create[:create.index('protected void onDestroy(')]
+        self.assertIn('attachRetainedHistoryImport();', create)
+        resume = ACTIVITY[ACTIVITY.index('protected void onResume('):]
+        resume = resume[:resume.index('protected void onPause(')]
+        self.assertIn('attachRetainedHistoryImport();', resume,
+                      'a page returning to the front also claims the '
+                      'retained outcome exactly once (#778)')
+        helper = ACTIVITY[ACTIVITY.index('private void attachRetainedHistoryImport('):]
+        helper = helper[:helper.index('\n    }', helper.index('{'))]
+        self.assertIn('legacy', helper)
+        self.assertIn('isConsumed()', helper)
+        self.assertIn('.attach(historyImportWakeup)', helper)
+
     def test_recreated_page_receives_and_detaches(self):
         self.assertIn('deliverHistoryImportOutcome', ACTIVITY)
         self.assertIn('.detach(', ACTIVITY,
