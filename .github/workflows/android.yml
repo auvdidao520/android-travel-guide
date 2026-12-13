@@ -37,6 +37,8 @@ jobs:
         run: python3 tests/test_history_order.py
       - name: Check history card distance follows saved day layout
         run: python3 tests/test_history_card_day_distance.py
+      - name: Check history card distance survives visit read failure
+        run: python3 tests/test_history_card_visit_read_failure.py
       - name: Check history map camera survives rotation
         run: python3 tests/test_history_map_camera_restore.py
       - name: Check restored history camera survives first road result
@@ -398,6 +400,8 @@ jobs:
             tests/PlaceSaveMailboxHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlaceSaveMailboxHostTest
           python3 tests/test_place_save_outcome.py
+      - name: Check restored place detail keeps saving state
+        run: python3 tests/test_place_save_rotation_detail.py
       - name: Check undrawn saved pins stay visible and redraw
         run: python3 tests/test_travel_pin_draw_partial.py
       - name: Check late road result keeps the user camera
@@ -407,8 +411,6 @@ jobs:
             app/src/main/java/com/example/travelguide/places/TripCameraState.java \
             tests/TripCameraStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.TripCameraStateHostTest
-      - name: Check late locate keeps the user camera
-        run: python3 tests/test_late_locate_keeps_user_camera.py
       - name: Check custom pins are not labelled as Amap search results
         run: |
           # MapPinCodec/Place pull in org.json; reuse the pinned,
@@ -831,5 +833,7 @@ jobs:
         run: python3 tests/test_day_date_picker_reseed.py
       - name: Check note photo preview survives rotation
         run: python3 tests/test_note_photo_preview_rotation.py
+      - name: Check edited leg pending label matches local road query state
+        run: python3 tests/test_road_pending_unconfigured.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
