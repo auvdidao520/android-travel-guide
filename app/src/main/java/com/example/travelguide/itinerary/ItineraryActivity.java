@@ -450,8 +450,18 @@ public final class ItineraryActivity extends Activity {
             composer.setError("未连接行程服务，暂时无法生成行程。");
             return;
         }
-        int limit = PlannerEntry.decide(
-            draftEndpoint, mapDraftEndpoint, BuildConfig.OVSA_ASYNC_MAP_DRAFT).preferenceLimit();
+        PlannerEntry entry = PlannerEntry.decide(
+            draftEndpoint, mapDraftEndpoint, BuildConfig.OVSA_ASYNC_MAP_DRAFT);
+        // Legacy text entry only (#709): a pasted ordinary newline
+        // survives the single-line display and would be rejected
+        // locally after begin() cleared the previous plan, with no
+        // request sent. Normalise it to a space here, in the
+        // composer, before anything is cleared; the wire format,
+        // the 120-char cap below and the newer entries are
+        // unchanged. The composer keeps the original text if a
+        // later check still stops the submit.
+        if (entry == PlannerEntry.TEXT) text = PlannerInput.legacySingleLine(text);
+        int limit = entry.preferenceLimit();
         if (text.length() > limit) {
             composer.setError("偏好最多 " + limit + " 字，请删减后再发送。");
             return;

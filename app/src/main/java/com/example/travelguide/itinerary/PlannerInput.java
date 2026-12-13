@@ -34,6 +34,31 @@ final class PlannerInput {
         return raw.substring(start, end);
     }
 
+    /**
+     * Ordinary newlines as spaces, for the legacy text entry only
+     * (#709): its wire rule rejects control characters, and the
+     * single-line composer's display transform does not remove a
+     * pasted newline from the underlying text, so the preference
+     * was rejected locally after begin() had already cleared the
+     * previous plan. CRLF counts as one newline. Every other
+     * character (tabs included) is left exactly as typed, and the
+     * newer entries never see this normalisation.
+     */
+    static String legacySingleLine(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\r' || c == '\n') {
+                if (c == '\r' && i + 1 < text.length()
+                        && text.charAt(i + 1) == '\n') i++;
+                out.append(' ');
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
     private static boolean blank(int codePoint) {
         // isWhitespace covers ASCII and most Unicode spaces but
         // excludes the no-break ones; isSpaceChar covers those
