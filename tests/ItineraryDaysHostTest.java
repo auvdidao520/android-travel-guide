@@ -280,6 +280,50 @@ public final class ItineraryDaysHostTest {
             "issue 712: restore cannot merge into visited day by name alone");
         check(single.keepsVisitedOnRestore(emptyFirst, Set.of("B")),
             "issue 712: restore after only an empty day before visited day");
+        // A move and actual deletion can produce the same positions
+        // as discarding an unrelated preceding empty day (#860).
+        var withEmpty = ItineraryDays.parse(
+            "[{\"name\":\"湖边\",\"date\":null,\"stops\":[]},"
+            + "{\"name\":\"寺庙\",\"date\":null,\"stops\":[\"Y\"]},"
+            + "{\"name\":\"博物馆\",\"date\":null,\"stops\":[\"X\",\"Z\"]}]", trio);
+        var editing = withEmpty.beginEdit(trio);
+        var movedAndRemoved = editing.move("Y", 0, trio).removeEmpty(1, trio);
+        check(movedAndRemoved.keepsVisited(withEmpty, Set.of("Y")),
+            "old positional check alone confuses the surviving first day with the deleted second day");
+        check(!movedAndRemoved.keepsEditedVisited(withEmpty, Set.of("Y")),
+            "saved visit cannot move to the empty day that actually survived");
+        check(movedAndRemoved.keepsEditedVisited(withEmpty, Set.of()),
+            "the same move remains valid when the station is unvisited");
+        var legitimatelyShifted = editing.removeEmpty(0, trio);
+        check(legitimatelyShifted.keepsEditedVisited(withEmpty, Set.of("Y")),
+            "deleting the original preceding empty day leaves the visited day intact");
+        var reconstructed = ItineraryDays.parse(legitimatelyShifted.json(), trio)
+            .withEditOrigins(trio, legitimatelyShifted.editOrigins(), withEmpty.days.size());
+        check(reconstructed.keepsEditedVisited(withEmpty, Set.of("Y")),
+            "rotation with the exact original identity preserves normal saves");
+        for (int[] origins : new int[][]{null, {0, 0}, {2, 1}, {0, 3}, {-1, 2}, {1}}) {
+            check(!reconstructed.withEditOrigins(trio, origins, withEmpty.days.size())
+                    .keepsEditedVisited(withEmpty, Set.of("Y")),
+                "missing or invalid restoration identity never guesses a visited day");
+        }
+        check(reconstructed.json().equals(legitimatelyShifted.json()),
+            "transient provenance does not change saved/exported layout JSON");
+        var moreDays = withEmpty.add("另一个空日", null, trio);
+        var extraEmpty = moreDays.beginEdit(trio);
+        check(extraEmpty.removeEmpty(0, trio).removeEmpty(2, trio).add("寺庙", null, trio)
+                .keepsEditedVisited(moreDays, Set.of("Y")),
+            "actual deletion of two empty days and same-name append retain the visited day");
+        check(!extraEmpty.move("Y", 3, trio).removeEmpty(1, trio).removeEmpty(0, trio)
+                .add("湖边", null, trio).keepsEditedVisited(moreDays, Set.of("Y")),
+            "newly shifted/renamed days cannot inherit the deleted visited day's identity");
+        check(blankFirst.beginEdit(route).removeEmpty(0, route)
+                .rename(0, "同一天的新标题", LocalDate.of(2030, 1, 2), route)
+                .add("新空白日", LocalDate.of(2030, 1, 3), route)
+                .keepsEditedVisited(blankFirst, Set.of("A")),
+            "issue 365: legitimate rename and shifts do not lose the dated day's original identity");
+        check(lakesideTemple.beginEdit(trio).move("X", 1, trio).move("Z", 1, trio)
+                .removeEmpty(0, trio).keepsEditedVisited(lakesideTemple, Set.of("Y")),
+            "issue 712: removing an actual emptied unvisited day remains valid");
         rejects(() -> moved.removeEmpty(1, route));
         rejects(() -> two.add("错误", today, route));
         rejects(() -> two.add("  ", null, route));

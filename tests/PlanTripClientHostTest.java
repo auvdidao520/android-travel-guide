@@ -74,6 +74,7 @@ final class PlanTripClientHostTest {
         ItineraryRoute selected = ItineraryRoute.ordered(List.of(a, b, c), List.of("A", "B", "C"));
 
         String revision = "123e4567-e89b-12d3-a456-426614174000";
+        unicodeNoteLimits(revision, selected);
         var draft = PlanTripClient.parse(new JSONObject(response(revision)), selected);
         check(revision.equals(draft.revision()),
             "async draft keeps the server-validated revision for the edit entry");
@@ -2001,6 +2002,42 @@ final class PlanTripClientHostTest {
                "geometryParts":[[[120.12,30.25],[120.15,30.26]],[[120.15,30.26],[120.17,30.26]]]}],
              "notes":[]}}
             """;
+    }
+
+    private static void unicodeNoteLimits(String revision, ItineraryRoute selected) throws Exception {
+        for (String value : List.of("字".repeat(180), "字".repeat(179) + "🌏",
+                "🌏".repeat(180), "e\u0301".repeat(90))) {
+            JSONObject raw = new JSONObject(response(revision));
+            JSONObject body = raw.getJSONObject("draft");
+            body.getJSONArray("stops").getJSONObject(1).put("note", value);
+            body.getJSONArray("notes").put(0, value);
+            var async = PlanTripClient.parse(raw, selected);
+            var wire = MapDraftWire.parse(raw.toString(), selected);
+            check(async.stopNotes().get(1).equals(value) && async.notes().get(0).equals(value),
+                "async draft preserves both notes at the Unicode boundary");
+            check(wire.stopNotes.get(1).equals(value) && wire.notes.get(0).equals(value),
+                "map wire preserves both notes at the Unicode boundary");
+        }
+        for (String value : List.of("字".repeat(181), "🌏".repeat(181), "e\u0301".repeat(91))) {
+            for (boolean stopNote : new boolean[] { false, true }) {
+                JSONObject raw = new JSONObject(response(revision));
+                JSONObject body = raw.getJSONObject("draft");
+                if (stopNote) body.getJSONArray("stops").getJSONObject(1).put("note", value);
+                else body.getJSONArray("notes").put(0, value);
+                try {
+                    PlanTripClient.parse(raw, selected);
+                    throw new AssertionError("async draft accepted an overlong note");
+                } catch (org.json.JSONException | OvsaClient.Failure expected) {
+                    assertions++;
+                }
+                try {
+                    MapDraftWire.parse(raw.toString(), selected);
+                    throw new AssertionError("map wire accepted an overlong note");
+                } catch (org.json.JSONException | OvsaClient.Failure expected) {
+                    assertions++;
+                }
+            }
+        }
     }
 
     private static String response(String revision) {
