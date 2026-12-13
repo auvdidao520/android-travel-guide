@@ -89,11 +89,20 @@ final class AsyncMapDraft {
             try {
                 recordStep(client.beginDraftReceipt(selected, goal, receipt, budgetMs()));
             } catch (OvsaClient.Failure failure) {
-                if (!uncertainSubmit(failure)) submitFailure = failure;
-                else if (failure.status == 202 && failure.problem == OvsaClient.Problem.INVALID_REPLY
-                        && failure.retryAfterMs > 0)
-                    nextPollAtNanos = System.nanoTime()
-                        + TimeUnit.MILLISECONDS.toNanos(failure.retryAfterMs);
+                if (!uncertainSubmit(failure)) {
+                    submitFailure = failure;
+                } else if (failure.retryAfterMs > 0) {
+                    // Uncertain outcome, but a wait was advertised:
+                    // the gateway's bare 503 (#841) or an unreadable
+                    // 202 acceptance carrying Retry-After (#826).
+                    // The first receipt GET waits it out instead of
+                    // asking at once. The window only extends, never
+                    // shortens one already promised; no hint keeps
+                    // the direct first poll, POST never resent.
+                    nextPollAtNanos = Math.max(nextPollAtNanos,
+                        System.nanoTime()
+                            + TimeUnit.MILLISECONDS.toNanos(failure.retryAfterMs));
+                }
             }
         }
         if (submitFailure != null) throw submitFailure;
