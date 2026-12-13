@@ -24,7 +24,7 @@ class AndroidRouteEndpointCoverage(unittest.TestCase):
 
     def test_selection_judges_endpoint_coverage(self):
         self.assertIn('MAX_ENDPOINT_OFFSET_M = 1_000', ESTIMATE)
-        self.assertIn('reachesEndpoints(lines, from, to)', ESTIMATE)
+        self.assertIn('endpointFit(lines, from, to)', ESTIMATE)
 
 
 if __name__ == '__main__':

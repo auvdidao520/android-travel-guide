@@ -92,12 +92,13 @@ final class AsyncMapDraft {
                 if (!uncertainSubmit(failure)) {
                     submitFailure = failure;
                 } else if (failure.retryAfterMs > 0) {
-                    // Uncertain outcome, but the gateway advertised
-                    // a wait on its bare 503 (#841): the first
-                    // receipt GET waits it out instead of asking at
-                    // once. The window only extends, never shortens
-                    // one already promised; no hint keeps the direct
-                    // first poll, and the POST is never resent.
+                    // Uncertain outcome, but a wait was advertised:
+                    // the gateway's bare 503 (#841) or an unreadable
+                    // 202 acceptance carrying Retry-After (#826).
+                    // The first receipt GET waits it out instead of
+                    // asking at once. The window only extends, never
+                    // shortens one already promised; no hint keeps
+                    // the direct first poll, POST never resent.
                     nextPollAtNanos = Math.max(nextPollAtNanos,
                         System.nanoTime()
                             + TimeUnit.MILLISECONDS.toNanos(failure.retryAfterMs));

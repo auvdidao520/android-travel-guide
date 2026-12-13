@@ -43,8 +43,8 @@ public final class ItineraryDetailActivity extends Activity {
     private List<String> dayLabels = List.of();
     private List<List<String>> dayStopNames = List.of();
     /** The latest refresh read the record but not its day layout
-     *  (#705): the groups on screen are the last read ones (or the
-     *  raw-order fallback when none were ever read) and the page
+     *  (#705): the page shows the last read groups for this route
+     *  version, or the newly read route order (#848), and
      *  offers an in-page retry. Cleared only by a successful
      *  layout read or a confirmed unscheduled trip. */
     private boolean dayLayoutStale;
@@ -192,8 +192,8 @@ public final class ItineraryDetailActivity extends Activity {
                 } catch (RuntimeException unknown) {
                     // Only the day layout failed (#705): the record
                     // itself is fresh, so this is not a whole-page
-                    // failure -- but the empty groups here must not
-                    // replace the ones already on screen.
+                    // failure. The UI keeps earlier groups only when
+                    // they describe this exact saved route.
                     dayScheduled = null;
                     dayLayoutFailed = true;
                     loadedDayLabels = List.of();
@@ -215,13 +215,13 @@ public final class ItineraryDetailActivity extends Activity {
                 switch (HistoryDetail.refresh(lastEntry != null, entry != null, loadFailed)) {
                     case FRESH -> {
                         scheduled = currentScheduled;
-                        // A layout-only failure keeps the groups
-                        // already shown, marked as the last read
-                        // with a retry (#705); a successful layout
-                        // read -- or a confirmed unscheduled trip,
-                        // whose groups are legitimately empty --
-                        // replaces them.
-                        if (!layoutFailed) {
+                        // Compare before replacing lastEntry. It also
+                        // owns the groups restored from the process cache.
+                        // Don't attach a previous route's groups to this
+                        // fresh row (#848), even under the same trip id.
+                        boolean sameRoute = lastEntry != null && entry.routeJson != null
+                            && entry.routeJson.equals(lastEntry.routeJson);
+                        if (!layoutFailed || !sameRoute) {
                             dayLabels = currentDayLabels;
                             dayStopNames = currentDayStopNames;
                         }
@@ -306,7 +306,7 @@ public final class ItineraryDetailActivity extends Activity {
                 stale ? "暂时未能更新，显示的是上次读取的内容。"
                     : !dayLabels.isEmpty()
                         ? "分天安排暂时未能更新，显示的是上次读取的分组。"
-                        : "分天状态暂时无法读取，站点为原始顺序。",
+                        : "分天状态暂时无法读取，按当前保存的站点顺序显示。",
                 13, TravelUi.SECONDARY, false);
             notice.setPadding(0, dp(12), 0, 0);
             body.addView(notice);

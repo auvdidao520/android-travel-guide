@@ -4,10 +4,9 @@ layout read failed transiently. The groups were cleared to the raw
 stop chain and no in-page retry was offered, because a found entry
 counted as FRESH and the retry button only renders for stale.
 
-A layout-only failure must keep the shown groups, mark them as the
-last read, and offer the in-page retry -- also when there are no
-old groups yet. Only a successful layout read (or a confirmed
-unscheduled trip) replaces the groups.
+A layout-only failure retains the old groups only for the same exact
+stored route version (#705/#848). If the route changed, the freshly
+read order replaces the old grouping and the retry is still offered.
 """
 from pathlib import Path
 import re
@@ -25,10 +24,11 @@ class HistoryDetailDayLayoutFailure(unittest.TestCase):
         load = re.search(r'private void loadDeviceTrip\(\) \{.*?\n    }',
                          DETAIL, re.S).group(0)
         self.assertIn('dayLayoutFailed', load)
-        # The fresh-entry branch must not overwrite shown groups
-        # with the empty lists from a failed layout read.
-        self.assertRegex(load, r'if \(!layoutFailed\) \{[^}]*dayLabels =',
-                         'shown groups survive a layout-only failure')
+        compare = 'entry.routeJson.equals(lastEntry.routeJson)'
+        self.assertIn(compare, load, 'layout fallback is tied to the saved route version')
+        self.assertLess(load.index(compare), load.index('lastEntry = entry;'))
+        self.assertRegex(load, r'if \(!layoutFailed \|\| !sameRoute\) \{[^}]*dayLabels =',
+                         'only same-version groups survive a layout-only failure')
 
     def test_layout_failure_offers_retry(self):
         render = DETAIL[DETAIL.index('private void render('
