@@ -465,7 +465,8 @@ public final class DeviceProfileActivity extends Activity {
                             entry.createdAt, System.currentTimeMillis(),
                             "M月d日 HH:mm"), entry.createdAt).toString(),
                         entry.demo, entry.snapshot, entry.preferences, entry.routeEdited(),
-                        entry.stopNames()));
+                        entry.stopNames(), entry.dayLabels(),
+                        entry.dayStopNames(), entry.scheduled()));
                     long id = entry.id;
                     boolean hasRoute = entry.hasRoute();
                     DeviceItineraryStore.Entry selected = entry;
