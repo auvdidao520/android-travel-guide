@@ -861,7 +861,22 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void drawTrip() {
-        if (!resumed || !ready || !tripPending || trip == null || mapView == null) return;
+        if (!resumed || !ready || mapView == null) return;
+        if (trip == null) {
+            // No current draft is not proof the old draft's overlays
+            // are gone (#777): resumeMap() drops a superseded trip
+            // and clears its numbered markers once, and when that
+            // cleanup fails once the failed overlays stay tracked
+            // (#719/#763) with no next draft to trigger a redraw.
+            // Retry removing exactly those stale trip overlays on
+            // the existing bounded triggers (resume, map-ready,
+            // size); saved pins and the location dot stay, and no
+            // planning query is re-sent.
+            if (!tripMarkers.isEmpty() || !tripLines.isEmpty())
+                removeTripOverlays();
+            return;
+        }
+        if (!tripPending) return;
         if (getWidth() <= dp(180) || getHeight() <= dp(180)) return;
         tripPending = false;
         var route = trip;
@@ -918,7 +933,9 @@ public final class TravelMapPanel extends FrameLayout {
 
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh) {
         super.onSizeChanged(w,h,oldw,oldh);
-        if (tripPending && w > 0 && h > 0) post(this::drawTrip);
+        if (w > 0 && h > 0 && (tripPending || (trip == null
+                && (!tripMarkers.isEmpty() || !tripLines.isEmpty()))))
+            post(this::drawTrip);
     }
 
     /**
