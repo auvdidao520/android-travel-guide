@@ -440,7 +440,7 @@ public final class PlacesActivity extends Activity {
         // Only a search that passed every local check and is about to
         // be submitted earns a recent-search entry (#332): an empty
         // city / missing key / missing consent never sent a request.
-        if (recordHistory && !words.isEmpty()) recordSearch(words);
+        if (recordHistory && !words.isEmpty()) recordSearch(wantedCity, words, wantedCategory);
         status.setText("正在搜索高德地点…");
         results.addView(GlassDetails.skeletonCard(this, "正在搜索高德地点…"), cardParams());
         results.addView(GlassDetails.skeletonCard(this, "正在搜索高德地点…"), cardParams());
@@ -842,7 +842,7 @@ public final class PlacesActivity extends Activity {
         LinearLayout historyHead = row();
         historyHead.setGravity(Gravity.CENTER_VERTICAL);
         historyHead.addView(suggestionLabel("最近搜索"), new LinearLayout.LayoutParams(0, -2, 1));
-        List<String> history = readSearchHistory();
+        List<SearchHistory.Entry> history = readSearchHistory();
         if (!history.isEmpty()) {
             Button clear = suggestionChip("清除", () -> {
                 getSharedPreferences(SEARCH_PREFS, MODE_PRIVATE).edit()
@@ -858,16 +858,20 @@ public final class PlacesActivity extends Activity {
             none.setPadding(0, dp(6), 0, 0);
             suggestions.addView(none);
         } else {
+            // Two per row: an entry names its city and category
+            // (#723), so the same keyword searched elsewhere reads
+            // differently before it is tapped.
             LinearLayout line = null;
             for (int i = 0; i < history.size(); i++) {
-                if (i % 4 == 0) {
+                if (i % 2 == 0) {
                     line = row();
                     LinearLayout.LayoutParams lineSpace = new LinearLayout.LayoutParams(-1, -2);
                     lineSpace.topMargin = dp(8);
                     suggestions.addView(line, lineSpace);
                 }
-                String word = history.get(i);
-                weight(line, suggestionChip(word, () -> { keyword.setText(word); search(); }));
+                SearchHistory.Entry entry = history.get(i);
+                weight(line, suggestionChip(recentLabel(entry),
+                    () -> restoreRecentSearch(entry)));
             }
         }
     }
@@ -896,28 +900,64 @@ public final class PlacesActivity extends Activity {
         return chip;
     }
 
-    /** Most recent 8 keywords, newest first, stored only on this device. */
-    private List<String> readSearchHistory() {
-        String raw = getSharedPreferences(SEARCH_PREFS, MODE_PRIVATE)
-            .getString(SEARCH_HISTORY, "");
-        List<String> history = new ArrayList<>();
-        if (raw != null) {
-            for (String word : raw.split("\n")) {
-                if (!word.trim().isEmpty() && history.size() < 8) history.add(word);
+    /**
+     * Tapping a recent search re-runs that search (#723): city,
+     * category and keyword all come back before searching, instead
+     * of sending the keyword under the currently selected city and
+     * category. A legacy keyword-only entry (written before the
+     * whole search was recorded) only fills the keyword box and
+     * says so; it never fires a search under unknown conditions.
+     */
+    private void restoreRecentSearch(SearchHistory.Entry entry) {
+        if (entry.complete()) {
+            try {
+                category = PoiSearch.Category.valueOf(entry.category);
+            } catch (IllegalArgumentException unknownCategory) {
+                fillKeywordOnly(entry);
+                return;
             }
+            city.setText(entry.city);
+            keyword.setText(entry.keyword);
+            search();
+        } else {
+            fillKeywordOnly(entry);
         }
-        return history;
     }
 
-    private void recordSearch(String word) {
-        String clean = word.replace("\n", " ").trim();
-        if (clean.isEmpty()) return;
-        List<String> history = readSearchHistory();
-        history.remove(clean);
-        history.add(0, clean);
-        while (history.size() > 8) history.remove(history.size() - 1);
+    private void fillKeywordOnly(SearchHistory.Entry entry) {
+        keyword.setText(entry.keyword);
+        keyword.setSelection(keyword.getText().length());
+        status.setText("旧记录只有关键词，已填入；确认城市和分类后再搜索。");
+    }
+
+    private String recentLabel(SearchHistory.Entry entry) {
+        if (entry.complete()) {
+            try {
+                return entry.label(
+                    PoiSearch.Category.valueOf(entry.category).label);
+            } catch (IllegalArgumentException unknownCategory) {
+                // Fall through to the keyword-only label below.
+            }
+        }
+        return entry.keyword + "（仅关键词）";
+    }
+
+    /** Most recent 8 searches, newest first, stored only on this device. */
+    private List<SearchHistory.Entry> readSearchHistory() {
+        String raw = getSharedPreferences(SEARCH_PREFS, MODE_PRIVATE)
+            .getString(SEARCH_HISTORY, "");
+        return SearchHistory.parse(raw);
+    }
+
+    private void recordSearch(String wantedCity, String words,
+                              PoiSearch.Category wantedCategory) {
+        SearchHistory.Entry entry = new SearchHistory.Entry(
+            wantedCity, wantedCategory.name(), words);
+        if (!entry.complete()) return;
+        List<SearchHistory.Entry> history =
+            SearchHistory.record(readSearchHistory(), entry);
         SharedPreferences.Editor editor = getSharedPreferences(SEARCH_PREFS, MODE_PRIVATE).edit();
-        editor.putString(SEARCH_HISTORY, String.join("\n", history)).apply();
+        editor.putString(SEARCH_HISTORY, SearchHistory.encode(history)).apply();
     }
 
     private void notice(String title, String message) {
