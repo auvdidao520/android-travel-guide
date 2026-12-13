@@ -32,7 +32,9 @@ jobs:
       - name: Check notebook map entry keeps place plannable
         run: python3 tests/test_saved_place_links.py
       - name: Check single saved map can supplement planner stops
-        run: python3 tests/test_single_saved_map_planner.py
+        run: python3 tests/test_single_saved_map_planner.py      - name: Check note pin map jump survives rotation
+        run: python3 tests/test_note_pin_map_survives_rotation.py
+
       - name: Check map planner survives supplement read failure
         run: python3 tests/test_places_map_planner_supplement_failure.py
       - name: Check saved map keeps multi-line-name place plannable
@@ -921,13 +923,15 @@ jobs:
         run: python3 tests/test_avatar_replace_commit_verified.py
       - name: Check legacy text planner accepts newline preference
         run: python3 tests/test_legacy_text_planner_newline_preference.py
-      - name: Check note pin map jump survives rotation
-        run: python3 tests/test_note_pin_map_survives_rotation.py
+      - name: Check edit-trip after chat exit adopts map draft
+        run: python3 tests/test_edit_trip_after_chat_exit.py
       - name: Check legacy wait is never shortened by a stale reply
         run: python3 tests/test_legacy_wait_not_shortened.py
       - name: Check collapsed sheet keeps its handle on stage
         run: python3 tests/test_sheet_collapse_keeps_handle.py
       - name: Check saved pin selection survives missing marker (#794)
         run: python3 tests/test_travel_pin_selected_before_drawn.py
+      - name: Check history refresh keeps expanded page (#806)
+        run: python3 tests/test_history_refresh_keeps_expanded.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
