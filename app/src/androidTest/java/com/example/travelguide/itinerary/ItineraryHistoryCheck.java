@@ -12,9 +12,12 @@ import android.view.ViewGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.example.travelguide.MainActivity;
 import com.example.travelguide.accounts.AccountActivity;
 import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.places.LocalTravelChecks;
+import com.example.travelguide.places.PlacesActivity;
+import com.example.travelguide.ui.TravelUi;
 
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -135,6 +138,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             checkDayLayout(context);
             checkReadOnlyRoute(context);
             checkSecondaryBack(context);
+            checkMapSearchSupersedesTab(context);
             checkFileCopy(context);
         } finally {
             Arrays.fill(password, '\0');
@@ -675,6 +679,33 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 Activity openAccount = account;
                 runOnMainSync(openAccount::finish);
             }
+        }
+    }
+
+    // #831: keep both destinations from actually opening. The second
+    // tap must cancel the first even before the map gets onPause.
+    private void checkMapSearchSupersedesTab(Context context) {
+        if (!TravelUi.animationsEnabled(context)) return; // no delayed navigation
+        Activity map = startActivitySync(new Intent(context, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        var chatLaunch = addMonitor(ItineraryActivity.class.getName(), null, true);
+        var searchLaunch = addMonitor(PlacesActivity.class.getName(), null, true);
+        try {
+            View chat = waitFor(map, v -> "对话".equals(v.getContentDescription())
+                && v.getWidth() > 0, "chat tab");
+            View search = waitFor(map, v -> v instanceof TextView
+                && "搜索地点".contentEquals(((TextView) v).getText()), "search");
+            runOnMainSync(() -> {
+                require(chat.performClick() && chat.isSelected(), "start pending tab switch");
+                require(search.performClick() && !chat.isSelected(), "search resets the dock");
+            });
+            SystemClock.sleep(TravelUi.DOCK_SLIDE_MS + 100);
+            require(searchLaunch.getHits() == 1 && chatLaunch.getHits() == 0,
+                "only search launches after the slide");
+        } finally {
+            removeMonitor(chatLaunch);
+            removeMonitor(searchLaunch);
+            runOnMainSync(map::finish);
         }
     }
 

@@ -20,6 +20,7 @@ import com.example.travelguide.ui.TravelUi;
 /** Full-screen map home: floating glass search pill, category chips and dock over the map. */
 public final class MainActivity extends Activity {
     private TravelMapPanel mapPanel;
+    private TravelUi.TabDock tabs;
     // While this page is resumed, a finishing draft is delivered straight to
     // the map instead of waiting for a later onResume that may never come.
     private final TripMapPreview.Listener tripListener = trip -> {
@@ -51,7 +52,8 @@ public final class MainActivity extends Activity {
         chips.topMargin = dp(10);
         controls.addView(categories, chips);
 
-        mapPanel.setChrome(controls, TravelUi.tabs(this, TravelUi.Tab.TRAVEL));
+        tabs = TravelUi.tabs(this, TravelUi.Tab.TRAVEL);
+        mapPanel.setChrome(controls, tabs);
         root.addView(mapPanel, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
         // Map page: stagger only the floating chrome (search pill, chips);
@@ -76,6 +78,8 @@ public final class MainActivity extends Activity {
     }
 
     private void openPlaces(String category) {
+        // The new destination wins immediately, even before onPause (#831).
+        tabs.cancelPendingNavigation();
         Intent places = new Intent(this, PlacesActivity.class)
             .putExtra(PlacesActivity.EXTRA_ACCOUNT_ID, DeviceItineraryStore.PLACE_OWNER);
         if (category != null) places.putExtra(PlacesActivity.EXTRA_START_CATEGORY, category);
@@ -114,6 +118,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        tabs.cancelPendingNavigation();
         TripMapPreview.unlisten(tripListener);
         if (mapPanel != null) mapPanel.pauseMap();
         super.onPause();
