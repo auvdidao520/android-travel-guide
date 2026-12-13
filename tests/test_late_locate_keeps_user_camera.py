@@ -21,13 +21,23 @@ def method(signature):
 
 
 class LateLocateKeepsUserCamera(unittest.TestCase):
-    def test_request_snapshots_camera_claims(self):
-        # The snapshot is taken when the user asks, so a drag while
-        # the fix (or the map) is still pending counts as re-framing.
-        self.assertIn('locateClaim = tripCamera.claimSequence();',
+    def test_only_new_requests_reset_the_camera_choice(self):
+        # A restart on resume is not a new request (#785).
+        self.assertIn('tripCamera.locateRequested();',
                       method('private void locate()'))
-        self.assertIn('locateClaim = tripCamera.claimSequence();',
+        self.assertIn('tripCamera.locateRequested();',
                       method('public void onLocationPermissionResult('))
+
+        self.assertNotIn('tripCamera.locateRequested()',
+                         method('private void startLocationIfReady()'))
+
+    def test_recreation_keeps_order_for_the_pending_fix(self):
+        save = method('public void saveMap(Bundle state)')
+        self.assertIn('boolean locating = pendingLocate.savedPending();', save)
+        self.assertIn('state.putBoolean(MOVED_SINCE_LOCATE, locating && '
+                      'tripCamera.movedSinceLocate());', save)
+        self.assertIn('savedState.getBoolean(MOVED_SINCE_LOCATE)',
+                      method('public TravelMapPanel('))
 
     def test_late_fix_updates_dot_but_not_reframed_camera(self):
         start = PANEL.index('private void startLocationIfReady()')
@@ -36,11 +46,11 @@ class LateLocateKeepsUserCamera(unittest.TestCase):
         # The dot always updates...
         self.assertIn('locationMarker.replace(next);', body)
         # ...the camera moves only when nothing claimed it since
-        # the request snapshot.
-        self.assertIn('tripCamera.claimedSince(locateClaim)', body)
+        # the user asked to be located.
+        self.assertIn('tripCamera.movedSinceLocate()', body)
         self.assertLess(body.index('locationMarker.replace(next);'),
-                        body.index('tripCamera.claimedSince(locateClaim)'))
-        self.assertLess(body.index('tripCamera.claimedSince(locateClaim)'),
+                        body.index('tripCamera.movedSinceLocate()'))
+        self.assertLess(body.index('tripCamera.movedSinceLocate()'),
                         body.index('animateCamera'))
 
 
