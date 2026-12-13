@@ -950,5 +950,7 @@ jobs:
         run: python3 tests/test_history_refresh_keeps_expanded.py
       - name: Check visit failure notice survives road result (#802)
         run: python3 tests/test_visit_failure_notice_kept.py
+      - name: Check notebook pin dedup is linear (#790)
+        run: python3 tests/test_note_pin_dedup_linear.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
