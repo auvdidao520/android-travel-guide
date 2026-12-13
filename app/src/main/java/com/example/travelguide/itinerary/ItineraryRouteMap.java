@@ -203,7 +203,7 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
      * legs is a no-op so results never refit the camera.
      */
     void show(ItineraryRoute next, List<RouteEstimate.Segment> segments,
-            java.util.Map<String, String> stopLabels) {
+            java.util.Map<String, String> stopLabels, boolean sameVersionReload) {
         if (closed || next == null) return;
         // A map that never started (transient SDK failure, #461) must
         // not short-circuit: fall through so startMap() is retried.
@@ -215,7 +215,11 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
         // same trip, so it must not clear the restored manual
         // framing (#637); only switching away from a trip this
         // instance already showed resets it.
-        if (route != null && route != next) userMovedCamera = false;
+        if (sameVersionReload) {
+            // Reload parses fresh objects (#842). Keep manual framing, but
+            // let an untouched camera fit a restored replacement stop.
+            if (ready && userMovedCamera) cameraRestoredPending = true;
+        } else if (route != null && route != next) userMovedCamera = false;
         route = next;
         shownSegments = List.copyOf(segments);
         labels = java.util.Map.copyOf(stopLabels);

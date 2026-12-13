@@ -392,6 +392,7 @@ public final class ItineraryRouteActivity extends Activity {
                     status.setText(HistoryRouteLoad.message(outcome));
                     return;
                 }
+                boolean sameVersion = entry != null && result.routeJson.equals(entry.routeJson);
                 entry = result;
                 route = result.route;
                 visited = progress;
@@ -447,7 +448,10 @@ public final class ItineraryRouteActivity extends Activity {
                     scheduleRereads = 0;
                 }
                 showOriginal.setEnabled(true);
-                render();
+                render(sameVersion);
+                // An earlier read may have hidden the whole map (#842).
+                // Reveal it only after drawing this read's route or restored draft.
+                map.setVisibility(View.VISIBLE);
                 if (restoredSaved)
                     status.setText("已保存。原始安排时间不会随手动编辑更新。");
                 else if (draftDropped)
@@ -471,6 +475,10 @@ public final class ItineraryRouteActivity extends Activity {
     }
 
     private void render() {
+        render(false);
+    }
+
+    private void render(boolean sameVersionReload) {
         boolean dirty = dirty();
         status.setText(originalDraft != null ? "未保存。可调整顺序，或从本机收藏替换一站。"
             : comparingDraft() ? "另一页已保存分天安排，本次修改未保存。地图显示已保存的行程。"
@@ -629,7 +637,7 @@ public final class ItineraryRouteActivity extends Activity {
             itemSpace.topMargin = dp(i == 0 ? 16 : 0);
             rows.addView(item, itemSpace);
         }
-        map.show(route, roadLegs, labels);
+        map.show(route, roadLegs, labels, sameVersionReload);
         estimate.show(route, roadLegs, !saving);
         if (!rowsEntered) {
             rowsEntered = true;

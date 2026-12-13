@@ -29,6 +29,23 @@ class HistoryMapCameraRestore(unittest.TestCase):
                          MAP, re.S).group(0)
         self.assertIn('cameraRestoredPending', draw)
 
+    def test_reread_reveals_only_a_freshly_rendered_route(self):
+        load = ACTIVITY.split('private void load(Bundle state)', 1)[1].split('private void render()', 1)[0]
+        hidden = load.index('map.setVisibility(android.view.View.GONE)')
+        shown = load.index('map.setVisibility(View.VISIBLE)')
+        self.assertLess(hidden, load.index('return;', hidden))
+        self.assertLess(load.index('return;', hidden), load.index('entry = result;'))
+        self.assertLess(load.index('entry = result;'), load.index('render(sameVersion);'))
+        self.assertLess(load.index('render(sameVersion);'), shown)
+        self.assertEqual(1, ACTIVITY.count('map.setVisibility(View.VISIBLE)'))
+
+    def test_reread_preserves_framing_only_for_the_same_version(self):
+        self.assertIn('entry != null && result.routeJson.equals(entry.routeJson)', ACTIVITY)
+        self.assertIn('map.show(route, roadLegs, labels, sameVersionReload)', ACTIVITY)
+        show = MAP.split('void show(ItineraryRoute next,', 1)[1].split('private void selectMode', 1)[0]
+        self.assertLess(show.index('if (sameVersionReload) {'), show.index('userMovedCamera = false;'))
+        self.assertIn('if (ready && userMovedCamera) cameraRestoredPending = true;', show)
+
     def test_activity_delegates_map_state(self):
         self.assertIn('new ItineraryRouteMap(this, state)', ACTIVITY)
         save = re.search(r'protected void onSaveInstanceState\(Bundle state\) \{.*?\n    }',
