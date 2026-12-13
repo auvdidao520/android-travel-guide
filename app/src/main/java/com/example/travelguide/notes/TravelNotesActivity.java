@@ -59,7 +59,10 @@ public final class TravelNotesActivity extends Activity {
     private static final String EXTRA_PIN_LABELS = "com.example.travelguide.notes.PIN_LABELS";
     private static final String EXTRA_PINS_LOAD_FAILED = "com.example.travelguide.notes.PINS_LOAD_FAILED";
     private static final int CHOOSE_PHOTOS = 808;
-    private static final int IMPORT_NOTE = 809;
+    // The note picker uses its own request-code range so a result from
+    // an earlier dismissed chooser cannot consume the next selection.
+    private static final int FIRST_NOTE_PICKER = 0x4000;
+    private static final int LAST_NOTE_PICKER = 0x7fff;
     private static final int EXPORT_NOTE = 810;
     // Unified with TravelUi: lake-wash page, white cards, teal accent.
     private static final int INK = TravelUi.INK;
@@ -86,6 +89,9 @@ public final class TravelNotesActivity extends Activity {
     private PendingNoteDelete pendingDelete;
     private PendingNoteSave pendingSave;
     private PendingNoteOpen pendingOpen;
+    // Waiting for Android's chooser, not reading or importing a file yet.
+    private int importPickerRequest;
+    private int nextImportPickerRequest = FIRST_NOTE_PICKER;
     private String pendingExport;
     private PendingExport preparingExport;
     // A prepared export (or its failure notice) that finished
@@ -197,6 +203,10 @@ public final class TravelNotesActivity extends Activity {
         TravelUi.reveal(glassBar);
         TravelUi.reveal(newNoteFab, TravelUi.STAGGER_STEP_MS);
 
+        if (savedState != null) {
+            importPickerRequest = savedState.getInt("importPickerRequest");
+            nextImportPickerRequest = savedState.getInt("nextImportPickerRequest", FIRST_NOTE_PICKER);
+        }
         pendingExport = savedState == null ? null : savedState.getString("pendingExport");
         if (savedState != null) listAnchor = NoteListAnchor.restore(
             savedState.getString("listAnchorId"),
@@ -438,6 +448,8 @@ public final class TravelNotesActivity extends Activity {
         }
         if (pendingOpen != null && draft == null)
             out.putString("pendingOpen", pendingOpen.noteId);
+        out.putInt("importPickerRequest", importPickerRequest);
+        out.putInt("nextImportPickerRequest", nextImportPickerRequest);
         out.putString("pendingExport", pendingExport);
         if (preparingExport != null) out.putString("preparingExport", preparingExport.noteId);
         if (heldExportFailed) out.putBoolean("heldExportFailed", true);
@@ -1023,14 +1035,20 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void chooseImport() {
-        if (busy || importGateHeld() || draft != null) return;
+        if (busy || importGateHeld() || draft != null || importPickerRequest != 0) return;
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain",
                         "application/octet-stream"});
+        int request = nextImportPickerRequest;
+        nextImportPickerRequest = request == LAST_NOTE_PICKER ? FIRST_NOTE_PICKER : request + 1;
+        importPickerRequest = request;
+        updatePrimaryAction();
         try {
-            startActivityForResult(picker, IMPORT_NOTE);
-        } catch (ActivityNotFoundException e) {
+            startActivityForResult(picker, request);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            importPickerRequest = 0;
+            updatePrimaryAction();
             toast("找不到系统文件选择器。");
         }
     }
@@ -1112,7 +1130,9 @@ public final class TravelNotesActivity extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
         super.onActivityResult(requestCode, resultCode, result);
         Uri selection = resultCode == RESULT_OK && result != null ? result.getData() : null;
-        if (requestCode == IMPORT_NOTE) {
+        if (importPickerRequest != 0 && requestCode == importPickerRequest) {
+            importPickerRequest = 0;
+            updatePrimaryAction();
             if (selection != null) importNote(selection);
             return;
         }
@@ -1545,9 +1565,17 @@ public final class TravelNotesActivity extends Activity {
         toast(message);
     }
 
+    private void updatePrimaryAction() {
+        // While the file picker is outstanding, disable only the list's
+        // import action. Editor actions and existing transfer rules are
+        // governed by their own normal busy state.
+        if (primaryAction != null)
+            primaryAction.setEnabled(!busy && (draft != null || importPickerRequest == 0));
+    }
+
     private void setBusy(boolean pending) {
         busy = pending;
-        if (primaryAction != null) primaryAction.setEnabled(!pending);
+        updatePrimaryAction();
         if (titleField != null) titleField.setEnabled(!pending);
         if (bodyField != null) bodyField.setEnabled(!pending);
     }
