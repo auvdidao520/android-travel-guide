@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * nothing, so the drawn trip is untouched.
  */
 public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> legs,
-        String draftRevision) {
+        String draftRevision, boolean stopsOnly) {
     public record Point(double latitude,double longitude) {}
 
     /** One provider polyline part, tagged with its directed leg (from stop to stop). */
@@ -87,12 +87,18 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
 
     /** A preview without leg bookkeeping (no edit can be derived from it). */
     public TripMapPreview(ItineraryRoute route,List<Line> lines) {
-        this(route,lines,List.of(),null);
+        this(route,lines,List.of(),null,false);
     }
 
     /** A preview with no owning draft revision: no edit may inherit from it. */
     public TripMapPreview(ItineraryRoute route,List<Line> lines,List<Leg> legs) {
-        this(route,lines,legs,null);
+        this(route,lines,legs,null,false);
+    }
+
+    /** A preview whose roads are whatever the draft carried (not stops-only). */
+    public TripMapPreview(ItineraryRoute route,List<Line> lines,List<Leg> legs,
+            String draftRevision) {
+        this(route,lines,legs,draftRevision,false);
     }
 
     /** Legs whose fresh road still has to be queried, in route order. */
@@ -156,10 +162,59 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
             List<ItineraryRoute.Stop> stops=edit.stops();
             for(int i=0;i+1<stops.size();i++)
                 legs.add(new Leg(stops.get(i).id,stops.get(i+1).id,null,false));
-            next=new TripMapPreview(edit,List.of(),List.copyOf(legs),revision);
+            next=new TripMapPreview(edit,List.of(),List.copyOf(legs),revision,true);
         }
         retained.set(next);
         publish(next);
+        return true;
+    }
+
+    /**
+     * Republishes a confirmed draft the session restored from saved
+     * state after the process was reclaimed (#726). The pending and
+     * retained previews are in-process only, so without this the
+     * restored session showed its stops and times while the travel
+     * map showed nothing. The road geometry died with the process
+     * and is not in the saved state, so the restored preview is
+     * stops-only ({@link #stopsOnly}): no line, mode or duration is
+     * invented or borrowed from another draft, and no new draft
+     * request is sent; the map says the roads were not restored.
+     *
+     * <p>Same-process recreation (rotation) already has this draft
+     * on the map, roads included: when the current preview is the
+     * same revision over the same stops, nothing is republished,
+     * so drawn roads are never downgraded to stops-only. A null
+     * revision is an unconfirmed draft and restores nothing.
+     *
+     * @return whether a stops-only preview was published
+     */
+    static boolean restoreConfirmed(ItineraryRoute route,String revision) {
+        if(route==null||revision==null)return false;
+        TripMapPreview current=pending.get();
+        if(current==null)current=retained.get();
+        if(current!=null&&revision.equals(current.draftRevision())
+                &&sameStops(current.route(),route))return false;
+        List<Leg> legs=new ArrayList<>();
+        List<ItineraryRoute.Stop> stops=route.stops();
+        for(int i=0;i+1<stops.size();i++)
+            legs.add(new Leg(stops.get(i).id,stops.get(i+1).id,null,false));
+        TripMapPreview next=new TripMapPreview(route,List.of(),
+            List.copyOf(legs),revision,true);
+        retained.set(next);
+        publish(next);
+        return true;
+    }
+
+    /** Same stops in the same order, ids, names and coordinates alike. */
+    private static boolean sameStops(ItineraryRoute a,ItineraryRoute b) {
+        if(a==null||b==null||a.stops().size()!=b.stops().size())return false;
+        for(int i=0;i<a.stops().size();i++){
+            var x=a.stops().get(i);
+            var y=b.stops().get(i);
+            if(!x.id.equals(y.id)||!x.name.equals(y.name)
+                    ||x.latitude!=y.latitude||x.longitude!=y.longitude)
+                return false;
+        }
         return true;
     }
 
@@ -189,7 +244,7 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
             }
         }
         TripMapPreview next=new TripMapPreview(edit,List.copyOf(kept),
-            List.copyOf(nextLegs),draftRevision);
+            List.copyOf(nextLegs),draftRevision,stopsOnly);
         // Continuity proof for in-flight claims (#441): a pending leg
         // this edit removed (or changed endpoints/mode, which changes
         // its signature) loses its claim now, so re-adding the same
@@ -350,7 +405,7 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
             if(!(line.fromId().equals(leg.fromId())&&line.toId().equals(leg.toId())))nextLines.add(line);
         }
         nextLines.addAll(road);
-        return new TripMapPreview(route,List.copyOf(nextLines),List.copyOf(nextLegs),draftRevision);
+        return new TripMapPreview(route,List.copyOf(nextLines),List.copyOf(nextLegs),draftRevision,stopsOnly);
     }
 
     /**

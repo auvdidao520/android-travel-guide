@@ -28,6 +28,16 @@ enum PlannerEntry {
         return this == TEXT ? 120 : 240;
     }
 
+    /**
+     * Fewest stops this entry accepts (#728). The new plan-trip
+     * contract is 1-3 stops, so its picker opens at one; every
+     * legacy entry keeps the three-stop contract it always had.
+     * The cap is three for all entries.
+     */
+    int minStops() {
+        return this == PLAN_TRIP ? 1 : 3;
+    }
+
     static PlannerEntry decide(String planTripUrl, String mapDraftUrl, boolean asyncMapDraft) {
         boolean planTrip = configured(planTripUrl);
         boolean mapDraft = configured(mapDraftUrl);

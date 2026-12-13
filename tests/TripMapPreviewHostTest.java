@@ -329,6 +329,43 @@ final class TripMapPreviewHostTest {
             && TripMapPreview.take() == null && TripMapPreview.retained() == null,
             "issue 238: unconfirmed edit without a preview publishes nothing");
 
+        // Issue #726: the process was reclaimed and the session
+        // restored its confirmed draft from saved state, but the
+        // in-process preview (pending + retained) died with the
+        // process, so the travel map showed no stops at all.
+        // Restoring the session republishes the same confirmed
+        // stops, stops-only: no fake road lines, no invented
+        // mode/duration, and the map can say roads were not
+        // restored. No new draft request is involved.
+        TripMapPreview.clear();
+        check(TripMapPreview.restoreConfirmed(abc, "rev"),
+            "issue 726: restored confirmed draft reaches the map");
+        var processRestored = TripMapPreview.take();
+        check(processRestored != null && ids(processRestored).equals(List.of("a", "b", "c"))
+                && TripMapPreview.retained() == processRestored,
+            "issue 726: map stops match the restored session draft");
+        check(processRestored.stopsOnly() && processRestored.lines().isEmpty()
+                && processRestored.pendingRoads().isEmpty()
+                && processRestored.legs().equals(List.of(
+                    new TripMapPreview.Leg("a", "b", null, false),
+                    new TripMapPreview.Leg("b", "c", null, false))),
+            "issue 726: restored trip is stops-only, no borrowed roads");
+        // Restoring again (rotation in the same process) must not
+        // downgrade a preview that still carries its roads.
+        TripMapPreview.clear();
+        TripMapPreview.publish(draft(abc));
+        var withRoads = TripMapPreview.take();
+        TripMapPreview.retain(withRoads);
+        check(!TripMapPreview.restoreConfirmed(abc, "rev")
+                && TripMapPreview.retained() == withRoads
+                && !withRoads.lines().isEmpty() && !withRoads.stopsOnly(),
+            "issue 726: same-process restore keeps the drawn roads");
+        // Without a revision there is no confirmed draft to restore.
+        TripMapPreview.clear();
+        check(!TripMapPreview.restoreConfirmed(abc, null)
+                && TripMapPreview.take() == null && TripMapPreview.retained() == null,
+            "issue 726: unconfirmed draft restores nothing to the map");
+
         // With the map page foreground, the edit is delivered immediately.
         TripMapPreview.publish(draft(abc));
         List<TripMapPreview> foreground = new ArrayList<>();
@@ -523,13 +560,29 @@ final class TripMapPreviewHostTest {
         TripMapPreview.retain(TripMapPreview.take());
         check(TripMapPreview.publishEdited(replacedFirst, "rev"), "issue 162: edit published");
         var editedPreview = TripMapPreview.take();
-        check(PlanRow.withRoadResults(replacedFirst, afterReplace, editedPreview, "rev").equals(List.of(
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, editedPreview, "rev", PlanRow.RoadQuery.QUEUED).equals(List.of(
                 PlanRow.stop("杭州植物园"),
                 PlanRow.transport("建议步行 · 路线待查询"),
                 PlanRow.stop("灵隐寺"),
                 PlanRow.transport("建议打车 · 高德约 7 分钟"),
                 PlanRow.stop("龙井村"))),
             "issue 162: pending new leg is labelled pending, untouched leg kept");
+        // Issue #727: the same pending leg must not promise 路线待查询
+        // when no local query can be submitted. Without a configured
+        // key it says so; with a key but no consent it names the
+        // recoverable state. The edited stops stay either way.
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, editedPreview, "rev",
+                PlanRow.RoadQuery.UNCONFIGURED).equals(List.of(
+                PlanRow.stop("杭州植物园"),
+                PlanRow.transport("建议步行 · 本机未配置，不能查路"),
+                PlanRow.stop("灵隐寺"),
+                PlanRow.transport("建议打车 · 高德约 7 分钟"),
+                PlanRow.stop("龙井村"))),
+            "issue 727: unconfigured build does not promise a pending query");
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, editedPreview, "rev",
+                PlanRow.RoadQuery.AWAITING_CONSENT)
+                .contains(PlanRow.transport("建议步行 · 同意高德地图后可查路线")),
+            "issue 727: consent-recoverable pending leg says so");
         var lineGarden = new TripMapPreview.Line("garden", "lingyin", true,
             List.of(new TripMapPreview.Point(30.26, 120.12),
                     new TripMapPreview.Point(30.24, 120.10)));
@@ -537,7 +590,7 @@ final class TripMapPreviewHostTest {
                 editedPreview.pendingRoads().get(0), List.of(lineGarden), 420),
             "issue 162: queried road with duration accepted");
         TripMapPreview.take();
-        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained(), "rev")
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained(), "rev", PlanRow.RoadQuery.QUEUED)
                 .equals(List.of(
                     PlanRow.stop("杭州植物园"),
                     PlanRow.transport("建议步行 · 高德约 7 分钟"),
@@ -546,7 +599,7 @@ final class TripMapPreviewHostTest {
                     PlanRow.stop("龙井村"))),
             "issue 162: session rows gain the new leg mode and real duration");
         check(PlanRow.withRoadResults(westRoute, taxiDraft.rows(),
-                TripMapPreview.retained(), "rev") == null,
+                TripMapPreview.retained(), "rev", PlanRow.RoadQuery.QUEUED) == null,
             "issue 162: a stale draft's rows are not synced from the edited preview");
 
         // Same edit, query finds no road: explicit unavailable, no time.
@@ -559,7 +612,7 @@ final class TripMapPreviewHostTest {
                 failedPreview.pendingRoads().get(0), List.of(), 0),
             "issue 162: unavailable road result accepted");
         TripMapPreview.take();
-        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained(), "rev")
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained(), "rev", PlanRow.RoadQuery.QUEUED)
                 .contains(PlanRow.transport("建议步行 · 暂无高德路线")),
             "issue 162: failed query is labelled unavailable without a fabricated duration");
         // Issue #227: provider confirms a duration but returns no
@@ -574,7 +627,7 @@ final class TripMapPreviewHostTest {
                 noGeometryPreview.pendingRoads().get(0), List.of(), 420),
             "issue 227: duration without geometry accepted");
         TripMapPreview.take();
-        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained(), "rev")
+        check(PlanRow.withRoadResults(replacedFirst, afterReplace, TripMapPreview.retained(), "rev", PlanRow.RoadQuery.QUEUED)
                 .contains(PlanRow.transport("建议步行 · 高德约 7 分钟")),
             "issue 227: confirmed duration shown despite empty geometry");
         check(TripMapPreview.retained().lines().stream()
@@ -594,11 +647,11 @@ final class TripMapPreviewHostTest {
         var previewB = new TripMapPreview(westRoute, List.of(), List.of(
             new TripMapPreview.Leg("west", "lingyin", false, false, 840),
             new TripMapPreview.Leg("lingyin", "longjing", false, false, 840)), "rev-b");
-        check(PlanRow.withRoadResults(westRoute, walkRowsA, previewB, "rev-a") == null,
+        check(PlanRow.withRoadResults(westRoute, walkRowsA, previewB, "rev-a", PlanRow.RoadQuery.QUEUED) == null,
             "issue 422: another draft revision over identical stops syncs nothing");
-        check(PlanRow.withRoadResults(westRoute, walkRowsA, previewB, null) == null,
+        check(PlanRow.withRoadResults(westRoute, walkRowsA, previewB, null, PlanRow.RoadQuery.QUEUED) == null,
             "issue 422: an unconfirmed session revision syncs nothing");
-        var syncedB = PlanRow.withRoadResults(westRoute, walkRowsA, previewB, "rev-b");
+        var syncedB = PlanRow.withRoadResults(westRoute, walkRowsA, previewB, "rev-b", PlanRow.RoadQuery.QUEUED);
         check(syncedB != null && syncedB.contains(
                 PlanRow.transport("建议打车 · 高德约 14 分钟")),
             "issue 422: the same draft revision still syncs its road labels");
