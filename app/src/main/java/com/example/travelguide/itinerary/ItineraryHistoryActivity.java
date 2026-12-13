@@ -972,7 +972,7 @@ public final class ItineraryHistoryActivity extends Activity {
                 notifyUser("文件已读取，但无法保存到本机，未导入。请检查存储后重试。");
                 break;
             default:
-                notifyUser("无法读取该文件，未导入。");
+                notifyUser("暂时无法读取该文件，未导入。请重试原文件。");
                 break;
         }
     }

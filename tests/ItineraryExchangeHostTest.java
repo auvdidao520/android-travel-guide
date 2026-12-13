@@ -242,6 +242,17 @@ public final class ItineraryExchangeHostTest {
             check(bad.problem == ItineraryExchange.Problem.INVALID,
                 "issue 474: invalid file still invalid when close fails");
         }
+        // Issue #764: openInputStream() may return null when the
+        // provider crashed; zero bytes were read, so this is a read
+        // failure (retry the same file), never an invalid file.
+        try {
+            ItineraryExchange.readAndClose(null);
+            throw new AssertionError("null stream accepted");
+        } catch (ItineraryExchange.BadFile bad) {
+            throw new AssertionError("null stream misreported as bad file: " + bad.problem);
+        } catch (java.io.IOException unreadable) {
+            check(true, "issue 764: null stream is unreadable, not invalid");
+        }
         System.out.println("PASS_ITINERARY_EXCHANGE " + checked + " assertions");
     }
 }
