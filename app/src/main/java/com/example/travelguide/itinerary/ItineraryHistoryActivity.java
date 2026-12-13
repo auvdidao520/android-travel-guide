@@ -54,7 +54,10 @@ public final class ItineraryHistoryActivity extends Activity {
             @Override public void onSettled(long token) {
                 // Settling runs on the transfer's IO thread; the
                 // adopted occupation is UI state (#635).
-                runOnUiThread(() -> releaseAdoptedTransfer(token));
+                runOnUiThread(() -> {
+                    releaseAdoptedTransfer(token);
+                    showPreparedExport();
+                });
             }
         };
     private boolean legacy, importingOrExporting, loadingOlder;
@@ -102,8 +105,10 @@ public final class ItineraryHistoryActivity extends Activity {
     // import is never re-run, so a saved trip cannot duplicate.
     private static HistoryPendingImport retainedHistoryImport;
     private HistoryPendingImport attachedHistoryImport;
-    private final Runnable historyImportWakeup =
-        () -> runOnUiThread(this::deliverHistoryImportOutcome);
+    private final Runnable historyImportWakeup = () -> runOnUiThread(() -> {
+        deliverHistoryImportOutcome();
+        showPreparedExport();
+    });
     // Visible-record anchor restored from saved state (#488): the
     // first render with entries scrolls back to that record (or its
     // nearest surviving neighbour), then the anchor is consumed.
@@ -235,15 +240,8 @@ public final class ItineraryHistoryActivity extends Activity {
         // sat underneath it. Claim it here so success/failure shows
         // exactly once instead of being retained forever.
         attachRetainedHistoryImport();
-        // Back on the history page: a picker/notice held while another
-        // trip was open may show now, exactly once (#242).
-        if (exportGate.consumeHeldOnResume()) {
-            if (pendingExport != null) launchExportPicker();
-            else if (heldExportFailed) {
-                heldExportFailed = false;
-                notifyUser("不能导出此行程，原记录未更改。");
-            }
-        }
+        // Deliver any previous result before opening a held picker.
+        showPreparedExport();
     }
 
     @Override protected void onPause() {
@@ -831,25 +829,31 @@ public final class ItineraryHistoryActivity extends Activity {
             runOnUiThread(() -> {
                 exportPreparationRunning = false;
                 if (!active()) return;
-                importingOrExporting = false;
+                // A different transfer may have been adopted while preparing.
+                importingOrExporting = adoptedTransfer != 0 || attachedHistoryImport != null;
                 // Preparation finished here: the payload (or failure)
                 // below is the saved state from now on, not the id.
                 preparingExport = null;
-                // The user may have opened another trip while this was
-                // preparing: hold the picker (or the failure notice)
-                // until the history page is in front again instead of
-                // dropping it over the new page (#242).
-                boolean launchNow =
-                    exportGate.prepared() == HistoryExportGate.Decision.LAUNCH;
-                if (prepared == null) {
-                    if (launchNow) notifyUser("不能导出此行程，原记录未更改。");
-                    else heldExportFailed = true;
-                    return;
-                }
                 pendingExport = prepared;
-                if (launchNow) launchExportPicker();
+                heldExportFailed = prepared == null;
+                exportGate.prepared();
+                showPreparedExport();
             });
         });
+    }
+
+    // A prepared handoff is not permission to start a second write
+    // (#804). Keep it through pause and the previous transfer's outcome;
+    // an import delivers its outcome separately after releasing its token.
+    private void showPreparedExport() {
+        if (!active() || !exportGate.held()) return;
+        boolean awaitingImport = attachedHistoryImport != null && !attachedHistoryImport.isConsumed();
+        if (!exportGate.consumeIfReady(pickerOpen || TRANSFER.inFlight() || awaitingImport)) return;
+        if (pendingExport != null) launchExportPicker();
+        else if (heldExportFailed) {
+            heldExportFailed = false;
+            notifyUser("不能导出此行程，原记录未更改。");
+        }
     }
 
     private void launchExportPicker() {

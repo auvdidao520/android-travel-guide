@@ -15,7 +15,9 @@ public final class HistoryExportGateHostTest {
         // Prepared while the history page is in front: launch at once.
         HistoryExportGate front = new HistoryExportGate();
         front.resumed();
-        equal(HistoryExportGate.Decision.LAUNCH, front.prepared());
+        front.prepared();
+        equal(true, front.consumeIfReady(false));
+        equal(false, front.held());
         cases++;
 
         // Prepared after leaving for another trip (paused, not
@@ -24,11 +26,10 @@ public final class HistoryExportGateHostTest {
         HistoryExportGate left = new HistoryExportGate();
         left.resumed();
         left.paused();
-        equal(HistoryExportGate.Decision.HOLD, left.prepared());
-        equal(false, left.consumeHeldOnResume());
+        left.prepared();
+        equal(false, left.consumeIfReady(false));
         left.resumed();
-        equal(true, left.consumeHeldOnResume());
-        equal(false, left.consumeHeldOnResume());
+        equal(true, left.consumeIfReady(false));
         cases++;
 
         // A failure that lands while away is held the same way, so its
@@ -36,24 +37,52 @@ public final class HistoryExportGateHostTest {
         HistoryExportGate failed = new HistoryExportGate();
         failed.resumed();
         failed.paused();
-        equal(HistoryExportGate.Decision.HOLD, failed.prepared());
+        failed.prepared();
+        equal(false, failed.consumeIfReady(false));
         failed.resumed();
-        equal(true, failed.consumeHeldOnResume());
+        equal(true, failed.consumeIfReady(false));
         cases++;
 
         // Prepared before the page was ever resumed (still starting):
         // hold until the first resume.
         HistoryExportGate starting = new HistoryExportGate();
-        equal(HistoryExportGate.Decision.HOLD, starting.prepared());
+        starting.prepared();
+        equal(false, starting.consumeIfReady(false));
         starting.resumed();
-        equal(true, starting.consumeHeldOnResume());
+        equal(true, starting.consumeIfReady(false));
         cases++;
 
         // Nothing held: resuming releases nothing.
         HistoryExportGate idle = new HistoryExportGate();
         idle.resumed();
-        equal(false, idle.consumeHeldOnResume());
+        equal(false, idle.consumeIfReady(false));
         cases++;
+
+        // #804: B is writing while A returns with a prepared export.
+        // Settling in the foreground needs no second resume; settling
+        // away must wait. Preparation may also finish after A returned.
+        for (boolean prepareFirst : new boolean[]{true, false}) {
+            for (boolean away : new boolean[]{true, false}) {
+                HistoryExportGate a = new HistoryExportGate();
+                if (prepareFirst) a.prepared();
+                a.resumed();
+                if (!prepareFirst) a.prepared();
+                equal(false, a.consumeIfReady(true));
+                a.paused();
+                a.resumed();
+                equal(false, a.consumeIfReady(true));
+                equal(true, a.held());
+                if (away) {
+                    a.paused();
+                    equal(false, a.consumeIfReady(false));
+                    a.resumed();
+                }
+                equal(true, a.consumeIfReady(false));
+                equal(false, a.held());
+                equal(false, a.consumeIfReady(false));
+                cases++;
+            }
+        }
 
         System.out.println("HistoryExportGateHostTest: " + cases + " cases passed");
     }

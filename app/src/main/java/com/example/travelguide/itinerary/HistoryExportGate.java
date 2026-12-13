@@ -10,13 +10,11 @@ package com.example.travelguide.itinerary;
  * history page paused but alive. Launching the picker then would drop
  * the system save UI over the new page for a different trip (issue
  * #242), so a handoff prepared while paused is held and released when
- * the history page resumes. The same hold covers a preparation
- * failure notice. A destroyed/finishing page never reaches this gate:
+ * the page resumes and any earlier transfer finishes (#804). The same
+ * hold covers a failed preparation. A finishing page skips this gate:
  * the activity drops the result before consulting it.
  */
 final class HistoryExportGate {
-    enum Decision { LAUNCH, HOLD }
-
     private boolean resumed;
     private boolean held;
 
@@ -31,23 +29,21 @@ final class HistoryExportGate {
     }
 
     /** Export preparation finished (payload ready or failed). */
-    Decision prepared() {
-        if (resumed) return Decision.LAUNCH;
+    void prepared() {
         held = true;
-        return Decision.HOLD;
     }
 
-    /** Whether a handoff is currently held for the next resume. */
+    /** Whether a handoff is owed across recreation. */
     boolean held() {
         return held;
     }
 
     /**
-     * Called from the activity's resume: whether a held handoff may
-     * launch now. Consumes the hold so it launches exactly once.
+     * Preparation, resume and transfer completion can arrive in any
+     * order. Release once, only on an idle foreground page (#804).
      */
-    boolean consumeHeldOnResume() {
-        if (!resumed || !held) return false;
+    boolean consumeIfReady(boolean occupied) {
+        if (!resumed || !held || occupied) return false;
         held = false;
         return true;
     }
