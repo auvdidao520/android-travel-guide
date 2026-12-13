@@ -352,6 +352,17 @@ public final class TravelNotesActivity extends Activity {
                 toast("导出结果未能确认，所选文件可能为空或不完整，请核对后再决定是否重新导出。");
             }
         }
+        // Reopen the full-photo preview rotation interrupted (#704),
+        // whether it was already showing or still loading. Only the
+        // same photo, only while it still belongs to the restored
+        // draft, and never over a submitted save/delete; the gate
+        // keeps it to one dialog.
+        String previewPhoto = savedState == null ? null
+                : savedState.getString("previewPhoto");
+        if (previewPhoto != null && draft != null
+                && draft.photos.contains(previewPhoto)
+                && pendingDelete == null && pendingSave == null)
+            openPhoto(previewPhoto);
     }
 
     @Override protected void onDestroy() {
@@ -397,6 +408,14 @@ public final class TravelNotesActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         syncFields();
         if (draft != null) out.putBundle("editor", draft.snapshot());
+        // A full-photo preview loading or showing survives rotation
+        // (#704): persist only its photo id; the recreated page
+        // reopens it if the photo is still in the restored draft.
+        // A preview the user already closed released the gate, so
+        // nothing is saved and nothing reopens.
+        if (draft != null && photoPreview.current() != null
+                && draft.photos.contains(photoPreview.current()))
+            out.putString("previewPhoto", photoPreview.current());
         if (pendingPhotos != null) {
             Bundle pending = new Bundle();
             pending.putString("draftId", pendingPhotos.draftId);

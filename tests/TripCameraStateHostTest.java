@@ -120,6 +120,38 @@ public final class TripCameraStateHostTest {
         equal(true, dragged.frameTripOnDraw());
         cases++;
 
+        // Issue #699: a fix requested before the user re-framed
+        // the map must not move the camera when it lands late.
+        // The claim sequence is snapshotted at request time; any
+        // later user claim (drag, pinch, double-tap, pin focus)
+        // supersedes the pending camera move, while no claim
+        // leaves the move in place.
+        TripCameraState locating = new TripCameraState(null, false);
+        locating.tripShown(draft);
+        int atRequest = locating.claimSequence();
+        equal(false, locating.claimedSince(atRequest));
+        locating.touchAction(2);
+        equal(true, locating.claimedSince(atRequest));
+        cases++;
+
+        // A claim made before the request does not block it:
+        // tapping the crosshair again re-requests the move.
+        int secondRequest = locating.claimSequence();
+        equal(false, locating.claimedSince(secondRequest));
+        locating.doubleTapZoom();
+        equal(true, locating.claimedSince(secondRequest));
+        cases++;
+
+        // Plain taps do not claim, so they do not cancel a
+        // pending locate move either.
+        TripCameraState tappedWhileLocating =
+            new TripCameraState(null, false);
+        int tapRequest = tappedWhileLocating.claimSequence();
+        tappedWhileLocating.touchAction(0);
+        tappedWhileLocating.touchAction(1);
+        equal(false, tappedWhileLocating.claimedSince(tapRequest));
+        cases++;
+
         System.out.println("TripCameraStateHostTest: " + cases + " cases passed");
     }
 
