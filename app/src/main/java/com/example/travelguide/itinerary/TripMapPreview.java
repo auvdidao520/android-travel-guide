@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -64,6 +65,13 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
     private static final AtomicReference<TripMapPreview> pending=new AtomicReference<>();
     private static final AtomicReference<Listener> listener=new AtomicReference<>();
     private static final AtomicReference<TripMapPreview> retained=new AtomicReference<>();
+    // A visible conversation observes accepted road changes without
+    // consuming the map's pending handoff or replacing its listener (#795).
+    private static final Set<Runnable> roadObservers=new CopyOnWriteArraySet<>();
+
+    static void observeRoadResults(Runnable observer) { roadObservers.add(observer); }
+    static void unobserveRoadResults(Runnable observer) { roadObservers.remove(observer); }
+
     // Fresh-road queries in flight, keyed by leg signature (owning
     // draft revision, directed endpoints with coordinates, mode).
     // This lives with the draft, not with a map panel instance:
@@ -315,7 +323,8 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
             TripMapPreview current=pending.get();
             if(current==null)current=retained.get();
             if(current==null||expected==null||leg==null)return false;
-            boolean sameEdit=current.route()==expected.route();
+            boolean sameEdit=current.route()==expected.route()
+                &&java.util.Objects.equals(current.draftRevision(),expected.draftRevision());
             // Across edits only the query that was actually kept in
             // flight may land; an unclaimed result for a superseded
             // edit stays rejected (#147).
@@ -339,6 +348,7 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
             if(next==null)return false;
             retained.set(next);
             publish(next);
+            for(Runnable observer:roadObservers)observer.run();
             return true;
         }finally{
             String signature=expected==null||leg==null?null:legSignature(expected,leg);
