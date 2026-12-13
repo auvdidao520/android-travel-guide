@@ -220,8 +220,13 @@ public final class PlacesMapActivity extends Activity {
      * pre-checked) so the user can actually complete the selection
      * here. A read failure is named, never silently treated as "no
      * saved places"; a genuinely short saved list still reaches the
-     * picker's own three-stop explanation. No place is invented and
-     * the single-point map framing is untouched.
+     * picker's own minimum-stop explanation. But the supplement is
+     * optional once this page's own points already meet the entry
+     * minimum (#771: one stop on the new plan-trip entry), so its
+     * failure then only names the missing supplement and planning
+     * continues with the map's own points; it blocks only below the
+     * minimum (legacy three, or zero own points). No place is
+     * invented and the single-point map framing is untouched.
      */
     private void openPlanner() {
         if (isFinishing() || isDestroyed()) return;
@@ -238,6 +243,7 @@ public final class PlacesMapActivity extends Activity {
                     pickerSelection);
             return;
         }
+        int minStops = ItineraryActivity.plannerMinStops();
         plannerOpen.request();
         if (!plannerOpen.tryStart()) return;
         Button trigger = itineraryButton;
@@ -253,16 +259,28 @@ public final class PlacesMapActivity extends Activity {
                 // the recreated page resumes this open (#475).
                 if (isFinishing() || isDestroyed()) return;
                 plannerOpen.finished();
-                if (supplement == null) {
-                    Toast.makeText(this, "无法读取收藏，暂时不能补选地点。",
-                        Toast.LENGTH_SHORT).show();
-                    return;
+                List<Place> supplementPlaces = supplement;
+                if (supplementPlaces == null) {
+                    // Optional supplement failed (#771): with enough
+                    // own points for this entry, name it and plan
+                    // with the map's points; below the minimum the
+                    // supplement was the only way to reach it, so
+                    // keep blocking instead of inventing places.
+                    if (ItineraryRoute.plannableIds(own).size() >= minStops) {
+                        Toast.makeText(this, "无法读取收藏，先用地图上的地点规划。",
+                            Toast.LENGTH_SHORT).show();
+                        supplementPlaces = List.of();
+                    } else {
+                        Toast.makeText(this, "无法读取收藏，暂时不能补选地点。",
+                            Toast.LENGTH_SHORT).show();
+                        return;
+                    }
                 }
                 ArrayList<String> allNames = new ArrayList<>(names);
                 ArrayList<String> allIds = new ArrayList<>(ids == null ? List.of() : ids);
                 ArrayList<String> allLabels = new ArrayList<>(labels);
                 ArrayList<ItineraryRoute.Stop> stops = new ArrayList<>(own);
-                for (Place place : supplement) {
+                for (Place place : supplementPlaces) {
                     if (allIds.contains(place.id)) continue;
                     allNames.add(place.name);
                     allIds.add(place.id);

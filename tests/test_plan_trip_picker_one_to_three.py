@@ -34,8 +34,14 @@ class PlanTripPickerOneToThree(unittest.TestCase):
 
     def test_picker_uses_entry_minimum(self):
         picker = choose_from()
-        self.assertIn('PlannerEntry.decide(', picker)
-        self.assertIn('.minStops()', picker)
+        # #771 extracted the entry decision into plannerMinStops() so
+        # the places-map entry shares the same minimum; the picker
+        # must still take its minimum from PlannerEntry, via it.
+        self.assertIn('plannerMinStops()', picker)
+        helper = ACTIVITY[ACTIVITY.index('static int plannerMinStops()'):]
+        helper = helper[:helper.index('\n    }')]
+        self.assertIn('PlannerEntry.decide(', helper)
+        self.assertIn('.minStops()', helper)
         self.assertIn('options.size() < minStops', picker,
                       'one/two candidates must open the picker '
                       'on the new entry (#728)')
