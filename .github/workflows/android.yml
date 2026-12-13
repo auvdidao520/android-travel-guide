@@ -809,5 +809,13 @@ jobs:
         run: python3 tests/test_place_detail_rotation_restore.py
       - name: Check day date picker reseeds past system year cap
         run: python3 tests/test_day_date_picker_reseed.py
+      - name: Check note export picker waits for resumed page
+        run: |
+          python3 tests/test_note_export_background_picker.py
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/NoteExportGate.java \
+            tests/NoteExportGateHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.NoteExportGateHostTest
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
