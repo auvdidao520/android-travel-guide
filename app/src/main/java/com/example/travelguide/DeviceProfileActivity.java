@@ -630,20 +630,16 @@ public final class DeviceProfileActivity extends Activity {
     /** Notebook entry, optionally straight into one note (issue #64). */
     private void openNotes(String noteId) {
         long claim = notesLaunch.beginLaunch(noteId, pendingLaunches);
-        if (claim == 0) return; // Reuse this note's read (#258, #715, #784).
-        // Keep both overview buttons tappable: after a different choice
-        // a tap can reselect their shared in-flight read (#784).
-        links.execute(() -> {
+        if (claim == 0) return; // Reuse this note's launch (#258, #715, #784).
+        // No candidate data is read or carried here (#812): the
+        // notebook reads the saved places itself, however many
+        // there are, and names a read failure in its own editor
+        // (#333). Delivery ordering is unchanged.
+        {
             Intent notes = new Intent(this, TravelNotesActivity.class);
             if (noteId != null) notes.putExtra(TravelNotesActivity.EXTRA_OPEN_NOTE, noteId);
-            try { TravelNotesActivity.withSavedPins(notes, SavedPlaceLinks.forNotebook(this)); }
-            catch (Exception failed) {
-                // The notebook still opens, but the failure travels with
-                // it (#333): the editor keeps a retryable 关联地点 entry
-                // instead of silently treating this as no saved places.
-                TravelNotesActivity.withSavedPinsFailed(notes);
-            }
-            runOnUiThread(() -> {
+            TravelNotesActivity.withSavedPinsLoad(notes);
+            {
                 // Deliver like the saved-map entry (#354/#443): only a
                 // resumed page launches at once; a paused page (user
                 // already on another tab) defers to onResume, and a
@@ -666,8 +662,8 @@ public final class DeviceProfileActivity extends Activity {
                         break;
                     default: release.run(); break; // DROP: page is gone.
                 }
-            });
-        });
+            }
+        }
     }
 
     @Override protected void onActivityResult(int code, int result, Intent data) {

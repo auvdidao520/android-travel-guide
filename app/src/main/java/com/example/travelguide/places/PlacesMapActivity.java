@@ -23,6 +23,7 @@ import com.amap.api.maps.model.BitmapDescriptorFactory;
 import com.amap.api.maps.model.Marker;
 import com.amap.api.maps.model.MarkerOptions;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 
 import com.example.travelguide.itinerary.ItineraryActivity;
@@ -54,6 +55,13 @@ public final class PlacesMapActivity extends Activity {
     private final ArrayList<Marker> drawnMarkers = new ArrayList<>();
     private final Runnable loadTimeout = this::slowLoad;
     private ArrayList<String> names, labels, ids;
+    private boolean[] realCoordinates;
+    // Saved-list entry (#812): only the account selector arrives;
+    // this page reads the saved set itself off-thread.
+    private static final String EXTRA_SAVED_ACCOUNT = "saved_account";
+    private String savedAccount;
+    private TextView titleView;
+    private Button externalButton;
     private static final String STATE_PICKER_SELECTION = "places_map_picker_selection";
     private static final String STATE_PLANNER_PENDING = "places_map_planner_pending";
     // Unfinished supplement open (#475): saved so rotation during the
@@ -103,6 +111,18 @@ public final class PlacesMapActivity extends Activity {
             .putExtra("configured", AmapGate.hasConfiguredKey(context));
     }
 
+    /**
+     * The whole saved list on the map (#812): the launch carries
+     * only the account selector, however many places are saved;
+     * this page reads the same coordinate-bearing saved set the
+     * list rendered. Nothing is truncated to fit the handoff.
+     */
+    static Intent savedListIntent(Context context, String accountId) {
+        return new Intent(context, PlacesMapActivity.class)
+            .putExtra(EXTRA_SAVED_ACCOUNT, accountId)
+            .putExtra("configured", AmapGate.hasConfiguredKey(context));
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if (state != null) {
@@ -111,14 +131,26 @@ public final class PlacesMapActivity extends Activity {
             if (restoredSelection != null) pickerSelection.addAll(restoredSelection);
             plannerOpen.restore(state.getBoolean(STATE_PLANNER_PENDING, false));
         }
-        names = getIntent().getStringArrayListExtra("names");
-        labels = getIntent().getStringArrayListExtra("labels");
-        ids = getIntent().getStringArrayListExtra("ids");
-        coords = getIntent().getDoubleArrayExtra("coordinates");
-        if (names == null || names.isEmpty() || labels == null || labels.size() != names.size()
-                || coords == null || coords.length != names.size() * 2) {
-            finish();
-            return;
+        savedAccount = getIntent().getStringExtra(EXTRA_SAVED_ACCOUNT);
+        if (savedAccount != null) {
+            // Filled by loadSavedPlaces once the read lands (#812);
+            // the glass chrome below shows the loading state.
+            names = new ArrayList<>();
+            labels = new ArrayList<>();
+            ids = new ArrayList<>();
+            coords = new double[0];
+            realCoordinates = new boolean[0];
+        } else {
+            names = getIntent().getStringArrayListExtra("names");
+            labels = getIntent().getStringArrayListExtra("labels");
+            ids = getIntent().getStringArrayListExtra("ids");
+            coords = getIntent().getDoubleArrayExtra("coordinates");
+            realCoordinates = getIntent().getBooleanArrayExtra(REAL_COORDINATES);
+            if (names == null || names.isEmpty() || labels == null || labels.size() != names.size()
+                    || coords == null || coords.length != names.size() * 2) {
+                finish();
+                return;
+            }
         }
         page = new FrameLayout(this);
         TravelUi.inset(this, page);
@@ -136,14 +168,17 @@ public final class PlacesMapActivity extends Activity {
         back.setMinHeight(dp(40));
         back.setPadding(dp(14), 0, dp(14), 0);
         infoRow.addView(back, new LinearLayout.LayoutParams(-2, dp(40)));
-        TextView title = TravelUi.text(this, names.get(0), 17, TravelUi.INK, true);
+        TextView title = TravelUi.text(this,
+            names.isEmpty() ? "我的收藏" : names.get(0), 17, TravelUi.INK, true);
+        titleView = title;
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
         titleParams.leftMargin = dp(12);
         infoRow.addView(title, titleParams);
         info.addView(infoRow);
-        status = TravelUi.text(this, "地图定位 · " + names.size() + " 个高德坐标",
+        status = TravelUi.text(this, savedAccount != null
+                ? "正在读取收藏…" : "地图定位 · " + names.size() + " 个高德坐标",
             13, TravelUi.SECONDARY, false);
         LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, -2);
         statusParams.topMargin = dp(8);
@@ -160,11 +195,16 @@ public final class PlacesMapActivity extends Activity {
         actions.setGravity(Gravity.CENTER_VERTICAL);
         Button external = pill(names.size() == 1 ? "在高德地图打开" : "在高德地图打开第一处",
             0xe60a6e7e, TravelUi.WHITE, v -> openExternal(0));
+        externalButton = external;
+        // Until the saved read lands there is no first place to
+        // open and no own points to plan from (#812).
+        external.setEnabled(savedAccount == null);
         external.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         actions.addView(external, new LinearLayout.LayoutParams(0, -2, 1));
         Button itinerary = glassPill("AI 行程", TravelUi.BLUE,
             v -> openPlanner());
         itineraryButton = itinerary;
+        itinerary.setEnabled(savedAccount == null);
         itinerary.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         LinearLayout.LayoutParams itineraryParams = new LinearLayout.LayoutParams(-2, -2);
         itineraryParams.leftMargin = dp(10);
@@ -180,6 +220,65 @@ public final class PlacesMapActivity extends Activity {
         // Map page: only the floating chrome enters, never the map surface.
         TravelUi.reveal(infoWrap);
         TravelUi.reveal(bottomBar, TravelUi.STAGGER_STEP_MS);
+        if (savedAccount != null) loadSavedPlaces(state);
+        else startMap(state);
+    }
+
+    /**
+     * Read the account's coordinate-bearing saved places (#812) --
+     * the same set the saved list rendered -- then start the map
+     * exactly as the direct-extras entry does. An empty or failed
+     * read is named in place; nothing is silently truncated.
+     */
+    private void loadSavedPlaces(Bundle state) {
+        String account = savedAccount;
+        new Thread(() -> {
+            List<Place> places = null;
+            try (PlaceStore store = new PlaceStore(this, account)) {
+                places = new ArrayList<>();
+                for (Place place : store.list())
+                    if (place != null && place.hasCoordinates()) places.add(place);
+            } catch (Exception failed) { /* named below */ }
+            List<Place> loaded = places;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (loaded == null) {
+                    status.setText("暂时无法读取收藏，请返回重试。");
+                    return;
+                }
+                if (loaded.isEmpty()) {
+                    status.setText("收藏里还没有带坐标的地点。");
+                    return;
+                }
+                names = new ArrayList<>();
+                labels = new ArrayList<>();
+                ids = new ArrayList<>();
+                coords = new double[loaded.size() * 2];
+                realCoordinates = new boolean[loaded.size()];
+                for (int i = 0; i < loaded.size(); i++) {
+                    Place place = loaded.get(i);
+                    names.add(place.name);
+                    ids.add(place.id);
+                    labels.add(place.demo ? "本地示例" : PinLabels.plannerDetail(
+                        MapPinCodec.isLocalMarker(place),
+                        place.description, place.address,
+                        place.latitude, place.longitude));
+                    coords[i * 2] = place.longitude;
+                    coords[i * 2 + 1] = place.latitude;
+                    realCoordinates[i] = place.routeStop() != null;
+                }
+                titleView.setText(names.get(0));
+                status.setText("地图定位 · " + names.size() + " 个高德坐标");
+                externalButton.setText(names.size() == 1
+                    ? "在高德地图打开" : "在高德地图打开第一处");
+                externalButton.setEnabled(true);
+                itineraryButton.setEnabled(true);
+                startMap(state);
+            });
+        }).start();
+    }
+
+    private void startMap(Bundle state) {
         // Rotation swallowed this tap mid-read (#475): resume the same
         // supplement open once the page is up; it only opens the
         // picker (or reports the read failure), never submits a plan.
@@ -282,8 +381,9 @@ public final class PlacesMapActivity extends Activity {
                 ArrayList<String> allIds = new ArrayList<>(ids == null ? List.of() : ids);
                 ArrayList<String> allLabels = new ArrayList<>(labels);
                 ArrayList<ItineraryRoute.Stop> stops = new ArrayList<>(own);
+                HashSet<String> seenIds = new HashSet<>(allIds);
                 for (Place place : supplementPlaces) {
-                    if (allIds.contains(place.id)) continue;
+                    if (!seenIds.add(place.id)) continue;
                     allNames.add(place.name);
                     allIds.add(place.id);
                     allLabels.add(place.demo ? "本地示例" : PinLabels.plannerDetail(MapPinCodec.isLocalMarker(place),
@@ -314,7 +414,7 @@ public final class PlacesMapActivity extends Activity {
 
     private ArrayList<ItineraryRoute.Stop> routeCandidates() {
         ArrayList<ItineraryRoute.Stop> stops = new ArrayList<>();
-        boolean[] real = getIntent().getBooleanArrayExtra(REAL_COORDINATES);
+        boolean[] real = realCoordinates;
         if (ids == null || ids.size() != names.size() || real == null || real.length != names.size()) return stops;
         for (int i = 0; i < names.size(); i++) {
             if (!real[i]) continue;

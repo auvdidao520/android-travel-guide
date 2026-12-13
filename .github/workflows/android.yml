@@ -960,5 +960,7 @@ jobs:
         run: python3 tests/test_profile_history_day_groups.py
       - name: Check history reads not blocked by file transfer (#807)
         run: python3 tests/test_history_read_not_blocked_by_transfer.py
+      - name: Check saved list handoff carries selector only (#812)
+        run: python3 tests/test_saved_handoff_not_full_list.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug

@@ -1,10 +1,9 @@
 """Issue #790: opening the notebook deduped saved-pin candidates by
 rescanning the kept list for every candidate (O(n^2) ID comparisons
-on the UI thread), and rotation unpacked the launch-intent candidates
-only to clear and redo the same work from saved state.
-
-Dedup must be hash-set based (linear, order preserved), and a
-recreation with a saved pins outcome must not unpack the intent list.
+on the UI thread), and rotation reprocessed the same list. Since
+#812 the notebook reads candidates itself; dedup stays hash-set
+based (linear, order preserved) and no candidate list is unpacked
+from intent or saved state on recreation.
 Source-contract check, not an Android runtime test.
 """
 from pathlib import Path
@@ -17,22 +16,20 @@ NOTES = (ROOT / 'app/src/main/java/com/example/travelguide/notes/'
 
 
 class NotePinDedupLinear(unittest.TestCase):
-    def test_no_quadratic_rescan_in_pin_unpack(self):
-        for name in ('unpackPins', 'restorePins'):
-            match = re.search(r'private void ' + name + r'\b.*?\n    }\n',
-                              NOTES, re.S)
-            self.assertIsNotNone(match, name)
-            self.assertNotIn('noneMatch', match.group(0),
-                             name + ' rescans kept pins per candidate')
-        self.assertIn('HashSet', NOTES)
+    def test_no_quadratic_rescan_in_candidate_load(self):
+        self.assertNotIn('noneMatch', NOTES)
+        self.assertIn('HashSet<String> seen', NOTES)
+        load = re.search(r'private void loadSavedPins\(\) \{.*?'
+                         r'\n    /\*\* An import still running',
+                         NOTES, re.S).group(0)
+        self.assertIn('seen.add(pin.id)', load)
 
-    def test_recreation_skips_intent_unpack_when_saved_outcome(self):
-        create = re.search(r'public void onCreate\(Bundle savedState\).*?'
-                           r'frame = new LinearLayout', NOTES, re.S).group(0)
-        self.assertIn('containsKey("pinsLoadFailed")', create)
-        self.assertRegex(create, r'if \(savedState[^)]*containsKey'
-                                 r'\("pinsLoadFailed"\)\)\s*restorePins')
-        self.assertIn('else unpackPins()', create)
+    def test_recreation_does_not_unpack_candidate_list(self):
+        self.assertNotIn('unpackPins', NOTES)
+        self.assertNotIn('knownPinIds', NOTES)
+        restore = re.search(r'private void restorePinsOutcome\(Bundle savedState\)'
+                            r'.*?loadSavedPins\(\);\n    }', NOTES, re.S).group(0)
+        self.assertIn('containsKey("pinsLoadFailed")', restore)
 
 
 if __name__ == '__main__':

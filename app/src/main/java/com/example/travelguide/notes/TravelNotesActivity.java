@@ -41,6 +41,7 @@ import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -56,9 +57,11 @@ public final class TravelNotesActivity extends Activity {
     public static final String ACTION_VIEW_PIN = "com.example.travelguide.notes.VIEW_PIN";
     public static final String EXTRA_PIN_ID = "com.example.travelguide.notes.PIN_ID";
     public static final String EXTRA_PIN_LABEL = "com.example.travelguide.notes.PIN_LABEL";
-    private static final String EXTRA_PIN_IDS = "com.example.travelguide.notes.PIN_IDS";
-    private static final String EXTRA_PIN_LABELS = "com.example.travelguide.notes.PIN_LABELS";
-    private static final String EXTRA_PINS_LOAD_FAILED = "com.example.travelguide.notes.PINS_LOAD_FAILED";
+    // Only this small selector travels in the launch intent (#812):
+    // the notebook reads the saved-place candidates itself instead
+    // of the caller carrying every saved place's id and label
+    // through the Binder transaction.
+    private static final String EXTRA_LOAD_SAVED_PINS = "com.example.travelguide.notes.LOAD_SAVED_PINS";
     private static final int CHOOSE_PHOTOS = 808;
     // The note picker uses its own request-code range so a result from
     // an earlier dismissed chooser cannot consume the next selection.
@@ -74,9 +77,13 @@ public final class TravelNotesActivity extends Activity {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
 
     private final ArrayList<NotesStore.Pin> knownPins = new ArrayList<>();
-    // The caller's saved-places read failed (#333): distinct from a
+    // The saved-places read failed (#333): distinct from a
     // successful read with zero candidates, which hides the entry.
     private boolean pinsLoadFailed;
+    // Candidate read in flight / settled successfully (#812): only
+    // these flags ride saved state, never the candidate list.
+    private boolean pinsLoading;
+    private boolean pinsLoaded;
     private LinearLayout frame;
     private LinearLayout toolbar;
     private LinearLayout content;
@@ -150,25 +157,15 @@ public final class TravelNotesActivity extends Activity {
                 .putExtra(EXTRA_PIN_LABEL, pin.label);
     }
 
-    /** Optional: callers can supply the current local saved pins. Pass an Intent owned by this app. */
-    public static Intent withSavedPins(Intent intent, List<NotesStore.Pin> pins) {
-        ArrayList<String> ids = new ArrayList<>();
-        ArrayList<String> labels = new ArrayList<>();
-        for (NotesStore.Pin pin : pins) {
-            ids.add(pin.id);
-            labels.add(pin.label);
-        }
-        return intent.putStringArrayListExtra(EXTRA_PIN_IDS, ids)
-                .putStringArrayListExtra(EXTRA_PIN_LABELS, labels);
-    }
-
     /**
-     * The saved-places read failed before opening (#333). The note
-     * still opens; the editor keeps its 关联地点 entry as a retry
-     * instead of presenting the failure as an empty candidate list.
+     * Ask the notebook to read the current local saved pins itself
+     * (#812). The caller hands over no candidate data, however many
+     * places are saved; a read failure still keeps the editor's
+     * 关联地点 entry as a retry instead of an empty candidate list
+     * (#333), it is just discovered here rather than carried in.
      */
-    public static Intent withSavedPinsFailed(Intent intent) {
-        return intent.putExtra(EXTRA_PINS_LOAD_FAILED, true);
+    public static Intent withSavedPinsLoad(Intent intent) {
+        return intent.putExtra(EXTRA_LOAD_SAVED_PINS, true);
     }
 
     @Override public void onCreate(Bundle savedState) {
@@ -176,15 +173,7 @@ public final class TravelNotesActivity extends Activity {
         if (getActionBar() != null) getActionBar().hide();
         setTitle("旅行笔记");
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        // A pins retry that already settled in the previous instance
-        // outranks the launch intent (#442): rotation must not revive
-        // the original read failure over a successful retry. With a
-        // saved outcome the intent candidates are never unpacked at
-        // all (#790): processing the same full list only to clear it
-        // doubled the open cost on every rotation.
-        if (savedState != null && savedState.containsKey("pinsLoadFailed"))
-            restorePins(savedState);
-        else unpackPins();
+        restorePinsOutcome(savedState);
 
         frame = new LinearLayout(this);
         frame.setOrientation(LinearLayout.VERTICAL);
@@ -499,18 +488,12 @@ public final class TravelNotesActivity extends Activity {
         if (heldExportFailed) out.putBoolean("heldExportFailed", true);
         if (attachedNoteImport != null && !attachedNoteImport.isConsumed())
             out.putBoolean("pendingNoteImport", true);
-        // The settled pins outcome rides along (#442), so recreation
-        // keeps a successful retry's candidates (or an honest failure)
-        // instead of falling back to the launch intent.
+        // Only the settled pins outcome rides along (#442/#812):
+        // recreation re-reads the candidates itself after a success
+        // and keeps an honest failure, without re-carrying the
+        // whole candidate list through saved state.
         out.putBoolean("pinsLoadFailed", pinsLoadFailed);
-        ArrayList<String> pinIds = new ArrayList<>();
-        ArrayList<String> pinLabels = new ArrayList<>();
-        for (NotesStore.Pin pin : knownPins) {
-            pinIds.add(pin.id);
-            pinLabels.add(pin.label);
-        }
-        out.putStringArrayList("knownPinIds", pinIds);
-        out.putStringArrayList("knownPinLabels", pinLabels);
+        out.putBoolean("pinsLoaded", pinsLoaded);
         if (attachedExportWrite != null && !attachedExportWrite.isConsumed())
             out.putBoolean("pendingExportWrite", true);
         // Browsing without opening a note captured no anchor, so
@@ -547,35 +530,55 @@ public final class TravelNotesActivity extends Activity {
         finish();
     }
 
-    private void unpackPins() {
-        pinsLoadFailed = getIntent().getBooleanExtra(EXTRA_PINS_LOAD_FAILED, false);
-        addKnownPins(getIntent().getStringArrayListExtra(EXTRA_PIN_IDS),
-            getIntent().getStringArrayListExtra(EXTRA_PIN_LABELS));
-    }
-
     /**
-     * Order-preserving dedup by place id in linear time (#790): a
-     * hash set of kept ids replaces rescanning the kept list for
-     * every candidate, which made opening the notebook quadratic
-     * in the saved-place count.
+     * Decide the candidate read for this instance (#812). A settled
+     * failure from the previous instance stands (#442) until the
+     * user retries; a settled success re-reads the same saved set
+     * here; a fresh open with the load selector reads it now. No
+     * candidate list ever arrives through intent or saved state.
      */
-    private void addKnownPins(ArrayList<String> ids, ArrayList<String> labels) {
-        if (ids == null || labels == null) return;
-        HashSet<String> seen = new HashSet<>();
-        for (NotesStore.Pin old : knownPins) seen.add(old.id);
-        for (int i = 0; i < Math.min(ids.size(), labels.size()); i++) {
-            NotesStore.Pin pin = pinOrNull(ids.get(i), labels.get(i));
-            if (pin != null && seen.add(pin.id)) knownPins.add(pin);
+    private void restorePinsOutcome(Bundle savedState) {
+        if (!getIntent().getBooleanExtra(EXTRA_LOAD_SAVED_PINS, false)) return;
+        if (savedState != null && savedState.containsKey("pinsLoadFailed")) {
+            pinsLoadFailed = savedState.getBoolean("pinsLoadFailed");
+            pinsLoaded = savedState.getBoolean("pinsLoaded");
+            if (pinsLoadFailed) return;
         }
+        loadSavedPins();
     }
 
-    /** Saved pins outcome wins over the launch intent (#442). */
-    private void restorePins(Bundle savedState) {
-        if (savedState == null || !savedState.containsKey("pinsLoadFailed")) return;
-        pinsLoadFailed = savedState.getBoolean("pinsLoadFailed");
-        knownPins.clear();
-        addKnownPins(savedState.getStringArrayList("knownPinIds"),
-            savedState.getStringArrayList("knownPinLabels"));
+    /** Read the saved-place candidates off-thread (#812). */
+    private void loadSavedPins() {
+        if (pinsLoading) return;
+        pinsLoading = true;
+        IO.execute(() -> {
+            List<NotesStore.Pin> pins = null;
+            try { pins = SavedPlaceLinks.forNotebook(this); }
+            catch (Exception failed) { /* named by the entry below */ }
+            List<NotesStore.Pin> loaded = pins;
+            runOnUiThread(() -> {
+                pinsLoading = false;
+                if (!alive()) return;
+                if (loaded == null) {
+                    // Failure is not an empty candidate list (#333):
+                    // the entry stays as a retry, existing candidates
+                    // (from an earlier success) are kept.
+                    pinsLoadFailed = true;
+                } else {
+                    // Linear order-preserving dedup by id (#790).
+                    HashSet<String> seen = new HashSet<>();
+                    knownPins.clear();
+                    for (NotesStore.Pin pin : loaded)
+                        if (pin != null && seen.add(pin.id)) knownPins.add(pin);
+                    pinsLoadFailed = false;
+                    pinsLoaded = true;
+                }
+                if (draft != null && pendingSave == null) {
+                    syncFields();
+                    drawEditor();
+                }
+            });
+        });
     }
 
     /** An import still running (or undelivered) bars another import (#478). */
@@ -869,19 +872,27 @@ public final class TravelNotesActivity extends Activity {
         editor.addView(bodyField, new LinearLayout.LayoutParams(-1, -2));
         add(editor, -2, 14);
 
-        if (!knownPins.isEmpty() || current.pin != null || pinsLoadFailed) {
+        if (!knownPins.isEmpty() || current.pin != null || pinsLoadFailed
+                || pinsLoading) {
             // A failed candidate read keeps the entry as a retry
             // (#333), including when a place is already linked: the
             // entry names the failure and the chooser offers an
             // in-place re-read, so retrying never requires unlinking
             // first (#451). Cancelling keeps the existing link.
             boolean directRetry = pinsLoadFailed && knownPins.isEmpty() && current.pin == null;
-            String title = directRetry ? "关联地点（收藏读取失败，点按重试）"
+            String title = pinsLoading && knownPins.isEmpty()
+                    ? "关联地点（正在读取收藏…）"
+                : directRetry ? "关联地点（收藏读取失败，点按重试）"
                 : current.pin == null ? "关联地点"
                 : pinsLoadFailed && knownPins.isEmpty()
                     ? "地点： " + current.pin.label + "（收藏读取失败）"
                     : "地点： " + current.pin.label;
-            TextView chip = action(title, ACCENT, v -> { if (directRetry) retryPins(); else choosePin(); });
+            TextView chip = action(title, ACCENT, v -> {
+                if (pinsLoading && knownPins.isEmpty())
+                    toast("正在读取收藏，请稍候。");
+                else if (directRetry) retryPins();
+                else choosePin();
+            });
             chip.setBackground(tappable(PALE_BLUE, 16));
             chip.setMaxLines(2);
             chip.setEllipsize(TextUtils.TruncateAt.END);
@@ -995,7 +1006,8 @@ public final class TravelNotesActivity extends Activity {
 
     /** Re-read the saved places in place after a failed open (#333). */
     private void retryPins() {
-        if (busy || draft == null) return;
+        if (busy || draft == null || pinsLoading) return;
+        pinsLoading = true;
         // Bind the re-read to this draft (#439): a late result must not
         // redraw a different editor the user opened meanwhile.
         final Draft current = draft;
@@ -1006,14 +1018,18 @@ public final class TravelNotesActivity extends Activity {
             catch (Exception failed) { /* entry stays, named below */ }
             List<NotesStore.Pin> loaded = pins;
             runOnUiThread(() -> {
+                pinsLoading = false;
                 if (!alive() || draft != current) return;
                 if (loaded == null) {
                     toast("收藏读取失败，请稍后重试。");
                     return;
                 }
+                HashSet<String> seen = new HashSet<>();
                 knownPins.clear();
-                knownPins.addAll(loaded);
+                for (NotesStore.Pin pin : loaded)
+                    if (pin != null && seen.add(pin.id)) knownPins.add(pin);
                 pinsLoadFailed = false;
+                pinsLoaded = true;
                 // A save submitted while the re-read ran owns the editor
                 // until it settles (#439): keep the candidates, but do
                 // not redraw over it — the redraw bumped the generation
@@ -1030,9 +1046,16 @@ public final class TravelNotesActivity extends Activity {
     private void choosePin() {
         if (busy || draft == null) return;
         ArrayList<NotesStore.Pin> choices = new ArrayList<>(knownPins);
-        if (draft.pin != null && choices.stream().noneMatch(pin -> pin.id.equals(draft.pin.id))) {
+        HashSet<String> choiceIds = new HashSet<>();
+        for (NotesStore.Pin pin : choices) choiceIds.add(pin.id);
+        if (draft.pin != null && !choiceIds.contains(draft.pin.id)) {
             choices.add(draft.pin);
         }
+        // Duplicate-label counts once, not per row (#790): the
+        // chooser must stay linear in the candidate count.
+        HashMap<String, Integer> labelCounts = new HashMap<>();
+        for (NotesStore.Pin pin : choices)
+            labelCounts.merge(pin.label, 1, Integer::sum);
         // After a failed candidate read, the chooser itself offers
         // re-reading the saved places (#451): the current link stays
         // untouched unless the user picks another row, so a failed
@@ -1048,8 +1071,7 @@ public final class TravelNotesActivity extends Activity {
             // share its plain label with a saved candidate; mark it so
             // the two rows are not identical (#264).
             if (draft.pin != null && choices.get(i).id.equals(draft.pin.id)
-                    && choices.stream().anyMatch(other -> !other.id.equals(draft.pin.id)
-                        && other.label.equals(draft.pin.label))) {
+                    && labelCounts.getOrDefault(draft.pin.label, 0) > 1) {
                 labels[i + offset] += "（当前关联）";
             }
         }
