@@ -469,8 +469,16 @@ public final class ItineraryHistoryActivity extends Activity {
             if (entries == null) {
                 add(GlassDetails.emptyCard(this, "西湖", empty, "重试", v -> refresh()), 18);
             } else {
+                // Ordinary jump, like the bottom tab (#901): reuse
+                // the chat already in this task so its unsubmitted
+                // input is not hidden behind a blank page; with no
+                // chat yet the same Intent opens a fresh one. No
+                // extra rides along, so nothing is submitted,
+                // dispatched or re-selected by the jump itself.
                 add(GlassDetails.emptyCard(this, "西湖", empty, "去对话规划行程",
-                    v -> startActivity(new Intent(this, ItineraryActivity.class))), 18);
+                    v -> startActivity(new Intent(this, ItineraryActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP))), 18);
             }
             TravelUi.enterStagger(list);
             return;
