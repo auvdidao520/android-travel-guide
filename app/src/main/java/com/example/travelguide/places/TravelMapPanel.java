@@ -94,6 +94,10 @@ public final class TravelMapPanel extends FrameLayout {
     // One requested fix across pause/recreation (#343); saved as a
     // boolean only, never a coordinate.
     private final PendingLocate pendingLocate = new PendingLocate();
+    // Camera-claim snapshot from when the current fix was asked
+    // (#699): a drag while it is pending keeps the user's framing
+    // when the fix lands late; the dot still updates.
+    private int locateClaim;
     private final Button importButton;
     private final TextView pinStatus;
     // Pin-load state apart from base-map readiness, so the map
@@ -542,6 +546,7 @@ public final class TravelMapPanel extends FrameLayout {
                 Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATE_PERMISSION);
             return;
         }
+        locateClaim = tripCamera.claimSequence();
         pendingLocate.request();
         startLocationIfReady();
     }
@@ -554,6 +559,7 @@ public final class TravelMapPanel extends FrameLayout {
             locationNotice("未开启定位，仍可正常浏览地图。");
             return;
         }
+        locateClaim = tripCamera.claimSequence();
         pendingLocate.request();
         startLocationIfReady();
     }
@@ -579,11 +585,18 @@ public final class TravelMapPanel extends FrameLayout {
                         .anchor(.5f, .5f).zIndex(120).icon(BitmapDescriptorFactory.fromBitmap(locationDot())));
                     if (next == null) throw new IllegalStateException("No location marker");
                     locationMarker.replace(next);
-                    map.animateCamera(CameraUpdateFactory.newLatLngZoom(center, precise ? 16f : 13f));
-                    // The user's own fix owns the camera now: a late
-                    // same-draft road result must not pull it back to
-                    // the trip when it redraws (#198).
-                    tripCamera.userMovedCamera();
+                    // The dot always updates, but the camera only
+                    // follows when the user has not re-framed since
+                    // asking (#699): a drag while the fix was
+                    // pending keeps the place they dragged to.
+                    // Tapping the crosshair again re-requests it.
+                    if (!tripCamera.claimedSince(locateClaim)) {
+                        map.animateCamera(CameraUpdateFactory.newLatLngZoom(center, precise ? 16f : 13f));
+                        // The user's own fix owns the camera now: a
+                        // late same-draft road result must not pull
+                        // it back to the trip when it redraws (#198).
+                        tripCamera.userMovedCamera();
+                    }
                     announceForAccessibility(label + "已显示在地图上");
                 } catch (RuntimeException | LinkageError error) {
                     // The new fix could not be shown; drop any dot rather than
@@ -741,11 +754,23 @@ public final class TravelMapPanel extends FrameLayout {
         NextStopBar bar = nextStopBar();
         tripBarWrap.setVisibility(bar.visible ? View.VISIBLE : View.GONE);
         if (!bar.visible) return;
-        tripSummary.setText(bar.summary);
+        // A draft restored after process death brings its stops
+        // back without road geometry (#726): say so on the bar
+        // itself, not only once expanded, and never draw a
+        // substitute line.
+        boolean roadsMissing = trip != null && trip.stopsOnly();
+        tripSummary.setText(bar.summary + (roadsMissing ? " · 道路未恢复" : ""));
         tripChevron.setRotation(tripBarExpanded ? 180f : 0f);
         tripExpanded.removeAllViews();
         tripExpanded.setVisibility(tripBarExpanded ? View.VISIBLE : View.GONE);
         if (!tripBarExpanded) return;
+        if (roadsMissing) {
+            TextView notice = TravelUi.text(host,
+                "道路未恢复：仅显示已确认站点，未重新查询路线。",
+                13, TravelUi.SECONDARY, false);
+            notice.setPadding(dp(2), dp(5), dp(6), dp(5));
+            tripExpanded.addView(notice);
+        }
         for (String row : bar.expandedRows()) {
             TextView stop = TravelUi.text(host, row, 14, TravelUi.INK, false);
             stop.setPadding(dp(2), dp(5), dp(6), dp(5));
@@ -839,9 +864,18 @@ public final class TravelMapPanel extends FrameLayout {
         if (!resumed || !ready || !tripPending || trip == null || mapView == null) return;
         if (getWidth() <= dp(180) || getHeight() <= dp(180)) return;
         tripPending = false;
-        removeTripOverlays();
         var route = trip;
         try {
+            // Clearing the previous draft's overlays is part of the
+            // draw (#719): one remove() throwing here used to escape
+            // the callback with tripPending already cleared, so the
+            // retained draft never redrew. A failed cleanup aborts
+            // before anything new is added and takes the same
+            // bounded-retry path as a failed draw below; saved pins
+            // and the location marker are never touched, and no
+            // planning query is re-sent.
+            if (!removeTripOverlays())
+                throw new IllegalStateException("Old trip overlays not removed");
             var map = mapView.getMap();
             var bounds = com.amap.api.maps.model.LatLngBounds.builder();
             int number = 0;
@@ -874,8 +908,9 @@ public final class TravelMapPanel extends FrameLayout {
             // One failed draw is not a completed draw (#230): the
             // retained draft stays pending so the next resume/size/
             // show trigger retries it once the SDK recovers. Retry is
-            // bounded by those existing triggers, never a loop, and
-            // no partial overlays are left behind.
+            // bounded by those existing triggers, never a loop. Any
+            // overlay whose removal also failed stays tracked above
+            // for that retry instead of being orphaned (#719).
             tripPending = trip != null;
             Toast.makeText(host,"路线暂时未能画在地图上，行程仍可在会话查看。",Toast.LENGTH_SHORT).show();
         }
@@ -886,11 +921,32 @@ public final class TravelMapPanel extends FrameLayout {
         if (tripPending && w > 0 && h > 0) post(this::drawTrip);
     }
 
-    private void removeTripOverlays() {
-        for (var marker : tripMarkers) marker.remove();
-        for (var line : tripLines) line.remove();
-        tripMarkers.clear();
-        tripLines.clear();
+    /**
+     * Remove only this draft's numbered markers and road lines.
+     * One overlay's remove() throwing (#719) neither escapes into
+     * the UI callback nor orphans that overlay: it stays tracked so
+     * the next bounded redraw retries removing it, while the rest
+     * are still cleared. False when anything could not be removed.
+     */
+    private boolean removeTripOverlays() {
+        boolean removed = true;
+        for (var markers = tripMarkers.iterator(); markers.hasNext(); ) {
+            try {
+                markers.next().remove();
+                markers.remove();
+            } catch (RuntimeException | LinkageError error) {
+                removed = false;
+            }
+        }
+        for (var lines = tripLines.iterator(); lines.hasNext(); ) {
+            try {
+                lines.next().remove();
+                lines.remove();
+            } catch (RuntimeException | LinkageError error) {
+                removed = false;
+            }
+        }
+        return removed;
     }
 
     private void renderMarkers() {
