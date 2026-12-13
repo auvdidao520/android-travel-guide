@@ -548,6 +548,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.accounts.PendingGuestAuthHostTest
       - name: Check guest auth wiring across recreation
         run: python3 tests/test_guest_auth_rotation.py
+      - name: Check reopened account page adopts running registration
+        run: python3 tests/test_guest_auth_reopen_after_exit.py
       - name: Check logout outcome survives recreation
         run: |
           classes="$(mktemp -d)"
@@ -825,7 +827,5 @@ jobs:
         run: python3 tests/test_day_date_picker_reseed.py
       - name: Check note photo preview survives rotation
         run: python3 tests/test_note_photo_preview_rotation.py
-      - name: Check reopened account page adopts running registration
-        run: python3 tests/test_guest_auth_reopen_after_exit.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
