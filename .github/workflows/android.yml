@@ -921,12 +921,16 @@ jobs:
         run: python3 tests/test_avatar_replace_commit_verified.py
       - name: Check legacy text planner accepts newline preference
         run: python3 tests/test_legacy_text_planner_newline_preference.py
+      - name: Check edit-trip after chat exit adopts map draft
+        run: python3 tests/test_edit_trip_after_chat_exit.py
       - name: Check legacy wait is never shortened by a stale reply
         run: python3 tests/test_legacy_wait_not_shortened.py
       - name: Check collapsed sheet keeps its handle on stage
         run: python3 tests/test_sheet_collapse_keeps_handle.py
       - name: Check saved pin selection survives missing marker (#794)
         run: python3 tests/test_travel_pin_selected_before_drawn.py
+      - name: Check history refresh keeps expanded page (#806)
+        run: python3 tests/test_history_refresh_keeps_expanded.py
       - name: Check visit failure notice survives road result (#802)
         run: python3 tests/test_visit_failure_notice_kept.py
       - name: Build and lint
