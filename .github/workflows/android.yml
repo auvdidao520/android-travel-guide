@@ -868,6 +868,8 @@ jobs:
         run: python3 tests/test_note_photo_preview_rotation.py
       - name: Check edited leg pending label matches local road query state
         run: python3 tests/test_road_pending_unconfigured.py
+      - name: Check draft leg durations refresh after road query
+        run: python3 tests/test_draft_leg_duration_refresh.py
       - name: Check history map load timeout offers in-place reload
         run: python3 tests/test_history_map_load_timeout_retry.py
       - name: Check avatar replace verifies the committed bytes
