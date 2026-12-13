@@ -904,6 +904,7 @@ jobs:
             tests/PlacesListAnchorHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacesListAnchorHostTest
           python3 tests/test_places_list_browsing_anchor_rotation.py
+          python3 tests/test_places_compact_height_results.py
       - name: Check day date picker reseeds past system year cap
         run: python3 tests/test_day_date_picker_reseed.py
       - name: Check note photo preview survives rotation
