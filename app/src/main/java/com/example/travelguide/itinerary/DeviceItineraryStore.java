@@ -283,16 +283,40 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
      */
     public Snapshot snapshot(int limit) {
         if (limit < 1) throw new IllegalArgumentException("Snapshot limit must be positive");
+        // The day layout rides the same statement (#805): the
+        // profile preview groups stops by the saved days, so it
+        // must read the layout the history cards read, in the same
+        // snapshot as the total. A layout-only failure falls back
+        // to the plain read (schedule unknown), never a blank
+        // preview -- the same rule as queryHistory.
+        SQLiteDatabase db = getReadableDatabase();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            boolean hasLayouts = ItineraryDayStore.historyTableExists(db);
+            try {
+                Snapshot snapshot = snapshotQuery(db, limit, hasLayouts);
+                if (hasLayouts || !ItineraryDayStore.historyTableExists(db))
+                    return snapshot;
+            } catch (RuntimeException unreadable) {
+                if (!hasLayouts) throw unreadable;
+                break;
+            }
+        }
+        return snapshotQuery(db, limit, false);
+    }
+
+    private Snapshot snapshotQuery(SQLiteDatabase db, int limit, boolean withLayout) {
         List<Entry> recent = new ArrayList<>();
         int total = 0;
-        try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT " + String.join(", ", FIELDS)
-                    + ", (SELECT COUNT(*) FROM trips) AS total FROM trips ORDER BY "
-                    + HISTORY_ORDER + " LIMIT ?",
-                new String[]{Integer.toString(limit)})) {
+        String sql = "SELECT t." + String.join(", t.", FIELDS) + ", "
+            + (withLayout ? "l.layout_json" : "NULL")
+            + ", (SELECT COUNT(*) FROM trips) AS total FROM trips t"
+            + (withLayout ? " LEFT JOIN " + ItineraryDayStore.TABLE
+                + " l ON l.trip_id=t.id" : "")
+            + " ORDER BY " + HISTORY_ORDER + " LIMIT ?";
+        try (Cursor c = db.rawQuery(sql, new String[]{Integer.toString(limit)})) {
             while (c.moveToNext()) {
-                total = c.getInt(FIELDS.length);
-                recent.add(read(c));
+                total = c.getInt(FIELDS.length + 1);
+                recent.add(read(c, withLayout));
             }
         }
         return new Snapshot(total, recent);
@@ -439,6 +463,33 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
 
         /** Whether the route was edited after saving; the snapshot stays original. */
         public boolean routeEdited() { return routeEdited; }
+
+        /** Whether a day layout is saved; null when unknown (#805). */
+        public Boolean scheduled() { return historyScheduled; }
+
+        /** Saved day labels in schedule order; empty without a layout. */
+        public List<String> dayLabels() {
+            if (historyLayout == null) return List.of();
+            List<String> labels = new ArrayList<>();
+            for (ItineraryDays.Day day : historyLayout.days)
+                labels.add(day.name + (day.date == null ? ""
+                    : " · " + ItineraryDays.dateLabel(day.date)));
+            return List.copyOf(labels);
+        }
+
+        /** Stop names per saved day; empty without a layout. */
+        public List<List<String>> dayStopNames() {
+            if (historyLayout == null || route == null) return List.of();
+            List<List<String>> groups = new ArrayList<>();
+            for (ItineraryDays.Day day : historyLayout.days) {
+                List<String> names = new ArrayList<>();
+                for (String stopId : day.stopIds)
+                    for (ItineraryRoute.Stop stop : route.stops())
+                        if (stop.id.equals(stopId)) names.add(stop.name);
+                groups.add(List.copyOf(names));
+            }
+            return List.copyOf(groups);
+        }
 
         /** Current structured stop names in order; empty without a route. */
         public List<String> stopNames() {

@@ -91,4 +91,20 @@ final class TripCameraState {
     boolean userMoved() {
         return userMoved;
     }
+
+    /**
+     * Whether a saved camera lock may be re-applied after recreation
+     * (#837): only to the route it was positioned for, identified by
+     * {@code savedRouteKey} vs the retained route's key. A stop
+     * swapped while the panel was gone changes the key, so the new
+     * route frames itself instead of inheriting the old lock; road
+     * completion on the same stops keeps the key and the camera. A lock
+     * saved without a route (or for no trip) never transfers.
+     */
+    static boolean restoredUserMoved(String savedRouteKey,
+                                     String currentRouteKey,
+                                     boolean savedUserMoved) {
+        return savedUserMoved && savedRouteKey != null
+            && savedRouteKey.equals(currentRouteKey);
+    }
 }

@@ -128,7 +128,12 @@ final class PlanTripClient {
                         || explicitRejection.status == 504)) {
                 if (System.nanoTime() >= deadline)
                     throw new OvsaClient.Failure(OvsaClient.Problem.TIMED_OUT,0);
-                return new Submission(false, 0, null);
+                // Keep the gateway's advertised wait (#841): a bare
+                // 503 with a valid Retry-After asks the client to
+                // delay before asking again (RFC 9110 10.2.3), and
+                // the first receipt GET is that next ask. Dropping
+                // the parsed hint polled almost immediately.
+                return new Submission(false, explicitRejection.retryAfterMs, null);
             }
             // The server answered with a definite HTTP status: report it
             // at once, never poll a receipt it refused (#124). A 404 here

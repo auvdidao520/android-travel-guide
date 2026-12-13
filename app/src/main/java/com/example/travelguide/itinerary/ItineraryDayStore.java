@@ -161,7 +161,17 @@ final class ItineraryDayStore {
             throw new IllegalStateException("Day layout not persisted");
     }
 
-    static Result save(DeviceItineraryStore store, State before, ItineraryDays next) {
+    /**
+     * @param restoreSingle the draft came from 恢复原始单日安排, a
+     *        one-jump merge: recheck it here, against the visited
+     *        marks this transaction just read, with the strict
+     *        restore guard (#832). A stop marked visited after the
+     *        editor loaded must not be merged into another day by
+     *        borrowing the manual emptied-day explanation (#712);
+     *        manual drafts keep that generic guard.
+     */
+    static Result save(DeviceItineraryStore store, State before, ItineraryDays next,
+                       boolean restoreSingle) {
         SQLiteDatabase db = store.getWritableDatabase();
         db.beginTransaction();
         try {
@@ -171,7 +181,10 @@ final class ItineraryDayStore {
                     || !java.util.Objects.equals(current.stored, before.stored)) return Result.CHANGED;
             String payload = next.json();
             if (ItineraryDays.parse(payload, current.entry.route) == null) return Result.UNAVAILABLE;
-            if (!next.keepsEditedVisited(current.days, current.visited)) return Result.VISITED;
+            boolean keeps = restoreSingle
+                ? next.keepsVisitedOnRestore(current.days, current.visited)
+                : next.keepsEditedVisited(current.days, current.visited);
+            if (!keeps) return Result.VISITED;
             if (next.storedJson(current.entry.route) == null) {
                 if (current.stored != null) db.delete(TABLE, "trip_id=?", new String[]{Long.toString(current.entry.id)});
             } else {
