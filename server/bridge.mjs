@@ -288,18 +288,24 @@ export function createBridge({
   // deadline and phone-cancel paths already degrade it) and only a
   // matching started notice may authorize the road lookup. A notice
   // naming a different task than the artifact can never authorize
-  // it, so degrade at once instead of waiting out the deadline.
+  // it, so degrade at once instead of waiting out the deadline --
+  // that holds for a created notice too (#829): it already binds
+  // this receipt to the other task, and recordTripMilestone rejects
+  // any later notice naming a different one, so no matching started
+  // can ever follow. Only a matching created notice keeps waiting.
   function resumeRoadDraft(slot) {
     if (!slot?.awaitingRoad || pending !== slot) return;
     const native = slot.receipt?.nativeMilestone;
-    if (native?.state !== 'started') return;
+    if (!native) return;
     const parsed = slot.awaitingRoad;
-    slot.awaitingRoad = undefined;
     if (native.id !== parsed.taskId) {
+      slot.awaitingRoad = undefined;
       lastDeliveredId = slot.id;
       settle(200, { draft: degradedDraft(slot.acceptedDraft) });
       return;
     }
+    if (native.state !== 'started') return;
+    slot.awaitingRoad = undefined;
     void finishRoadDraft(slot, parsed, native.id);
   }
 
