@@ -320,7 +320,7 @@ public final class OvsaClient {
     }
 
     private byte[] mapDraftRequest(ItineraryRoute selected, String goal) throws Failure {
-        if (!mapDraft || selected == null || !text(goal, 240)) throw new Failure(Problem.INVALID_REQUEST, 0);
+        if (!mapDraft || selected == null || !text(goal, 240, true)) throw new Failure(Problem.INVALID_REQUEST, 0);
         try {
             return MapDraftWire.request(selected, goal).getBytes(StandardCharsets.UTF_8);
         } catch (JSONException invalid) {
@@ -605,13 +605,24 @@ public final class OvsaClient {
     }
 
     static boolean text(String value, int max) {
+        return text(value, max, false);
+    }
+
+    private static boolean text(String value, int max, boolean mapGoal) {
         // Mirror the backend's Unicode trim (#445): a name of only
         // full-width spaces is blank here too, not just ASCII-blank.
         if (value == null || value.length() > max || value.replaceAll(
                 "[\\s\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+",
                 "").isEmpty()) return false;
+        return validCharacters(value, mapGoal);
+    }
+
+    // Match plan-trip-contract.mjs planningText (#789) without rewriting
+    // the goal. Only map goals may contain line breaks and indentation.
+    static boolean validCharacters(CharSequence value, boolean mapGoal) {
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
+            if (mapGoal && (c == '\r' || c == '\n' || c == '\t')) continue;
             if (c < 32 || c == 127) return false;
         }
         return true;

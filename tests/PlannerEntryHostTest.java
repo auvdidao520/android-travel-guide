@@ -1,6 +1,7 @@
 package com.example.travelguide.itinerary;
 
 import com.sun.net.httpserver.HttpServer;
+import org.json.JSONObject;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -23,7 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 final class PlannerEntryHostTest {
     private static int assertions;
 
-    private record Seen(String method, String path, String roadEvidence) { }
+    private record Seen(String method, String path, String roadEvidence, String body) { }
 
     private static final class Recorder {
         final List<Seen> requests = new CopyOnWriteArrayList<>();
@@ -33,11 +34,11 @@ final class PlannerEntryHostTest {
         Recorder() throws Exception {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/api/plan-trip", exchange -> {
-                exchange.getRequestBody().readAllBytes();
+                String payload = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                 String road = exchange.getRequestHeaders()
                     .getFirst("X-Travel-Route-Evidence");
                 requests.add(new Seen(exchange.getRequestMethod(),
-                    exchange.getRequestURI().getPath(), road));
+                    exchange.getRequestURI().getPath(), road, payload));
                 // The new entry submits async and polls /status; the legacy
                 // receipt entry is answered with the draft right away. The
                 // road header is what tells the two submissions apart when
@@ -74,6 +75,8 @@ final class PlannerEntryHostTest {
         Recorder legacy = new Recorder();
         Recorder current = new Recorder();
         try {
+            legacyMapGoals(legacy, selected);
+
             // 1. Legacy configuration only: original contract, no road
             //    header, no automatic map handoff.
             legacy.reset(); current.reset();
@@ -160,6 +163,43 @@ final class PlannerEntryHostTest {
             current.server.stop(0);
         }
         System.out.println("PASS_PLANNER_ENTRY " + assertions + " assertions");
+    }
+
+    // #789: both legacy map paths carry the original goal, not a
+    // single-line preference. Check the request at the HTTP boundary.
+    private static void legacyMapGoals(Recorder server, ItineraryRoute selected) throws Exception {
+        var client = OvsaClient.forMapDraft(server.url, true);
+        String goal = "下午出发\r\n\t少走路\n步行";
+        for (boolean async : List.of(false, true)) {
+            server.reset();
+            if (async) new AsyncMapDraft(selected, goal).await(client, () -> true, stage -> { });
+            else client.planMapDraft(selected, goal);
+            check(server.posts().size() == 1
+                    && goal.equals(new JSONObject(server.posts().get(0).body()).getString("goal")),
+                "issue 789: preserve line breaks and tabs in one map POST; async=" + async);
+        }
+        check(!OvsaClient.text("下午出发\n少走路", 120),
+            "issue 789: text preferences still require a single line");
+        server.reset();
+        for (String bad : List.of("甲\f", "\u000B乙", "甲\u001F")) {
+            check(!OvsaClient.validCharacters(bad, true),
+                "issue 789: reject raw map controls even if trimming would hide them");
+        }
+        String full = "走".repeat(238) + "\n乙";
+        client.planMapDraft(selected, full);
+        check(full.equals(new JSONObject(server.posts().get(0).body()).getString("goal")),
+            "issue 789: a 240-character map goal is valid unchanged");
+        server.reset();
+        for (String bad : List.of("下午\u0001出发", "少\u007f走路", "\t\n　", "走".repeat(241))) {
+            try {
+                client.planMapDraft(selected, bad);
+                throw new AssertionError("invalid goal accepted");
+            } catch (OvsaClient.Failure invalid) {
+                check(invalid.problem == OvsaClient.Problem.INVALID_REQUEST,
+                    "issue 789: reject unsupported control, blank or overlong goal locally");
+            }
+        }
+        check(server.requests.isEmpty(), "issue 789: invalid goals send no HTTP request");
     }
 
     /** Mirrors the Activity dispatch: decide once, then run that entry's real client. */

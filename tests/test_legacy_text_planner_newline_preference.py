@@ -39,6 +39,13 @@ class LegacyTextPlannerNewlinePreference(unittest.TestCase):
                         submit.index('requestPlan(text)'),
                         'normalise before the request (and its begin)')
 
+    def test_map_goal_checked_before_replacing_draft(self):
+        submit = self.submit()
+        guard = submit.index('entry != PlannerEntry.TEXT && !OvsaClient.validCharacters(composer.getText(), true)')
+        dispatch = submit.index('requestPlan(text)')
+        self.assertIn('composer.setError(', submit[guard:dispatch])
+        self.assertIn('return;', submit[guard:dispatch])
+
     def test_single_line_helper_covers_crlf_cr_lf(self):
         self.assertIn('legacySingleLine', INPUT)
         for token in (r"'\r'", r"'\n'"):
