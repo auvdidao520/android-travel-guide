@@ -59,6 +59,27 @@ final class PlannerInput {
         return out.toString();
     }
 
+    /**
+     * What the failure bubble may claim about the composer (#757).
+     * While a plan is in flight the user can type a different
+     * preference; on failure that newer draft is kept, not replaced
+     * by the failed request, so a hint keyed only on a non-empty
+     * composer would present the new text as the old preference and
+     * sending would silently send the new draft. Only a composer
+     * that really holds the failed preference (surrounding blanks
+     * aside, since submit() normalises them away) may be pointed at
+     * as the retry text; a different draft is named as the user's
+     * new text, and a blank composer makes no claim at all.
+     */
+    static String failureHint(String composerText, String failedRequest) {
+        String composer = normalize(composerText);
+        String failed = normalize(failedRequest);
+        if (composer.isEmpty() || failed.isEmpty()) return null;
+        return composer.equals(failed)
+            ? "你的偏好还在输入框里，可直接发送重试。"
+            : "输入框里是你新写的草稿，不是刚才失败的偏好；直接发送会发送新草稿。";
+    }
+
     private static boolean blank(int codePoint) {
         // isWhitespace covers ASCII and most Unicode spaces but
         // excludes the no-break ones; isSpaceChar covers those

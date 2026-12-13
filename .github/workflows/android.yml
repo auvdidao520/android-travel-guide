@@ -33,6 +33,8 @@ jobs:
         run: python3 tests/test_saved_place_links.py
       - name: Check single saved map can supplement planner stops
         run: python3 tests/test_single_saved_map_planner.py
+      - name: Check map planner survives supplement read failure
+        run: python3 tests/test_places_map_planner_supplement_failure.py
       - name: Check saved map keeps multi-line-name place plannable
         run: python3 tests/test_saved_map_multiline_name_planner.py
       - name: Check history pages order by original trip date
@@ -79,6 +81,8 @@ jobs:
         run: python3 tests/test_history_load_older_count_failure_layouts.py
       - name: Check async wait keeps retry text after process death
         run: python3 tests/test_async_retry_draft.py
+      - name: Check failure hint names a newer composer draft as new
+        run: python3 tests/test_failure_hint_new_draft.py
       - name: Check oversized chunked 202 keeps its status
         run: python3 tests/test_legacy_receipt_oversized_202.py
       - name: Check edit-trip returns to existing chat
@@ -103,6 +107,8 @@ jobs:
         run: python3 tests/test_note_import_failure.py
       - name: Check itinerary import survives close failure, save reported apart
         run: python3 tests/test_itinerary_import_close_failure.py
+      - name: Check itinerary import null stream is unreadable, not invalid
+        run: python3 tests/test_itinerary_import_null_stream.py
       - name: Check replacement picker never stacks two dialogs
         run: python3 tests/test_replacement_picker_single.py
       - name: Check directions supersedes pending replacement picker

@@ -101,5 +101,29 @@ class TripOverlayRemovalFailure(unittest.TestCase):
                       'one overlay remove() throwing must not escape')
         self.assertIn('return removed;', text)
 
+class TripMarkerRemovalSwallowedBySdk(unittest.TestCase):
+    """Issue #763: the AMap SDK can swallow the layer error inside
+    Marker.remove() and return normally with isRemoved()==false.
+    Treating the normal return as success dropped the only reference
+    to the old numbered marker, so it stayed on the map and no later
+    redraw ever retried removing it. Cleanup must verify the SDK's
+    own removed state and keep an unremoved marker tracked for the
+    existing bounded redraw retry."""
+
+    def test_unremoved_marker_stays_tracked_and_cleanup_reports_failure(self):
+        body = re.search(r'private boolean removeTripOverlays\(\) \{.*?\n    \}\n',
+                         PANEL, re.S).group(0)
+        self.assertIn('isRemoved()', body,
+                      'remove() returning normally is not proof of removal (#763)')
+        check_at = body.index('isRemoved()')
+        drop_at = body.index('markers.remove()')
+        self.assertLess(check_at, drop_at,
+                        'the reference may only be dropped after isRemoved() '
+                        'confirms the SDK removed the marker')
+        self.assertIn('removed = false', body,
+                      'an unremoved marker must fail cleanup so drawTrip '
+                      'aborts and retries instead of drawing over it')
+
+
 if __name__ == '__main__':
     unittest.main()

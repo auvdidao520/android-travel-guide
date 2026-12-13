@@ -927,13 +927,22 @@ public final class TravelMapPanel extends FrameLayout {
      * the UI callback nor orphans that overlay: it stays tracked so
      * the next bounded redraw retries removing it, while the rest
      * are still cleared. False when anything could not be removed.
+     * A marker remove() returning normally is not proof either
+     * (#763): the SDK can swallow the layer error and leave the
+     * marker on the map, so the reference is dropped only once
+     * isRemoved() confirms the removal; otherwise the marker stays
+     * tracked and cleanup reports failure, taking the same bounded
+     * redraw retry instead of drawing new numbers over the old.
+     * Saved pins and the location marker are never touched here.
      */
     private boolean removeTripOverlays() {
         boolean removed = true;
         for (var markers = tripMarkers.iterator(); markers.hasNext(); ) {
             try {
-                markers.next().remove();
-                markers.remove();
+                Marker marker = markers.next();
+                marker.remove();
+                if (marker.isRemoved()) markers.remove();
+                else removed = false;
             } catch (RuntimeException | LinkageError error) {
                 removed = false;
             }

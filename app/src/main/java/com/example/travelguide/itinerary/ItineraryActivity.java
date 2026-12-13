@@ -100,6 +100,19 @@ public final class ItineraryActivity extends Activity {
     private String saveOperationId;
 
     /**
+     * Fewest stops the configured planner entry accepts (#728/#771):
+     * one on the new plan-trip entry, three on every legacy entry.
+     * Map entries that supplement their own points from the saved
+     * places use this same minimum to decide whether a failed
+     * supplement read may block planning, instead of assuming three.
+     */
+    public static int plannerMinStops() {
+        return PlannerEntry.decide(BuildConfig.OVSA_PLAN_TRIP_URL,
+            BuildConfig.OVSA_MAP_DRAFT_URL,
+            BuildConfig.OVSA_ASYNC_MAP_DRAFT).minStops();
+    }
+
+    /**
      * @param pickerSelection host-owned unsubmitted selection (place IDs),
      *        kept in the host's saved state so rotation does not lose the
      *        places already checked (#241). The dialog updates it on every
@@ -134,9 +147,7 @@ public final class ItineraryActivity extends Activity {
             : new ArrayList<>(java.util.Collections.nCopies(options.size(), null));
         // The new plan-trip entry plans 1-3 stops (#728); legacy
         // entries keep requiring three. Zero chosen never submits.
-        int minStops = PlannerEntry.decide(BuildConfig.OVSA_PLAN_TRIP_URL,
-            BuildConfig.OVSA_MAP_DRAFT_URL,
-            BuildConfig.OVSA_ASYNC_MAP_DRAFT).minStops();
+        int minStops = plannerMinStops();
         if (options.size() < minStops) {
             String reason = plannable.excludedNoCoordinate() > 0
                 ? "当前列表只有 " + options.size() + " 个带坐标、可规划的地点，另有 "
@@ -698,7 +709,12 @@ public final class ItineraryActivity extends Activity {
             plannedRoute = route;
             draftRevision = revision;
             error = failure;
-            if (failure != null && composer.length() == 0) composer.setText(text);
+            // A newer draft typed while waiting wins over restoring
+            // the failed preference (#757); blank-only input is not
+            // a draft, so the preference still comes back for retry.
+            if (failure != null
+                    && PlannerInput.normalize(composer.getText().toString()).isEmpty())
+                composer.setText(text);
             showBottom();
             if (completedDraft != null) {
                 TripMapPreview.publish(completedDraft);
@@ -924,9 +940,13 @@ public final class ItineraryActivity extends Activity {
             status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             if (loading) progressLabel = status;
             plan.addView(status);
-            if (error != null && composer.length() > 0) {
-                add(plan, label("你的偏好还在输入框里。", 13, MUTED, false), 5);
-            }
+            // The hint follows what the composer actually holds
+            // (#757): a different draft typed while waiting is not
+            // the failed preference, and must not be presented as
+            // the retry text.
+            String hint = error == null ? null
+                : PlannerInput.failureHint(composer.getText().toString(), lastRequest);
+            if (hint != null) add(plan, label(hint, 13, MUTED, false), 5);
             replies.addView(plan, planSpace);
             String planState = loading ? "loading:" + lastRequest
                 : "error:" + lastRequest + ":" + error;

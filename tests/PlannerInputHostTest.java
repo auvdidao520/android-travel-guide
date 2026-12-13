@@ -27,6 +27,15 @@ final class PlannerInputHostTest {
                 + "> but was <" + actual + ">");
     }
 
+    private static void checkHint(String composer, String failed,
+            String expected, String label) {
+        assertions++;
+        String actual = PlannerInput.failureHint(composer, failed);
+        if (expected == null ? actual != null : !expected.equals(actual))
+            throw new AssertionError(label + ": expected <" + expected
+                + "> but was <" + actual + ">");
+    }
+
     public static void main(String[] args) {
         check("", "", "empty");
         check("  ", "", "half-width spaces");
@@ -44,6 +53,24 @@ final class PlannerInputHostTest {
         checkLine("a\n\nb", "a  b", "each newline kept as a space");
         checkLine("想去西湖", "想去西湖", "no newline unchanged");
         checkLine("西湖\u3000灵隐", "西湖\u3000灵隐", "inner full-width space kept");
+        // #757: a newer draft typed while waiting is not the failed
+        // preference, and the hint must say so instead of pointing at
+        // the composer as the retry text.
+        checkHint("下午改为打车", "上午只走步行路线",
+            "输入框里是你新写的草稿，不是刚才失败的偏好；直接发送会发送新草稿。",
+            "new draft is not the failed preference (#757)");
+        checkHint("上午只走步行路线", "上午只走步行路线",
+            "你的偏好还在输入框里，可直接发送重试。",
+            "restored preference is the retry text (#757)");
+        checkHint("  上午只走步行路线\u3000", "上午只走步行路线",
+            "你的偏好还在输入框里，可直接发送重试。",
+            "same preference with surrounding blanks still retries (#757)");
+        checkHint("", "上午只走步行路线", null,
+            "empty composer makes no claim (#757)");
+        checkHint("\u3000 ", "上午只走步行路线", null,
+            "blank-only composer makes no claim (#757)");
+        checkHint("下午改为打车", null, null,
+            "no failed request makes no claim (#757)");
         System.out.println("PlannerInputHostTest: " + assertions + " cases passed");
     }
 }
