@@ -30,7 +30,8 @@ jobs:
       - name: Check plan-trip picker opens at one to three stops
         run: python3 tests/test_plan_trip_picker_one_to_three.py
       - name: Check notebook map entry keeps place plannable
-        run: python3 tests/test_saved_place_links.py      - name: Check saved trip camera belongs to its route
+        run: python3 tests/test_saved_place_links.py
+      - name: Check saved trip camera belongs to its route
         run: python3 tests/test_trip_camera_route_identity.py
 
       - name: Check single saved map can supplement planner stops
