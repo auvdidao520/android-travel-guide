@@ -611,7 +611,10 @@ public final class ItineraryHistoryActivity extends Activity {
     /**
      * Day layouts for the scheduled trips among {@code entries} (#463).
      * A trip whose layout cannot be read stays absent, which the card
-     * renders as unknown rather than the original-order total.
+     * renders as unknown rather than the original-order total. The
+     * card shows no visit progress, so layouts are read without
+     * visits (#713): a trip_visits failure alone must not hide a
+     * readable layout's same-day distance.
      */
     private static java.util.Map<Long, ItineraryDays> readDayLayouts(
             DeviceItineraryStore store, Set<Long> scheduledIds,
@@ -621,7 +624,7 @@ public final class ItineraryHistoryActivity extends Activity {
         for (DeviceItineraryStore.Entry entry : entries) {
             if (!scheduledIds.contains(entry.id)) continue;
             try {
-                ItineraryDayStore.State state = ItineraryDayStore.load(store, entry.id);
+                ItineraryDayStore.State state = ItineraryDayStore.loadWithoutVisits(store, entry.id);
                 if (state != null && state.days != null) layouts.put(entry.id, state.days);
             } catch (RuntimeException unreadable) {
                 // Absent from the map: the card says unknown (#463).
