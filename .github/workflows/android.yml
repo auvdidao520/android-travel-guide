@@ -899,5 +899,7 @@ jobs:
         run: python3 tests/test_avatar_replace_commit_verified.py
       - name: Check legacy text planner accepts newline preference
         run: python3 tests/test_legacy_text_planner_newline_preference.py
+      - name: Check saved list handoff carries selector only (#812)
+        run: python3 tests/test_saved_handoff_not_full_list.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
