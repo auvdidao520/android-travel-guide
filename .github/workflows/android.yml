@@ -338,6 +338,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.places.PlacesSearchStateHostTest
       - name: Check rejected search is not written to recent searches
         run: python3 tests/test_search_history_validation.py
+      - name: Check hot search words use their own category
+        run: python3 tests/test_hot_search_category.py
       - name: Check closed-detail photos do not block place search
         run: |
           classes="$(mktemp -d)"
