@@ -378,7 +378,7 @@ public final class ItineraryDaysActivity extends Activity {
         name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(ItineraryDays.MAX_NAME)});
         name.setHint("日程名称");
         name.setText(restoredEdit != null ? restoredEdit.name
-            : old == null ? "第 " + (draft.days.size() + 1) + " 天" : old.name);
+            : old == null ? draft.defaultName() : old.name);
         editor.addView(name);
         LocalDate[] date = {restoredEdit != null ? restoredEdit.date
             : old == null ? null : old.date};
@@ -618,7 +618,7 @@ public final class ItineraryDaysActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (busy) return;
-        if (!dirty()) { super.onBackPressed(); return; }
+        if (!hasUnsavedDraft()) { super.onBackPressed(); return; }
         new AlertDialog.Builder(this).setTitle("放弃未保存的分天安排？")
             .setNegativeButton("继续编辑", null).setPositiveButton("放弃修改", (d, w) -> finish()).show();
     }
@@ -661,6 +661,19 @@ public final class ItineraryDaysActivity extends Activity {
     }
 
     private boolean dirty() { return draft != null && !draft.json().equals(original.days.json()); }
+
+    /**
+     * Anything back would silently throw away (#720): the displayed
+     * unsaved draft, or -- after recreation while the trip still
+     * cannot be read -- the draft held in pendingRestore that the
+     * retry page would restore. That held draft has draft == null,
+     * so dirty() alone let back exit unconfirmed and lose it. A
+     * load-failure page holding no draft still exits directly.
+     */
+    private boolean hasUnsavedDraft() {
+        return dirty() || (original == null && pendingRestore != null
+            && pendingRestore.getString(DRAFT) != null);
+    }
     private boolean active() { return !isFinishing() && !isDestroyed(); }
     private Button control(String label, View.OnClickListener listener) {
         Button button = button(label, listener);

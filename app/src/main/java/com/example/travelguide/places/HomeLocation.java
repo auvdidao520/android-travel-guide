@@ -69,7 +69,13 @@ final class HomeLocation {
             @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
         };
         listener = next;
-        boolean gps = precise() && subscribe(LocationManager.GPS_PROVIDER, next);
+        // Subscribe GPS whenever it is enabled, even with only
+        // approximate permission (#724): Android fuzzifies the
+        // delivered fix for coarse-only apps, so skipping GPS left
+        // "定位不可用" when it was the only enabled source. The
+        // result is still labelled approximate unless fine
+        // permission is held (see `exact` above).
+        boolean gps = subscribe(LocationManager.GPS_PROVIDER, next);
         addFallback = () -> {
             if (listener != next) return;
             boolean network = subscribe(LocationManager.NETWORK_PROVIDER, next);
