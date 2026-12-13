@@ -102,19 +102,20 @@ final class TravelPinStatus {
         return activeImportId != 0;
     }
 
+    static synchronized boolean ownsImport(long id) {
+        return id != 0 && id == activeImportId;
+    }
+
     /** Settle import {@code id}; false if it is not the active one. */
     static synchronized boolean finishImport(long id) {
-        if (id == 0 || id != activeImportId) return false;
+        if (!ownsImport(id)) return false;
         activeImportId = 0;
         return true;
     }
 
-    // Process-wide handoff (#350): rotation recreates the panel while
-    // the old panel's import is still reading the file; the old panel
-    // finishes the write but is no longer active, so its outcome is
-    // posted here for the new panel to consume exactly once — live
-    // if it already exists, otherwise on its next resume. The pins
-    // are written once by the old panel; consuming never re-imports.
+    // Process-wide handoff (#350): the import can finish while no
+    // panel is visible. The next live panel consumes its outcome once,
+    // never reopening the file or writing a second time.
     private static ImportOutcome pendingImportOutcome;
 
     static synchronized void postImportOutcome(long id, boolean success, String message) {

@@ -1,6 +1,9 @@
 package com.example.travelguide.places;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -22,6 +25,7 @@ public final class PlacesWorkQueuesHostTest {
         closedDetailPhotosDoNotBlockSearch();
         closedDetailRunningPhotoDoesNotBlockNextPhoto();
         supersedingSearchStartsBehindStuckSearch();
+        pinImportDoesNotBlockLocalSave();
         System.out.println("PASS_PLACES_WORK_QUEUES (" + cases + " cases)");
     }
 
@@ -122,6 +126,34 @@ public final class PlacesWorkQueuesHostTest {
             releaseOld.countDown();
             work.shutdownNow();
         }
+    }
+
+    // #845: the user saves and leaves while a document provider is
+    // still reading. The file cannot hold the form or its store open.
+    private static void pinImportDoesNotBlockLocalSave() throws Exception {
+        ExecutorService local = PlacesWorkQueues.Pins.local;
+        CountDownLatch reading = new CountDownLatch(1), release = new CountDownLatch(1);
+        CountDownLatch imported = new CountDownLatch(1);
+        List<String> writes = new ArrayList<>();
+        try {
+            PlacesWorkQueues.Pins.importFile(() -> {
+                reading.countDown();
+                await(release);
+                return "import";
+            }, data -> {
+                writes.add(data);
+                imported.countDown();
+            });
+            check(reading.await(5, TimeUnit.SECONDS), "file did not start");
+            local.execute(() -> writes.add("manual"));
+            local.submit(() -> writes.add("close")).get(5, TimeUnit.SECONDS);
+            check(writes.equals(List.of("manual", "close")), "panel waited for the file");
+        } finally {
+            release.countDown();
+        }
+        check(imported.await(5, TimeUnit.SECONDS), "validated import lost on close");
+        check(writes.equals(List.of("manual", "close", "import")), "wrong store order: " + writes);
+        cases++;
     }
 
     private static void await(CountDownLatch latch) {
