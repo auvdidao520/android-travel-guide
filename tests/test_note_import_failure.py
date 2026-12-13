@@ -57,6 +57,23 @@ class NoteImportFailure(unittest.TestCase):
         self.assertIn('READ_FAILURE', body)
         self.assertIn('同一个文件', body)
 
+    def test_picker_is_separate_from_transfer_and_consumes_matching_result_once(self):
+        choose = re.search(r'private void chooseImport\(\) \{.*?\n    }',
+                           ACTIVITY, re.S).group(0)
+        self.assertIn('importPickerRequest != 0', choose)
+        self.assertLess(choose.index('importPickerRequest = request;'),
+                        choose.index('startActivityForResult(picker, request)'))
+        self.assertIn('ActivityNotFoundException | SecurityException', choose)
+        self.assertIn('importPickerRequest = 0;', choose)
+        self.assertNotIn('setBusy(true)', choose, 'choosing a file is not an import')
+        result = re.search(r'if \(importPickerRequest != 0 && requestCode == importPickerRequest\)'
+                           r' \{.*?return;', ACTIVITY, re.S).group(0)
+        self.assertLess(result.index('importPickerRequest = 0;'),
+                        result.index('importNote(selection)'))
+        for name in ('importPickerRequest', 'nextImportPickerRequest'):
+            self.assertIn('putInt("' + name + '"', ACTIVITY)
+            self.assertIn('getInt("' + name + '"', ACTIVITY)
+
     def test_toolbar_back_cannot_bypass_running_import(self):
         # Issue #618: system back is blocked while a note import
         # runs, but the list toolbar's back finished the page
