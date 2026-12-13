@@ -308,9 +308,11 @@ jobs:
             app/src/main/java/com/example/travelguide/itinerary/MapDraftWire.java \
             app/src/main/java/com/example/travelguide/itinerary/ItineraryRoute.java \
             app/src/main/java/com/example/travelguide/itinerary/AsyncMapDraft.java \
-            tests/AsyncMapDraftHostTest.java
+            tests/AsyncMapDraftHostTest.java tests/AsyncMapDraftRetryAfterHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.AsyncMapDraftHostTest
+          java -cp "$classes:$json_jar" \
+            com.example.travelguide.itinerary.AsyncMapDraftRetryAfterHostTest
       - name: Check legacy receipt poll survives one 429
         run: python3 tests/test_legacy_receipt_poll_429.py
       - name: Check planner entry priority over legacy receipt config
