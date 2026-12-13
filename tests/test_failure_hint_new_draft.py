@@ -21,7 +21,7 @@ class FailureHintNewDraft(unittest.TestCase):
     def test_hint_compares_composer_with_failed_request(self):
         self.assertIn(
             'PlannerInput.failureHint(composer.getText().toString(),'
-            ' lastRequest)', ACTIVITY)
+            ' lastRequest,', ACTIVITY)
         # Non-empty alone must never again claim the preference is
         # still in the composer.
         self.assertNotIn('error != null && composer.length() > 0', ACTIVITY)

@@ -26,6 +26,7 @@ import java.util.regex.Pattern;
  * the map is not part of this branch yet.
  */
 final class MapDraftWire {
+    private static final int MAX_NOTE_CODE_POINTS = 180;
     private static final String CRS = "GCJ-02";
     private static final int MAX_GEOMETRY_POINTS = 20_000;
 
@@ -173,7 +174,7 @@ final class MapDraftWire {
             if (item.has("note")) {
                 fields(item, "placeId", "name", "longitude", "latitude", "lockedVisited", "note");
                 note = string(item.get("note"));
-                if (!text(note, 180)) throw badPlan();
+                if (!noteText(note)) throw badPlan();
             } else fields(item, "placeId", "name", "longitude", "latitude", "lockedVisited");
             String id = string(item.get("placeId"));
             ItineraryRoute.Stop local = unused.remove(id);
@@ -201,11 +202,20 @@ final class MapDraftWire {
         }
         for (int i = 0; i < notes.length(); i++) {
             String note = string(notes.get(i));
-            if (!text(note, 180)) throw badPlan();
+            if (!noteText(note)) throw badPlan();
             messages.add(note);
         }
         return new Reply(revision, ItineraryRoute.ordered(selected.stops(), order), messages,
             stopNotes, parsedLegs);
+    }
+
+    static boolean noteLengthAllowed(String note) {
+        // Match the published plan_trip JSON Schema maxLength for notes.
+        return note.codePointCount(0, note.length()) <= MAX_NOTE_CODE_POINTS;
+    }
+
+    private static boolean noteText(String note) {
+        return text(note, MAX_NOTE_CODE_POINTS * 2) && noteLengthAllowed(note);
     }
 
     /** Server contract: 2..20000 [longitude, latitude] points within valid ranges. */

@@ -80,7 +80,9 @@ public final class PlacesMapActivity extends Activity {
             if (place == null || !place.hasCoordinates()) continue;
             names.add(place.name);
             ids.add(place.id);
-            labels.add(place.demo ? "本地示例" : place.address);
+            labels.add(place.demo ? "本地示例" : PinLabels.plannerDetail(MapPinCodec.isLocalMarker(place),
+                    place.description, place.address,
+                    place.latitude, place.longitude));
             coordinates.add(new double[]{place.longitude, place.latitude});
             real.add(place.routeStop() != null);
         }
@@ -284,7 +286,9 @@ public final class PlacesMapActivity extends Activity {
                     if (allIds.contains(place.id)) continue;
                     allNames.add(place.name);
                     allIds.add(place.id);
-                    allLabels.add(place.demo ? "本地示例" : place.address);
+                    allLabels.add(place.demo ? "本地示例" : PinLabels.plannerDetail(MapPinCodec.isLocalMarker(place),
+                    place.description, place.address,
+                    place.latitude, place.longitude));
                     ItineraryRoute.Stop stop = place.routeStop();
                     if (stop != null) stops.add(stop);
                 }

@@ -31,6 +31,16 @@ function evidence(from = a, to = b, mode = 'walk') {
   };
 }
 
+test('replanning preserves an existing visited note at the Unicode boundary (#813)', () => {
+  const note = '字'.repeat(179) + '🌏';
+  const request = makeRequest({ existingDraft: { stops: [{ ...a, note }] }, lockedVisited: ['A'] });
+  const draft = build({ request });
+  assert.deepEqual(draft.stops[0], { ...a, note, lockedVisited: true });
+  assert.throws(() => validatePlanTripRequest({
+    ...request, existingDraft: { stops: [{ ...a, note: note + '字' }] },
+  }), { status: 400, code: 'invalid_plan_trip_places' });
+});
+
 test('one proposal yields an editable map DTO with selected coordinates and no synthetic roads', () => {
   const result = build({ reply: proposal(['C', { placeId: 'A', note: '先到入口' }, 'B']) });
   assert.equal(result.status, 'draft');
