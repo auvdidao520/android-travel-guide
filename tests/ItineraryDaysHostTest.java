@@ -205,6 +205,68 @@ public final class ItineraryDaysHostTest {
             "remove truly empty day before undated visited day");
         check(single.keepsVisited(emptyFirst, Set.of("B")),
             "restore single day after only an empty day before visited day");
+        // Issue #712: in one edit, move both unvisited stops out of
+        // the undated 湖边 into the undated 寺庙 holding the visited
+        // 灵隐寺, then remove the now-empty 湖边. The visited day
+        // keeps its name, date and stop; only its index shifts.
+        // The guard compared against the saved layout, where 湖边
+        // was not yet empty, and misread the shift as moving the
+        // visited stop. Each draft step and the final layout must
+        // pass, while a one-jump restore merging the visited stop
+        // into another day stays blocked.
+        var trio = ItineraryRoute.ordered(List.of(
+            new ItineraryRoute.Stop("X", "西湖", 120.1, 30.1),
+            new ItineraryRoute.Stop("Y", "灵隐寺", 120.2, 30.2),
+            new ItineraryRoute.Stop("Z", "龙井村", 120.3, 30.3)),
+            List.of("X", "Y", "Z"));
+        var lakesideTemple = ItineraryDays.parse(
+            "[{\"name\":\"湖边\",\"date\":null,\"stops\":[\"X\",\"Z\"]},"
+            + "{\"name\":\"寺庙\",\"date\":null,\"stops\":[\"Y\"]}]", trio);
+        var emptiedLakeside = lakesideTemple.move("X", 1, trio).move("Z", 1, trio);
+        check(emptiedLakeside.days.get(0).stopIds.isEmpty()
+            && emptiedLakeside.keepsVisited(lakesideTemple, Set.of("Y")),
+            "issue 712: moving unvisited stops out keeps visited day");
+        var templeOnly = emptiedLakeside.removeEmpty(0, trio);
+        check(templeOnly.keepsVisited(lakesideTemple, Set.of("Y")),
+            "issue 712: remove day emptied in same draft before undated visited day");
+        check(templeOnly.days.size() == 1
+            && templeOnly.days.get(0).name.equals("寺庙")
+            && templeOnly.days.get(0).date == null
+            && templeOnly.days.get(0).stopIds.equals(List.of("X", "Y", "Z")),
+            "issue 712: visited day name, date and membership unchanged");
+        check(!ItineraryDays.initial(trio).keepsVisited(lakesideTemple, Set.of("Y")),
+            "issue 712: restore single day still cannot merge visited stop");
+        check(!ItineraryDays.initial(trio)
+                .keepsVisitedOnRestore(lakesideTemple, Set.of("Y")),
+            "issue 712: restore guard blocks the one-jump merge");
+        // The emptied-day explanation needs the visited day's name
+        // as a unique identity pin and a day actually gone: renaming
+        // it in the same draft, restoring the day count, or an
+        // earlier day sharing its name all stay blocked undated.
+        check(!templeOnly.rename(0, "新寺庙", null, trio)
+                .keepsVisited(lakesideTemple, Set.of("Y")),
+            "issue 712: rename visited day after emptied removal stays blocked");
+        check(!templeOnly.add("新空白日", null, trio)
+                .keepsVisited(lakesideTemple, Set.of("Y")),
+            "issue 712: appended day restoring count stays blocked undated");
+        var duplicateTemple = ItineraryDays.parse(
+            "[{\"name\":\"寺庙\",\"date\":null,\"stops\":[\"X\",\"Z\"]},"
+            + "{\"name\":\"寺庙\",\"date\":null,\"stops\":[\"Y\"]}]", trio);
+        check(!duplicateTemple.move("X", 1, trio).move("Z", 1, trio)
+                .removeEmpty(0, trio).keepsVisited(duplicateTemple, Set.of("Y")),
+            "issue 712: shared day name cannot pin visited day identity");
+        // Restore is a single jump with no emptying step, so it may
+        // not borrow the emptied-day explanation even when the
+        // visited day already carries the single day's name; only a
+        // truly empty earlier day lets it through (#165).
+        var firstDayVisited = ItineraryDays.parse(
+            "[{\"name\":\"湖边\",\"date\":null,\"stops\":[\"X\",\"Z\"]},"
+            + "{\"name\":\"第 1 天\",\"date\":null,\"stops\":[\"Y\"]}]", trio);
+        check(!ItineraryDays.initial(trio)
+                .keepsVisitedOnRestore(firstDayVisited, Set.of("Y")),
+            "issue 712: restore cannot merge into visited day by name alone");
+        check(single.keepsVisitedOnRestore(emptyFirst, Set.of("B")),
+            "issue 712: restore after only an empty day before visited day");
         rejects(() -> moved.removeEmpty(1, route));
         rejects(() -> two.add("错误", today, route));
         rejects(() -> two.add("  ", null, route));

@@ -298,6 +298,23 @@ final class ItineraryDays {
     }
 
     boolean keepsVisited(ItineraryDays original, Set<String> visited) {
+        return keepsVisited(original, visited, true);
+    }
+
+    /**
+     * Restoring the single day is one jump with no draft step that
+     * first empties an earlier day, so it may not borrow the
+     * emptied-in-this-draft explanation below (#712): only a day
+     * that was already empty may disappear before a visited stop
+     * (#165), even when the visited day carries the single day's
+     * name.
+     */
+    boolean keepsVisitedOnRestore(ItineraryDays original, Set<String> visited) {
+        return keepsVisited(original, visited, false);
+    }
+
+    private boolean keepsVisited(ItineraryDays original, Set<String> visited,
+                                 boolean allowEmptiedShift) {
         for (String id : visited) {
             int before = original.dayOf(id), after = dayOf(id);
             if (before < 0) continue;
@@ -314,19 +331,32 @@ final class ItineraryDays {
             // count without moving the stop or changing its date (#365),
             // and a genuine move into an earlier dated day already fails
             // the date check above at the step it is attempted. Without a
-            // date the name is the only identity pin, so only truly empty
-            // days may explain the shift and a day must actually be gone
-            // unless the visited day kept its name: a non-empty earlier day
-            // vanishing means the visited stop was merged into another day
-            // (e.g. restoring the single day), not merely re-indexed.
+            // date the name is the only identity pin. A day emptied
+            // of its unvisited stops earlier in the same draft and
+            // then removed (#712) explains the shift too, but only
+            // while that pin holds uniquely: the visited day keeps
+            // its name, no earlier day shared that name, and a day
+            // is actually gone (renaming it, or appending a day that
+            // restores the count, could equally describe the visited
+            // stop landing in a renamed earlier day). Without that
+            // pin only truly empty days may explain the shift: a
+            // non-empty earlier day vanishing otherwise means the
+            // visited stop was merged into another day (e.g.
+            // restoring the single day), not merely re-indexed.
             // Anything else is the stop landing in a different day.
             int removable = 0, empty = 0;
+            boolean nameSharedEarlier = false;
             for (int i = 0; i < before; i++) {
                 if (original.days.get(i).stopIds.stream().noneMatch(visited::contains)) removable++;
                 if (original.days.get(i).stopIds.isEmpty()) empty++;
+                if (original.days.get(i).name.equals(was.name)) nameSharedEarlier = true;
             }
+            boolean emptiedShiftPinned = allowEmptiedShift
+                && now.name.equals(was.name) && !nameSharedEarlier
+                && days.size() < original.days.size();
             if (after > before || before - after > removable
-                    || (was.date == null && before - after > empty)
+                    || (was.date == null && before - after > empty
+                        && !emptiedShiftPinned)
                     || (was.date == null && days.size() >= original.days.size()
                         && !now.name.equals(was.name))) return false;
         }

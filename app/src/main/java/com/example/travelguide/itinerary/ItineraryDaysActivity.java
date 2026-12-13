@@ -332,7 +332,10 @@ public final class ItineraryDaysActivity extends Activity {
             addCard(card);
         }
         ItineraryDays single = ItineraryDays.initial(original.entry.route);
-        if (!draft.json().equals(single.json()) && single.keepsVisited(original.days, original.visited)) {
+        // Restore is a one-jump merge with no emptying step, so
+        // it uses the strict guard (#712), not the draft one.
+        if (!draft.json().equals(single.json())
+                && single.keepsVisitedOnRestore(original.days, original.visited)) {
             Button restore = control("恢复原始单日安排", v -> new AlertDialog.Builder(this)
                 .setTitle("恢复原始单日安排？").setMessage("保存后清除此行程的分天设置，不改变原始安排。")
                 .setNegativeButton("取消", null)
