@@ -91,6 +91,8 @@ jobs:
         run: python3 tests/test_itinerary_import_close_failure.py
       - name: Check replacement picker never stacks two dialogs
         run: python3 tests/test_replacement_picker_single.py
+      - name: Check directions supersedes pending replacement picker
+        run: python3 tests/test_directions_supersedes_replacement.py
       - name: Check same-coordinate leg keeps other road queries pending
         run: python3 tests/test_same_point_estimate.py
       - name: Check profile direct opens selected route-less trip
@@ -336,6 +338,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.places.PlacesSearchStateHostTest
       - name: Check rejected search is not written to recent searches
         run: python3 tests/test_search_history_validation.py
+      - name: Check hot search words use their own category
+        run: python3 tests/test_hot_search_category.py
       - name: Check closed-detail photos do not block place search
         run: |
           classes="$(mktemp -d)"
@@ -350,6 +354,8 @@ jobs:
             app/src/main/java/com/example/travelguide/places/LocationMarkerState.java \
             tests/LocationMarkerStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.LocationMarkerStateHostTest
+      - name: Check coarse-only permission still subscribes GPS
+        run: python3 tests/test_coarse_location_gps.py
       - name: Check interrupted locate resumes after recreation
         run: |
           classes="$(mktemp -d)"
@@ -399,6 +405,8 @@ jobs:
             app/src/main/java/com/example/travelguide/places/TripCameraState.java \
             tests/TripCameraStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.TripCameraStateHostTest
+      - name: Check late locate keeps the user camera
+        run: python3 tests/test_late_locate_keeps_user_camera.py
       - name: Check custom pins are not labelled as Amap search results
         run: |
           # MapPinCodec/Place pull in org.json; reuse the pinned,
@@ -807,7 +815,17 @@ jobs:
         run: python3 tests/test_note_list_anchor_pending_restore.py
       - name: Check open place detail survives rotation
         run: python3 tests/test_place_detail_rotation_restore.py
+      - name: Check places list browsing position survives rotation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/PlacesListAnchor.java \
+            tests/PlacesListAnchorHostTest.java
+          java -cp "$classes" com.example.travelguide.places.PlacesListAnchorHostTest
+          python3 tests/test_places_list_browsing_anchor_rotation.py
       - name: Check day date picker reseeds past system year cap
         run: python3 tests/test_day_date_picker_reseed.py
+      - name: Check note photo preview survives rotation
+        run: python3 tests/test_note_photo_preview_rotation.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
