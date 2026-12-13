@@ -385,8 +385,8 @@ public final class DeviceProfileActivity extends Activity {
         summary.setPadding(0, dp(2), 0, 0);
         words.addView(summary);
         head.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView chevron = TravelUi.text(this, "⌄", 18, TravelUi.SECONDARY, false);
-        chevron.setGravity(Gravity.CENTER);
+        View chevron = new View(this);
+        TravelUi.centerIcon(chevron, R.drawable.ico_chevron_down, TravelUi.SECONDARY);
         chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         head.addView(chevron, new LinearLayout.LayoutParams(dp(32), dp(48)));
         head.setClickable(true);

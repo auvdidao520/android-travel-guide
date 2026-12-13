@@ -438,6 +438,10 @@ jobs:
             app/src/main/java/com/example/travelguide/places/TravelPinStatus.java \
             tests/TravelPinStatusHostTest.java
           java -cp "$classes" com.example.travelguide.places.TravelPinStatusHostTest
+          javac -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/MapChromeBudget.java \
+            tests/MapChromeBudgetHostTest.java
+          java -cp "$classes" com.example.travelguide.places.MapChromeBudgetHostTest
       - name: Check submitted pin save outcome survives rotation
         run: python3 tests/test_pin_save_rotation.py
       - name: Check pin import keeps the user panel state

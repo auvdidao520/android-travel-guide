@@ -5,6 +5,10 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.database.sqlite.SQLiteDatabase;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.View;
@@ -53,12 +57,15 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             if (arguments != null && "true".equals(arguments.getString("map_draft"))) {
                 new MapDraftFlowCheck(this).run();
                 report.putString("result", "PASS_MAP_DRAFT_CONVERSATION");
+            } else if (arguments != null && "true".equals(arguments.getString("centered_icons"))) {
+                checkCenteredChatIcons(getTargetContext());
+                report.putString("result", "PASS_CENTERED_ACTION_ICONS");
             } else if (seedUser != null) {
                 seedLogin(seedUser, arguments.getString("seed_password", ""));
                 report.putString("result", "PASS_SEED_LOGIN");
             } else {
                 checkIsolation();
-                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT PASS_HISTORY_PAGING PASS_HISTORY_DATE_ORDER PASS_READONLY_DAY_ROUTE PASS_SAVE_OPERATION_DEDUPE PASS_SECONDARY_BACK PASS_HISTORY_LOADED_PAGES");
+                report.putString("result", "PASS_HISTORY_ISOLATION PASS_PIN_IMPORT_AND_PHOTO_NOTE PASS_NOTE_EXCHANGE PASS_ROUTE_MIGRATION PASS_ITINERARY_VISITS PASS_ITINERARY_FILE_COPY PASS_MULTI_DAY_LAYOUT PASS_HISTORY_PAGING PASS_HISTORY_DATE_ORDER PASS_READONLY_DAY_ROUTE PASS_SAVE_OPERATION_DEDUPE PASS_SECONDARY_BACK PASS_HISTORY_LOADED_PAGES PASS_CENTERED_ACTION_ICONS");
             }
             finish(Activity.RESULT_OK, report);
         } catch (Exception | AssertionError error) {
@@ -139,6 +146,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             checkDayLayout(context);
             checkReadOnlyRoute(context);
             checkSecondaryBack(context);
+            checkCenteredChatIcons(context);
             checkMapSearchSupersedesTab(context);
             checkFileCopy(context);
         } finally {
@@ -684,7 +692,10 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             View back = find(page, v -> "返回".equals(String.valueOf(v.getContentDescription())));
             require(back != null, "day layout page offers in-page back");
             Activity open = page;
-            runOnMainSync(() -> require(back.performClick(), "tap in-page back on day layout"));
+            runOnMainSync(() -> {
+                requireCenteredForeground(back, "day layout back arrow");
+                require(back.performClick(), "tap in-page back on day layout");
+            });
             long expires = SystemClock.elapsedRealtime() + 5_000;
             while (!open.isFinishing() && SystemClock.elapsedRealtime() < expires)
                 SystemClock.sleep(50);
@@ -717,7 +728,10 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             require(accountBack != null && accountBack.isEnabled(),
                 "account back stays enabled");
             Activity openAccount = account;
-            runOnMainSync(() -> require(accountBack.performClick(), "tap account back"));
+            runOnMainSync(() -> {
+                requireCenteredForeground(accountBack, "account back arrow");
+                require(accountBack.performClick(), "tap account back");
+            });
             long accountExpires = SystemClock.elapsedRealtime() + 5_000;
             while (!openAccount.isFinishing() && SystemClock.elapsedRealtime() < accountExpires)
                 SystemClock.sleep(50);
@@ -727,6 +741,49 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 Activity openAccount = account;
                 runOnMainSync(openAccount::finish);
             }
+        }
+    }
+
+    private void checkCenteredChatIcons(Context context) {
+        Activity chat = startActivitySync(new Intent(context, ItineraryActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            waitFor(chat, v -> "发送".equals(String.valueOf(v.getContentDescription())),
+                "chat exposes its sends as an accessible button");
+            View send = find(chat, v -> "发送".equals(String.valueOf(v.getContentDescription())));
+            View selectedTab = find(chat, v -> "对话".equals(String.valueOf(v.getContentDescription()))
+                && v.isSelected());
+            runOnMainSync(() -> {
+                requireCenteredForeground(send, "chat send icon");
+                require(selectedTab instanceof ViewGroup
+                    && ((ViewGroup) selectedTab).getChildCount() == 1, "selected tab contains its icon");
+                View icon = ((ViewGroup) selectedTab).getChildAt(0);
+                require(icon.getWidth() > 0 && icon.getHeight() > 0
+                    && Math.abs(icon.getX() + icon.getWidth() / 2f - selectedTab.getWidth() / 2f) <= 1
+                    && Math.abs(icon.getY() + icon.getHeight() / 2f - selectedTab.getHeight() / 2f) <= 1,
+                    "selected tab icon stays in the centre of its hit area");
+            });
+        } finally {
+            runOnMainSync(chat::finish);
+        }
+    }
+
+    private static void requireCenteredForeground(View control, String label) {
+        require(control != null && control.getWidth() > 0 && control.getHeight() > 0,
+            label + " is laid out");
+        Drawable image = control.getForeground();
+        require(image != null, label + " uses an icon instead of a text glyph or leading drawable");
+        Bitmap frame = Bitmap.createBitmap(control.getWidth(), control.getHeight(),
+            Bitmap.Config.ARGB_8888);
+        try {
+            control.draw(new Canvas(frame));
+            Rect bounds = image.getBounds();
+            require(bounds.width() > 0 && bounds.height() > 0
+                && Math.abs(bounds.exactCenterX() - control.getWidth() / 2f) <= 1
+                && Math.abs(bounds.exactCenterY() - control.getHeight() / 2f) <= 1,
+                label + " is centred on both axes");
+        } finally {
+            frame.recycle();
         }
     }
 

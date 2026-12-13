@@ -23,6 +23,7 @@ import android.widget.Toast;
 
 import java.io.IOException;
 import com.example.travelguide.ui.GlassDetails;
+import com.example.travelguide.R;
 import com.example.travelguide.ui.TravelUi;
 import com.example.travelguide.itinerary.ItineraryHistoryActivity;
 import com.example.travelguide.places.PlacesActivity;
@@ -763,9 +764,10 @@ public final class AccountActivity extends Activity {
         rowView.setFocusable(true);
         rowView.addView(TravelUi.text(this, label, 17, TravelUi.INK, false),
                 new LinearLayout.LayoutParams(0, -2, 1));
-        TextView arrow = TravelUi.text(this, "›", 20, TravelUi.SECONDARY, false);
+        View arrow = new View(this);
+        TravelUi.centerIcon(arrow, R.drawable.ico_chevron_end, TravelUi.SECONDARY);
         arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        rowView.addView(arrow);
+        rowView.addView(arrow, new LinearLayout.LayoutParams(dp(16), dp(20)));
         rowView.setOnClickListener(handler);
         form.addView(rowView, new LinearLayout.LayoutParams(-1, -2));
     }

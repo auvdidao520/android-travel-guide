@@ -89,8 +89,9 @@ public final class TravelMapPanel extends FrameLayout {
     private final View pinSheet;
     private final View tripBarWrap;
     private final TextView tripSummary;
-    private final TextView tripChevron;
+    private final View tripChevron;
     private final LinearLayout tripExpanded;
+    private final ScrollView tripDetails;
     private boolean tripBarExpanded;
     private final View stateWrap;
     private final LinearLayout pinRows;
@@ -116,12 +117,9 @@ public final class TravelMapPanel extends FrameLayout {
     private TextureMapView mapView;
     private final LinearLayout dock;
     private View header;
-    // Compact-height chrome (#830): the pin list whose height can
-    // shrink, and whether the top search header is currently
-    // yielding to the expanded pin drawer.
-    private ScrollView pinScroll;
-    private boolean headerHiddenForPins;
-    private int headerBottomWhenVisible;
+    // Compact-height chrome: only detail viewports yield space.
+    private final ScrollView pinScroll;
+    private boolean headerHiddenForPanels;
     private AlertDialog dialog;
     // Unsubmitted add-pin draft (#337): position plus typed text, kept
     // outside the dialog closure so saveMap can carry it across
@@ -194,7 +192,7 @@ public final class TravelMapPanel extends FrameLayout {
         LayoutParams lower = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
         lower.setMargins(dp(15), 0, dp(15), dp(9));
         addView(dock, lower);
-        dock.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> positionChrome());
+
 
         pinToggle = button("", v -> togglePins(pinPanelIsClosed()));
         TravelUi.soften(host, pinToggle, 0x00ffffff, TravelUi.BLUE, 26);
@@ -207,6 +205,7 @@ public final class TravelMapPanel extends FrameLayout {
         locateButton.setContentDescription("回到我的位置");
         locateButton.setTooltipText("回到我的位置");
         locateButton.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        locateButton.setPadding(0, 0, 0, 0);
         locateButton.setBackground(TravelUi.fill(0x00ffffff, dp(24)));
         locateButton.setOnClickListener(v -> locate());
         locateControl = glassOverMap(locateButton, 24);
@@ -239,8 +238,8 @@ public final class TravelMapPanel extends FrameLayout {
         tripNavigate.setTextSize(14);
         tripNavigate.setPadding(dp(16), dp(4), dp(16), dp(4));
         tripHead.addView(tripNavigate);
-        tripChevron = TravelUi.text(host, "⌄", 18, TravelUi.SECONDARY, false);
-        tripChevron.setGravity(Gravity.CENTER);
+        tripChevron = new View(host);
+        TravelUi.centerIcon(tripChevron, R.drawable.ico_chevron_down, TravelUi.SECONDARY);
         tripChevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         tripHead.addView(tripChevron, new LinearLayout.LayoutParams(dp(36), dp(48)));
         tripHead.setClickable(true);
@@ -251,8 +250,10 @@ public final class TravelMapPanel extends FrameLayout {
         });
         tripBar.addView(tripHead);
         tripExpanded = TravelUi.column(host);
-        tripExpanded.setVisibility(View.GONE);
-        tripBar.addView(tripExpanded);
+        tripDetails = new ScrollView(host);
+        tripDetails.addView(tripExpanded, new ScrollView.LayoutParams(-1, -2));
+        tripDetails.setVisibility(View.GONE);
+        tripBar.addView(tripDetails, new LinearLayout.LayoutParams(-1, -2));
         tripBarWrap = glassOverMap(tripBar, 24);
         LinearLayout.LayoutParams tripBarParams = new LinearLayout.LayoutParams(-1, -2);
         tripBarParams.bottomMargin = dp(10);
@@ -343,14 +344,11 @@ public final class TravelMapPanel extends FrameLayout {
         addView(controls, top);
         navigation.setBackground(null);
         dock.addView(glassOverMap(navigation, 29), new LinearLayout.LayoutParams(-1, -2));
-        controls.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> positionChrome());
+
     }
 
     private void positionChrome() {
-        if (header != null && !headerHiddenForPins
-                && header.getVisibility() == View.VISIBLE)
-            headerBottomWhenVisible = header.getBottom();
-        int topSpace = header == null || headerHiddenForPins
+        int topSpace = header == null || headerHiddenForPanels
             ? 0 : header.getBottom();
         int bottomSpace = dock.getHeight() + dp(9);
         stateWrap.setTranslationY((topSpace - bottomSpace) / 2f);
@@ -723,51 +721,69 @@ public final class TravelMapPanel extends FrameLayout {
     private void togglePins(boolean open) {
         pinSheet.setVisibility(open ? View.VISIBLE : View.GONE);
         updateToggle();
-        // Layout settles after the visibility change; then check
-        // whether the expanded dock reaches the search header.
-        post(this::adjustCompactChrome);
+
+    }
+
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        adjustCompactChrome(widthSpec, heightSpec);
+        super.onMeasure(widthSpec, heightSpec);
     }
 
     /**
-     * Low landscape windows (#830): expanding the pin drawer pushed
-     * the dock up until the centre of the visible 收起标记点 button
-     * sat inside the top search controls' touch area, so the tap
-     * opened search instead. When the expanded dock would overlap
-     * the header, the header yields while pins are open (restored
-     * on close or when the window grows) and the pin list shrinks
-     * so the toggle stays inside the window. Tall windows keep
-     * both, untouched. Idempotent: heights are judged against the
-     * list's default 128dp, so re-running after a shrink is stable.
+     * #830 also applies to expanded trip details. First measure the dock at its
+     * natural height so Android has not yet clipped the navigation or action rows.
+     * Then cap only the two scroll viewports before FrameLayout's real measure.
+     * No posted reflow and no requestLayout from measured (already capped) heights.
      */
-    private void adjustCompactChrome() {
-        if (pinScroll == null || getHeight() == 0) return;
-        boolean open = !pinPanelIsClosed();
-        int defaultListHeight = dp(128);
-        int currentListHeight = pinScroll.getLayoutParams().height;
-        // Dock top as it would be with the default list height.
-        int dockTopAtDefault = dock.getTop()
-            - (defaultListHeight - currentListHeight);
-        boolean overlapsHeader = open && header != null
-            && headerBottomWhenVisible > 0
-            && dockTopAtDefault < headerBottomWhenVisible;
-        if (overlapsHeader && !headerHiddenForPins) {
-            headerHiddenForPins = true;
-            header.setVisibility(View.GONE);
-        } else if (!overlapsHeader && headerHiddenForPins) {
-            headerHiddenForPins = false;
-            header.setVisibility(View.VISIBLE);
+    private void adjustCompactChrome(int widthSpec, int heightSpec) {
+        boolean pinsOpen = !pinPanelIsClosed();
+        boolean tripOpen = tripBarWrap.getVisibility() == View.VISIBLE
+            && tripDetails.getVisibility() == View.VISIBLE;
+        setMeasuredHeight(pinScroll, dp(128));
+        setMeasuredHeight(tripDetails, LayoutParams.WRAP_CONTENT);
+        headerHiddenForPanels = false;
+        if ((!pinsOpen && !tripOpen) || MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED)
+            return;
+
+        LayoutParams dockSpace = (LayoutParams) dock.getLayoutParams();
+        int dockWidth = getChildMeasureSpec(widthSpec,
+            getPaddingLeft() + getPaddingRight() + dockSpace.leftMargin + dockSpace.rightMargin,
+            dockSpace.width);
+        dock.measure(dockWidth, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+        int pinHeight = pinsOpen ? pinScroll.getMeasuredHeight() : 0;
+        int tripHeight = tripOpen ? tripDetails.getMeasuredHeight() : 0;
+        int fixedDock = dock.getMeasuredHeight() - pinHeight - tripHeight;
+        int height = MeasureSpec.getSize(heightSpec) - getPaddingTop() - getPaddingBottom()
+            - dockSpace.topMargin - dockSpace.bottomMargin;
+
+        int headerBottom = 0;
+        if (header != null) {
+            // INVISIBLE rather than GONE: its natural bottom is still measurable
+            // after a resize or font change even when it cannot currently be tapped.
+            measureChildWithMargins(header, widthSpec, 0, heightSpec, 0);
+            headerBottom = header.getMeasuredHeight() + ((LayoutParams) header.getLayoutParams()).topMargin;
         }
-        int targetListHeight = defaultListHeight;
-        if (open && dockTopAtDefault < dp(8)) {
-            // Keep the toggle row inside the window even when the
-            // header has yielded: shrink only by the overflow.
-            targetListHeight = Math.max(dp(48),
-                defaultListHeight - (dp(8) - dockTopAtDefault));
+        MapChromeBudget fit = MapChromeBudget.fit(height, fixedDock, headerBottom,
+            dp(8), tripHeight, pinHeight, dp(48));
+        headerHiddenForPanels = fit.hideHeader;
+        if (pinsOpen && fit.pinHeight < pinHeight) setMeasuredHeight(pinScroll, fit.pinHeight);
+        if (tripOpen && fit.tripHeight < tripHeight) setMeasuredHeight(tripDetails, fit.tripHeight);
+    }
+
+    private void setMeasuredHeight(View view, int height) {
+        if (view.getLayoutParams().height == height) return;
+        view.getLayoutParams().height = height;
+        // Invalidate cached measures only up to the dock, not a new layout pass.
+        for (View child = view; child != null; ) {
+            child.forceLayout();
+            if (child == dock || !(child.getParent() instanceof View)) break;
+            child = (View) child.getParent();
         }
-        if (targetListHeight != currentListHeight) {
-            pinScroll.getLayoutParams().height = targetListHeight;
-            pinScroll.requestLayout();
-        }
+    }
+
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        if (header != null) header.setVisibility(headerHiddenForPanels ? View.INVISIBLE : View.VISIBLE);
         positionChrome();
     }
 
@@ -876,7 +892,7 @@ public final class TravelMapPanel extends FrameLayout {
         tripSummary.setText(bar.summary + (roadsMissing ? " · 道路未恢复" : ""));
         tripChevron.setRotation(tripBarExpanded ? 180f : 0f);
         tripExpanded.removeAllViews();
-        tripExpanded.setVisibility(tripBarExpanded ? View.VISIBLE : View.GONE);
+        tripDetails.setVisibility(tripBarExpanded ? View.VISIBLE : View.GONE);
         if (!tripBarExpanded) return;
         if (roadsMissing) {
             TextView notice = TravelUi.text(host,
@@ -1061,9 +1077,7 @@ public final class TravelMapPanel extends FrameLayout {
 
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh) {
         super.onSizeChanged(w,h,oldw,oldh);
-        // A resized window may stop (or start) overlapping the
-        // header with the pin drawer open (#830).
-        post(this::adjustCompactChrome);
+
         if (w > 0 && h > 0 && (tripPending || (trip == null
                 && (!tripMarkers.isEmpty() || !tripLines.isEmpty()))))
             post(this::drawTrip);
