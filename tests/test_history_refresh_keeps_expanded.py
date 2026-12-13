@@ -17,12 +17,12 @@ HISTORY = (ROOT / 'app/src/main/java/com/example/travelguide/itinerary/'
 
 class HistoryRefreshKeepsExpanded(unittest.TestCase):
     def test_stale_boundary_refresh_rereads_expanded(self):
-        self.assertIn('refresh(boolean expandedRetry)', HISTORY)
-        refresh = re.search(r'private void refresh\(boolean expandedRetry\)'
+        self.assertIn('pendingExpandedRetry', HISTORY)
+        refresh = re.search(r'private void refresh\(\) \{'
                             r'.*?\n    /\*\*\n     \* Replaces the list',
                             HISTORY, re.S).group(0)
         self.assertIn('expandedRetry', refresh)
-        self.assertIn('refresh(true)', refresh,
+        self.assertIn('pendingExpandedRetry = true', refresh,
                       'shrunken result must trigger an expanded re-read')
 
 
