@@ -180,6 +180,62 @@ public final class HistoryDetailHostTest {
                 "scheduled unreadable caption: " + scheduledNoLayout.caption);
         cases++;
 
+        // Issue #710: the history list card summarised stops in the
+        // original route order while its straight-line total already
+        // followed the saved day layout (#463), so one card described
+        // two different routes. The card summary must group by the
+        // same layout; an unreadable layout labels the original
+        // order instead of implying it is the current arrangement.
+        check("card summary grouped by day",
+            "第 1 天：西湖 → 龙井村\n第 2 天：灵隐寺",
+            HistoryDetail.cardSummary("杭州三站",
+                List.of("西湖", "灵隐寺", "龙井村"),
+                true,
+                List.of("第 1 天", "第 2 天"),
+                List.of(List.of("西湖", "龙井村"),
+                    List.of("灵隐寺"))));
+        check("card headline schedule order when untitled",
+            "西湖 → 龙井村 → 灵隐寺",
+            HistoryDetail.cardHeadline(" ",
+                List.of("西湖", "灵隐寺", "龙井村"),
+                List.of("第 1 天", "第 2 天"),
+                List.of(List.of("西湖", "龙井村"),
+                    List.of("灵隐寺"))));
+        check("card headline stored title kept",
+            "杭州三站",
+            HistoryDetail.cardHeadline("杭州三站",
+                List.of("西湖", "灵隐寺"),
+                List.of("第 1 天"),
+                List.of(List.of("西湖", "灵隐寺"))));
+        check("card summary scheduled unreadable labelled original",
+            "原始顺序：西湖 → 灵隐寺"
+                + " → 龙井村",
+            HistoryDetail.cardSummary("杭州三站",
+                List.of("西湖", "灵隐寺", "龙井村"),
+                true, List.of(), List.of()));
+        check("card summary unknown labelled original",
+            "原始顺序（分天状态未知）："
+                + "西湖 → 灵隐寺",
+            HistoryDetail.cardSummary("杭州三站",
+                List.of("西湖", "灵隐寺"),
+                null, List.of(), List.of()));
+        check("card summary untitled unreadable label only",
+            "站点为原始顺序",
+            HistoryDetail.cardSummary(" ",
+                List.of("西湖", "灵隐寺"),
+                true, List.of(), List.of()));
+        check("card summary unscheduled plain chain",
+            "西湖 → 灵隐寺",
+            HistoryDetail.cardSummary("杭州三站",
+                List.of("西湖", "灵隐寺"),
+                false, List.of(), List.of()));
+        check("card summary grouped empty day stated",
+            "第 1 天：西湖\n第 2 天：（无站点）",
+            HistoryDetail.cardSummary("杭州三站",
+                List.of("西湖"), true,
+                List.of("第 1 天", "第 2 天"),
+                List.of(List.of("西湖"), List.of())));
+
         // Issue #324: a finished load must not keep saying it is still
         // loading. Failure and missing are distinct terminal states;
         // only the temporary failure offers an in-page retry.
