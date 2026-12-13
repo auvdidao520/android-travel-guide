@@ -188,6 +188,7 @@ final class PlanTripClientHostTest {
         status429RecoversOnOriginalReceipt();
         explicitTerminalCodeOn429IsTerminal();
         awaiting202RetryAfterIsHonoured();
+        recreationDuring202WaitKeepsRetryAfter();
         firstAccepted202RetryAfterPacesFirstPoll();
         gateway503HttpDateRetryAfterIsHonoured();
         gatewayTransientWithoutErrorBodyRecovers(502);
@@ -443,6 +444,72 @@ final class PlanTripClientHostTest {
             long gapMs = (secondGetAt.get() - firstGetAt.get()) / 1_000_000L;
             check(gapMs >= 3_500,
                 "202 Retry-After is honoured before repolling, gap was " + gapMs + " ms");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Issue #703: the first status GET answers a complete 202 with
+     *  Retry-After: 3; rotating during that wait recreates the page,
+     *  which resumes the same ticket. The recreated owner must wait
+     *  out the remainder of that hint instead of querying at once --
+     *  one POST, two GETs, same receipt, draft still delivered. */
+    private static void recreationDuring202WaitKeepsRetryAfter()
+            throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        AtomicReference<Long> firstGetAt = new AtomicReference<>();
+        AtomicReference<Long> secondGetAt = new AtomicReference<>();
+        CountDownLatch firstGet = new CountDownLatch(1);
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else if (gets.incrementAndGet() == 1) {
+                firstGetAt.set(System.nanoTime());
+                firstGet.countDown();
+                exchange.getResponseHeaders().set("Retry-After", "3");
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                secondGetAt.set(System.nanoTime());
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            AsyncPlanTrip trip = new AsyncPlanTrip(twoStops(), "慢慢逛");
+            PlanTripClient client = new PlanTripClient(endpoint(server), true);
+            AtomicBoolean firstPageAlive = new AtomicBoolean(true);
+            AtomicReference<Throwable> firstPageFailure = new AtomicReference<>();
+            Thread firstPage = new Thread(() -> {
+                try {
+                    trip.await(client, firstPageAlive::get, stage -> { });
+                } catch (Throwable failure) {
+                    firstPageFailure.set(failure);
+                }
+            });
+            firstPage.start();
+            check(firstGet.await(10, TimeUnit.SECONDS),
+                "issue 703: first status GET went out");
+            Thread.sleep(250);
+            // Rotation: the old page is destroyed, the new page resumes
+            // the same ticket 250 ms into the 3 s wait.
+            firstPageAlive.set(false);
+            var draft = trip.await(client, () -> true, stage -> { });
+            firstPage.join(10_000);
+            check(firstPageFailure.get() == null,
+                "issue 703: destroyed page ends quietly, got "
+                    + firstPageFailure.get());
+            check(posts.get() == 1 && gets.get() == 2,
+                "issue 703: recreation polls the same receipt once more, "
+                    + "POST once, got POST " + posts.get()
+                    + " GET " + gets.get());
+            check(draft != null && draft.route().stops().size() == 2,
+                "issue 703: recreated page still receives the draft");
+            long gapMs = (secondGetAt.get() - firstGetAt.get()) / 1_000_000L;
+            check(gapMs >= 2_500,
+                "issue 703: recreated page waits out the 202 Retry-After "
+                    + "remainder, gap was " + gapMs + " ms");
         } finally {
             server.stop(0);
         }
