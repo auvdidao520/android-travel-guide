@@ -99,6 +99,28 @@ final class PinLabelsHostTest {
         check(demo.equals(java.util.List.of(
                 "入口（示例） · 西门 集合", "入口（示例） · 东门", "西湖（示例）")),
             "issue 663: demo rows keep suffix and one-line note, got " + demo);
+        // Issue #816: planner candidates carried only the address,
+        // so two same-name custom markers (note in description,
+        // address empty) rendered as identical picker rows for
+        // different IDs/coordinates. The aligned display detail
+        // must carry the local note (plus coordinates, so even a
+        // shared note differs); a network place keeps its address
+        // and its description never becomes the label.
+        String east = PinLabels.plannerDetail(true, "东门", "", 30.25, 120.11);
+        String west = PinLabels.plannerDetail(true, "西门", "", 30.26, 120.18);
+        check(east.contains("东门") && west.contains("西门") && !east.equals(west),
+            "issue 816: same-name markers carry their notes, got "
+                + east + " / " + west);
+        String sameNoteA = PinLabels.plannerDetail(true, "集合点", "", 30.25, 120.11);
+        String sameNoteB = PinLabels.plannerDetail(true, "集合点", "", 30.26, 120.18);
+        check(!sameNoteA.equals(sameNoteB),
+            "issue 816: same note still differs by coordinates");
+        check(PinLabels.plannerDetail(true, "", "", 30.25, 120.11)
+                .contains("120.11000"),
+            "issue 816: noteless marker falls back to coordinates");
+        check("湖滨路1号".equals(PinLabels.plannerDetail(
+                false, "简介不应成为标签", "湖滨路1号", 30.25, 120.11)),
+            "issue 816: network place keeps address, not description");
         check(PinLabels.pin(null) == null, "null name stays null");
         System.out.println("PinLabelsHostTest: " + assertions + " assertions passed");
     }

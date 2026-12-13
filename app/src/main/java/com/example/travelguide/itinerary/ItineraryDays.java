@@ -49,8 +49,15 @@ final class ItineraryDays {
         final String name;
         final LocalDate date;
         final List<String> stopIds;
+        // Draft-only identity in the exact saved layout that was opened.
+        // New days and plain (stored/exported) layouts carry no identity.
+        final int originalIndex;
 
         Day(String name, LocalDate date, List<String> stopIds) {
+            this(name, date, stopIds, -1);
+        }
+
+        private Day(String name, LocalDate date, List<String> stopIds, int originalIndex) {
             // strip(), not trim(): full-width spaces (U+3000 from a
             // Chinese IME) are blank too. trim() misses them, so an
             // invisible name saved as a real layout and locked the
@@ -62,6 +69,7 @@ final class ItineraryDays {
             this.name = trimmed;
             this.date = date;
             this.stopIds = Collections.unmodifiableList(new ArrayList<>(stopIds));
+            this.originalIndex = originalIndex;
         }
     }
 
@@ -144,6 +152,52 @@ final class ItineraryDays {
         return new ItineraryDays(Collections.singletonList(new Day("第 1 天", null, ids)), route);
     }
 
+    ItineraryDays beginEdit(ItineraryRoute route) {
+        int[] origins = new int[days.size()];
+        for (int i = 0; i < origins.length; i++) origins[i] = i;
+        return withEditOrigins(route, origins, days.size());
+    }
+
+    // Only Android's transient draft state carries this small array, and
+    // only when its original route and layout tokens both still match.
+    int[] editOrigins() {
+        return days.stream().mapToInt(day -> day.originalIndex).toArray();
+    }
+
+    ItineraryDays withEditOrigins(ItineraryRoute route, int[] origins, int originalSize) {
+        boolean valid = origins != null && origins.length == days.size();
+        int previous = -1;
+        boolean appended = false;
+        if (valid) for (int origin : origins) {
+            if (origin == -1) {
+                appended = true;
+                continue;
+            }
+            if (appended || origin <= previous || origin >= originalSize) {
+                valid = false;
+                break;
+            }
+            previous = origin;
+        }
+        List<Day> next = new ArrayList<>();
+        for (int i = 0; i < days.size(); i++) {
+            Day day = days.get(i);
+            next.add(new Day(day.name, day.date, day.stopIds, valid ? origins[i] : -1));
+        }
+        return new ItineraryDays(next, route);
+    }
+
+    // Restore is not a series of manual moves/removals. A visited stop
+    // can only stay in its own day if this is the first non-empty day of
+    // the original schedule; never claim the identity of a merged day.
+    ItineraryDays originalSingleDraft(ItineraryRoute route) {
+        for (int i = 0; i < days.size(); i++) {
+            if (!days.get(i).stopIds.isEmpty())
+                return initial(route).withEditOrigins(route, new int[]{i}, days.size());
+        }
+        return initial(route);
+    }
+
     /**
      * A date the picker may suggest for day {@code index} (size means a
      * day being appended) that this layout can actually save: strictly
@@ -193,7 +247,7 @@ final class ItineraryDays {
 
     ItineraryDays rename(int index, String name, LocalDate date, ItineraryRoute route) {
         List<Day> next = new ArrayList<>(days);
-        next.set(index, new Day(name, date, days.get(index).stopIds));
+        next.set(index, new Day(name, date, days.get(index).stopIds, days.get(index).originalIndex));
         return new ItineraryDays(next, route);
     }
 
@@ -292,9 +346,18 @@ final class ItineraryDays {
         for (ItineraryRoute.Stop point : route.stops()) {
             if (point.id.equals(stop) || destination.stopIds.contains(point.id)) added.add(point.id);
         }
-        next.set(current, new Day(source.name, source.date, remaining));
-        next.set(target, new Day(destination.name, destination.date, added));
+        next.set(current, new Day(source.name, source.date, remaining, source.originalIndex));
+        next.set(target, new Day(destination.name, destination.date, added, destination.originalIndex));
         return new ItineraryDays(next, route);
+    }
+
+    /** A removed day cannot be inferred from the final list's positions (#860). */
+    boolean keepsEditedVisited(ItineraryDays original, Set<String> visited) {
+        for (String id : visited) {
+            int before = original.dayOf(id), after = dayOf(id);
+            if (before >= 0 && (after < 0 || days.get(after).originalIndex != before)) return false;
+        }
+        return keepsVisited(original, visited);
     }
 
     boolean keepsVisited(ItineraryDays original, Set<String> visited) {

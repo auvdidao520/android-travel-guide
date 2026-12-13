@@ -2,6 +2,7 @@ import { fields, RequestFault, shortText, validPlaceId, validTravelMode } from '
 
 const CRS = 'GCJ-02';
 const MAX_STOPS = 3;
+const MAX_NOTE_CODE_POINTS = 180;
 const MAX_GEOMETRY_POINTS = 20_000;
 const STOP_FIELDS = ['placeId', 'name', 'longitude', 'latitude'];
 const ROAD_IDENTITY = ['revision', 'coordinateSystem', 'from', 'to', 'mode', 'status'];
@@ -11,12 +12,18 @@ function coordinates(lon, lat) {
     && Number.isFinite(lat) && lat >= -90 && lat <= 90;
 }
 
+function planNote(value) {
+  // JSON Schema maxLength counts Unicode code points, not UTF-16 units.
+  // A code point occupies at most two units; keep the existing text checks.
+  return shortText(value, MAX_NOTE_CODE_POINTS * 2) && [...value].length <= MAX_NOTE_CODE_POINTS;
+}
+
 function snapshot(value, allowNote = false) {
   const exact = fields(value, STOP_FIELDS);
   if (!(exact || (allowNote && fields(value, [...STOP_FIELDS, 'note'])))
       || !validPlaceId(value.placeId) || !shortText(value.name, 120)
       || !coordinates(value.longitude, value.latitude)
-      || (!exact && !shortText(value.note, 180))) return null;
+      || (!exact && !planNote(value.note))) return null;
   return {
     placeId: value.placeId, name: value.name,
     // JSON serializes -0 as 0. Keep both sides of the native reply check canonical.
@@ -78,11 +85,11 @@ function stopsAndModes(text, { places, locked }) {
       || !Array.isArray(proposal.modes) || proposal.modes.length !== places.length - 1
       || !proposal.modes.every(validTravelMode)
       || !Array.isArray(proposal.notes) || proposal.notes.length > 5
-      || !proposal.notes.every((note) => shortText(note, 180))) fail();
+      || !proposal.notes.every(planNote)) fail();
   const unused = new Map(places.map((stop) => [stop.placeId, stop]));
   const stops = proposal.stops.map((row, index) => {
     const withNote = fields(row, ['placeId', 'note']);
-    if (!(fields(row, ['placeId']) || (withNote && shortText(row.note, 180)))) fail();
+    if (!(fields(row, ['placeId']) || (withNote && planNote(row.note)))) fail();
     const stop = unused.get(row.placeId);
     if (!stop) fail();
     unused.delete(row.placeId);

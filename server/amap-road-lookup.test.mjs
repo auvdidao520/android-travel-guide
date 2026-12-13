@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { createAmapRoadLookup } from './amap-road-lookup.mjs';
 
 const trip = {
@@ -183,4 +186,48 @@ test('a candidate whose polyline never reaches the destination is not a complete
   const lookup = createAmapRoadLookup({ apiKey: 'fixture-only', fetchImpl: () => Response.json(snapped) });
   assert.deepEqual(await lookup(trip, {}), { ...trip, durationSeconds: 420,
     geometry: [[120.141, 30.251], [120.145, 30.26], [120.149, 30.269]] });
+});
+
+test('directed endpoints, the Android shared route fixture (#844)', async (t) => {
+  const fixtures = JSON.parse(await readFile(new URL('./route-direction-fixtures.json', import.meta.url), 'utf8'));
+  let fixture;
+  let requests = 0;
+  const stub = createServer((request, reply) => {
+    requests++;
+    const url = new URL(request.url, 'http://127.0.0.1');
+    const payload = { status: '1', route: {
+      origin: url.searchParams.get('origin'),
+      destination: url.searchParams.get('destination'),
+      paths: fixture.candidates.map(({ seconds, lines }) => ({
+        cost: { duration: String(seconds) },
+        steps: lines.map((line) => ({ polyline: line.map((p) => p.join(',')).join(';') })),
+      })),
+    } };
+    reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
+  });
+  stub.listen(0, '127.0.0.1');
+  await once(stub, 'listening');
+  t.after(() => { stub.closeAllConnections(); stub.close(); });
+  const lookup = createAmapRoadLookup({
+    apiKey: 'fixture-only', fetchImpl(url, options) {
+      assert.equal(url.origin, 'https://restapi.amap.com');
+      return fetch(`http://127.0.0.1:${stub.address().port}${url.pathname}${url.search}`, options);
+    },
+  });
+  for (const entry of fixtures) {
+    await t.test(entry.name, async () => {
+      fixture = entry;
+      const stop = ([longitude, latitude], placeId) => ({ placeId, longitude, latitude });
+      const binding = { ...trip, from: stop(entry.origin, 'a'), to: stop(entry.destination, 'b') };
+      const before = requests;
+      const result = await lookup(binding, { allowMultipart: !!entry.multipart });
+      assert.equal(requests, before + 1, 'one provider request per leg');
+      if (entry.selected === null) assert.equal(result, null);
+      else {
+        const { seconds, lines } = entry.candidates[entry.selected];
+        assert.equal(result.durationSeconds, seconds);
+        assert.deepEqual(result.geometryParts ?? [result.geometry], lines);
+      }
+    });
+  }
 });
