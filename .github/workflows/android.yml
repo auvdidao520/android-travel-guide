@@ -925,5 +925,7 @@ jobs:
         run: python3 tests/test_legacy_wait_not_shortened.py
       - name: Check collapsed sheet keeps its handle on stage
         run: python3 tests/test_sheet_collapse_keeps_handle.py
+      - name: Check saved pin selection survives missing marker (#794)
+        run: python3 tests/test_travel_pin_selected_before_drawn.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
