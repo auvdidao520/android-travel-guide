@@ -258,7 +258,7 @@ public final class PlacesActivity extends Activity {
         page.addView(status, statusParams);
 
         LinearLayout actions = row();
-        mapButton = action("在地图上查看当前列表", () -> showMap(new ArrayList<>(displayed)));
+        mapButton = action("在地图上查看当前列表", () -> showMap(new ArrayList<>(displayed), true));
         TravelUi.soften(this, mapButton, 0xe60a6e7e, TravelUi.WHITE, 20);
         mapButton.setTextSize(14);
         mapButton.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -962,10 +962,27 @@ public final class PlacesActivity extends Activity {
         });
     }
 
-    private void showMap(List<Place> places) {
+    private void showMap(List<Place> places, boolean currentList) {
+        // The saved list can hold every place the account ever
+        // saved (#812): hand the map page only the account selector
+        // and let it read the same saved set itself, instead of
+        // carrying every name/id/label through the launch extras.
+        // A single place or a bounded search result still travels
+        // directly, exactly as before.
+        if (currentList && saved) {
+            for (Place place : places) {
+                if (place != null && place.hasCoordinates()) {
+                    startActivity(PlacesMapActivity.savedListIntent(this, accountId));
+                    return;
+                }
+            }
+            return;
+        }
         Intent map = PlacesMapActivity.intent(this, places);
         if (map != null) startActivity(map);
     }
+
+    private void showMap(List<Place> places) { showMap(places, false); }
 
     /** Built-in hot words, each with the category it means (#716). */
     private enum HotWord {

@@ -1,8 +1,7 @@
 """Issue #333: opening a note while the saved-places read transiently
-fails silently dropped the 关联地点 entry (failure was swallowed and
-the editor hid the entry for an empty candidate list). The failure
-must travel with the intent, keep the entry visible as a retry, and
-re-reading must restore the candidates in place."""
+fails silently dropped the 关联地点 entry. Since #812 the notebook
+reads the candidates itself; the failure must still keep the entry
+visible as a retry, and re-reading must restore candidates in place."""
 from pathlib import Path
 import unittest
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,10 +9,10 @@ PROFILE = (ROOT / 'app/src/main/java/com/example/travelguide/DeviceProfileActivi
 NOTES = (ROOT / 'app/src/main/java/com/example/travelguide/notes/TravelNotesActivity.java').read_text(encoding='utf-8')
 
 class NotePinLoadFailure(unittest.TestCase):
-    def test_failure_is_carried_not_swallowed(self):
-        self.assertIn('withSavedPinsFailed', PROFILE)
+    def test_failure_is_named_not_swallowed(self):
+        self.assertIn('withSavedPinsLoad', PROFILE)
         self.assertNotIn('Notebook still opens without pins', PROFILE)
-        self.assertIn('EXTRA_PINS_LOAD_FAILED', NOTES)
+        self.assertIn('pinsLoadFailed = true', NOTES)
     def test_entry_kept_with_retry(self):
         self.assertIn('收藏读取失败', NOTES)
         self.assertIn('retryPins', NOTES)
