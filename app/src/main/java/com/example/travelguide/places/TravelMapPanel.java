@@ -68,7 +68,14 @@ public final class TravelMapPanel extends FrameLayout {
     private static final String PIN_SAVING = "home_pin_saving";
     private static final String PIN_SAVE_ID = "home_pin_save_id";
     private static final String TRIP_CAMERA_USER_MOVED = "home_trip_camera_user_moved";
+    private static final String TRIP_CAMERA_ROUTE = "home_trip_camera_route";
     private static final String TRIP_BAR_EXPANDED = "home_trip_bar_expanded";
+    // The draft this page is showing (#863): route + revision ride
+    // in saved state so a process reclaimed during external
+    // navigation restores the stops and next-stop entry stops-only
+    // instead of an empty map. Roads stay in-process only.
+    private static final String TRIP_ROUTE = "home_trip_route";
+    private static final String TRIP_REVISION = "home_trip_revision";
     private static final String LOCATE_PENDING = "home_locate_pending";
     private static final String MOVED_SINCE_LOCATE = "home_moved_since_locate";
     private static final String DEVICE_OWNER = "device-local";
@@ -109,6 +116,12 @@ public final class TravelMapPanel extends FrameLayout {
     private TextureMapView mapView;
     private final LinearLayout dock;
     private View header;
+    // Compact-height chrome (#830): the pin list whose height can
+    // shrink, and whether the top search header is currently
+    // yielding to the expanded pin drawer.
+    private ScrollView pinScroll;
+    private boolean headerHiddenForPins;
+    private int headerBottomWhenVisible;
     private AlertDialog dialog;
     // Unsubmitted add-pin draft (#337): position plus typed text, kept
     // outside the dialog closure so saveMap can carry it across
@@ -136,9 +149,26 @@ public final class TravelMapPanel extends FrameLayout {
         // the previous panel was showing so drawTrip() redraws the same stops
         // and road lines once the base map loads (#95).
         trip = com.example.travelguide.itinerary.TripMapPreview.retained();
+        if (trip == null && savedState != null
+                && savedState.containsKey(TRIP_ROUTE)) {
+            // The process died (e.g. during external navigation) and
+            // this page came back before any chat (#863): restore
+            // the draft it was showing, stops-only with the roads
+            // honestly marked unrestored, instead of losing the
+            // stops, trip bar and next-stop entry without a word.
+            trip = com.example.travelguide.itinerary.TripMapPreview
+                .restoreSavedTrip(savedState.getString(TRIP_ROUTE),
+                    savedState.getString(TRIP_REVISION));
+        }
         tripPending = trip != null;
+        // The saved camera lock belongs to the route it was set on
+        // (#837): if the session swapped a stop while this panel
+        // was gone, the retained route is a different one and must
+        // frame itself, not inherit the old route's lock.
         tripCamera = new TripCameraState(trip == null ? null : trip.route(),
-            savedState != null && savedState.getBoolean(TRIP_CAMERA_USER_MOVED),
+            savedState != null && TripCameraState.restoredUserMoved(
+                savedState.getString(TRIP_CAMERA_ROUTE), routeKey(trip),
+                savedState.getBoolean(TRIP_CAMERA_USER_MOVED)),
             savedState != null && savedState.getBoolean(MOVED_SINCE_LOCATE));
         // Same retained draft after recreation: keep the trip bar as
         // the user left it instead of folding the stops away (#339).
@@ -257,7 +287,7 @@ public final class TravelMapPanel extends FrameLayout {
         importParams.topMargin = dp(10);
         importParams.bottomMargin = dp(6);
         pinPanel.addView(importButton, importParams);
-        ScrollView pinScroll = new ScrollView(host);
+        pinScroll = new ScrollView(host);
         pinRows = TravelUi.column(host);
         pinScroll.addView(pinRows);
         pinPanel.addView(pinScroll, new LinearLayout.LayoutParams(-1, dp(128)));
@@ -317,7 +347,11 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void positionChrome() {
-        int topSpace = header == null ? 0 : header.getBottom();
+        if (header != null && !headerHiddenForPins
+                && header.getVisibility() == View.VISIBLE)
+            headerBottomWhenVisible = header.getBottom();
+        int topSpace = header == null || headerHiddenForPins
+            ? 0 : header.getBottom();
         int bottomSpace = dock.getHeight() + dp(9);
         stateWrap.setTranslationY((topSpace - bottomSpace) / 2f);
         if (mapView != null) mapView.getMap().getUiSettings().setLogoBottomMargin(bottomSpace + dp(7));
@@ -487,6 +521,24 @@ public final class TravelMapPanel extends FrameLayout {
         if (mapView != null) mapView.onPause();
     }
 
+    /**
+     * Identity of the route a camera lock belongs to (#837): stop
+     * ids and coordinates in order. Renaming a stop or completing
+     * its roads keeps the key; swapping, moving or reordering a
+     * stop changes it. Null when no trip is shown.
+     */
+    private static String routeKey(
+            com.example.travelguide.itinerary.TripMapPreview trip) {
+        if (trip == null || trip.route() == null) return null;
+        StringBuilder key = new StringBuilder();
+        for (var stop : trip.route().stops()) {
+            if (key.length() > 0) key.append('\u001f');
+            key.append(stop.id).append('@')
+                .append(stop.latitude).append(',').append(stop.longitude);
+        }
+        return key.length() == 0 ? null : key.toString();
+    }
+
     public void saveMap(Bundle state) {
         state.putBoolean(PIN_OPEN, !pinPanelIsClosed());
         if (pinDraftLat != null) {
@@ -498,7 +550,24 @@ public final class TravelMapPanel extends FrameLayout {
             state.putLong(PIN_SAVE_ID, pinSaveId);
         }
         state.putBoolean(TRIP_CAMERA_USER_MOVED, tripCamera.userMoved());
+        state.putString(TRIP_CAMERA_ROUTE, routeKey(trip));
         state.putBoolean(TRIP_BAR_EXPANDED, tripBarExpanded);
+        // Save the shown draft for process-death restore (#863),
+        // but never a superseded one: a new selection/plan cleared
+        // the retained trip while this panel was away, and saving
+        // its route would resurrect a draft the user replaced. The
+        // retained trip must still be this same route content.
+        var retainedTrip =
+            com.example.travelguide.itinerary.TripMapPreview.retained();
+        if (trip != null && trip.route() != null
+                && !com.example.travelguide.itinerary.TripMapPreview
+                    .superseded(trip)
+                && retainedTrip != null && retainedTrip.route() != null
+                && retainedTrip.route().toJson()
+                    .equals(trip.route().toJson())) {
+            state.putString(TRIP_ROUTE, trip.route().toJson());
+            state.putString(TRIP_REVISION, trip.draftRevision());
+        }
         boolean locating = pendingLocate.savedPending();
         state.putBoolean(LOCATE_PENDING, locating);
         state.putBoolean(MOVED_SINCE_LOCATE, locating && tripCamera.movedSinceLocate());
@@ -654,6 +723,52 @@ public final class TravelMapPanel extends FrameLayout {
     private void togglePins(boolean open) {
         pinSheet.setVisibility(open ? View.VISIBLE : View.GONE);
         updateToggle();
+        // Layout settles after the visibility change; then check
+        // whether the expanded dock reaches the search header.
+        post(this::adjustCompactChrome);
+    }
+
+    /**
+     * Low landscape windows (#830): expanding the pin drawer pushed
+     * the dock up until the centre of the visible 收起标记点 button
+     * sat inside the top search controls' touch area, so the tap
+     * opened search instead. When the expanded dock would overlap
+     * the header, the header yields while pins are open (restored
+     * on close or when the window grows) and the pin list shrinks
+     * so the toggle stays inside the window. Tall windows keep
+     * both, untouched. Idempotent: heights are judged against the
+     * list's default 128dp, so re-running after a shrink is stable.
+     */
+    private void adjustCompactChrome() {
+        if (pinScroll == null || getHeight() == 0) return;
+        boolean open = !pinPanelIsClosed();
+        int defaultListHeight = dp(128);
+        int currentListHeight = pinScroll.getLayoutParams().height;
+        // Dock top as it would be with the default list height.
+        int dockTopAtDefault = dock.getTop()
+            - (defaultListHeight - currentListHeight);
+        boolean overlapsHeader = open && header != null
+            && headerBottomWhenVisible > 0
+            && dockTopAtDefault < headerBottomWhenVisible;
+        if (overlapsHeader && !headerHiddenForPins) {
+            headerHiddenForPins = true;
+            header.setVisibility(View.GONE);
+        } else if (!overlapsHeader && headerHiddenForPins) {
+            headerHiddenForPins = false;
+            header.setVisibility(View.VISIBLE);
+        }
+        int targetListHeight = defaultListHeight;
+        if (open && dockTopAtDefault < dp(8)) {
+            // Keep the toggle row inside the window even when the
+            // header has yielded: shrink only by the overflow.
+            targetListHeight = Math.max(dp(48),
+                defaultListHeight - (dp(8) - dockTopAtDefault));
+        }
+        if (targetListHeight != currentListHeight) {
+            pinScroll.getLayoutParams().height = targetListHeight;
+            pinScroll.requestLayout();
+        }
+        positionChrome();
     }
 
     private void updateToggle() {
@@ -778,10 +893,24 @@ public final class TravelMapPanel extends FrameLayout {
         }
         // Reuse the conversation that produced this draft, like the
         // bottom tab does; a bare launch opens a blank chat (#270).
-        Button edit = button("回对话修改行程", v ->
-            host.startActivity(new Intent(host, ItineraryActivity.class).addFlags(
+        // The shown draft rides along (#849): if that conversation
+        // was exited meanwhile, reuse finds nothing and a fresh chat
+        // would open blank while this map still shows the draft --
+        // the route and revision let the new chat adopt exactly
+        // what is drawn here. A live chat holding the same draft
+        // ignores the extras and keeps its conversation.
+        Button edit = button("回对话修改行程", v -> {
+            Intent intent = new Intent(host, ItineraryActivity.class).addFlags(
                 Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if (trip != null && trip.route() != null) {
+                intent.putExtra(ItineraryActivity.MAP_DRAFT_ROUTE,
+                    trip.route().toJson());
+                intent.putExtra(ItineraryActivity.MAP_DRAFT_REVISION,
+                    trip.draftRevision());
+            }
+            host.startActivity(intent);
+        });
         TravelUi.soften(host, edit, 0x8cd9ecec, TravelUi.BLUE, 16);
         edit.setTextSize(14);
         LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(-1, -2);
@@ -932,6 +1061,9 @@ public final class TravelMapPanel extends FrameLayout {
 
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh) {
         super.onSizeChanged(w,h,oldw,oldh);
+        // A resized window may stop (or start) overlapping the
+        // header with the pin drawer open (#830).
+        post(this::adjustCompactChrome);
         if (w > 0 && h > 0 && (tripPending || (trip == null
                 && (!tripMarkers.isEmpty() || !tripLines.isEmpty()))))
             post(this::drawTrip);
@@ -1028,13 +1160,19 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void focusPin(Place place) {
+        // Record the selection even when this pin's marker has not
+        // drawn yet (#794): the camera and detail already move to
+        // it, so a later redraw must highlight this pin, not the
+        // previously selected one. selectPin resets the old marker
+        // and tolerates the missing new one; renderMarkers applies
+        // the selected icon when the marker finally draws.
+        if (place.hasCoordinates()) selectPin(place.id);
         if (ready && mapView != null && place.hasCoordinates()) {
             try {
                 mapView.getMap().animateCamera(CameraUpdateFactory.newLatLngZoom(coordinates(place), 16f));
                 tripCamera.userMovedCamera();
                 Marker marker = markers.get(place.id);
                 if (marker != null) {
-                    selectPin(place.id);
                     marker.showInfoWindow();
                     return;
                 }

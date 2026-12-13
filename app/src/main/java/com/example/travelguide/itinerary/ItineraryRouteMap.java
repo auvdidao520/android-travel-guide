@@ -219,7 +219,12 @@ final class ItineraryRouteMap extends FrameLayout implements ItineraryEstimatePa
             // Reload parses fresh objects (#842). Keep manual framing, but
             // let an untouched camera fit a restored replacement stop.
             if (ready && userMovedCamera) cameraRestoredPending = true;
-        } else if (route != null && route != next) userMovedCamera = false;
+        } else if (route != null && route != next
+                && !route.toJson().equals(next.toJson())) userMovedCamera = false;
+        // Saving the order already on screen reads the route back as
+        // a fresh object with identical content (#857): that is not
+        // switching trips, so the manual camera survives the save.
+        // Only genuinely different stops/order frame afresh.
         route = next;
         shownSegments = List.copyOf(segments);
         labels = java.util.Map.copyOf(stopLabels);

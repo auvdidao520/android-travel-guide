@@ -33,7 +33,11 @@ class ModeSwitchCamera(unittest.TestCase):
         show = method(r'void show\(ItineraryRoute next,')
         # #834: a new trip resets the gesture, but refreshed day labels
         # on the same route must not recenter a manually moved camera.
-        self.assertIn('if (route != null && route != next) userMovedCamera = false;', show)
+        # #857: the switch test is by route content, so saving the
+        # order already shown (fresh object, same JSON) keeps the
+        # manual camera; different content still resets it.
+        self.assertIn('route != null && route != next', show)
+        self.assertIn('!route.toJson().equals(next.toJson())) userMovedCamera = false;', show)
         self.assertLess(show.index('userMovedCamera = false;'), show.index('draw(!userMovedCamera)'))
         self.assertIn('draw(true);', JAVA.split('setOnMapLoadedListener')[1],
                       'map load may frame the whole route')

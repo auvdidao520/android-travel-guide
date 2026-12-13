@@ -21,7 +21,10 @@ STORE = (ROOT / 'app/src/main/java/com/example/travelguide/itinerary'
 
 class ProfileHistorySnapshot(unittest.TestCase):
     def test_store_snapshot_is_one_statement_with_exact_total(self):
-        match = re.search(r'Snapshot snapshot\(int limit\) \{.*?\n    \}\n',
+        # snapshot() delegates the one statement to snapshotQuery
+        # since #805 (day layout in the same read); check both.
+        match = re.search(r'Snapshot snapshot\(int limit\) \{.*?'
+                          r'\n    private Snapshot snapshotQuery.*?\n    \}\n',
                           STORE, re.S)
         self.assertIsNotNone(match, 'DeviceItineraryStore.snapshot not found')
         body = match.group(0)

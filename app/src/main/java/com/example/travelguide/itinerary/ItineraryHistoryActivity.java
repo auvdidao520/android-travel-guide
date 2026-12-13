@@ -30,6 +30,13 @@ import java.util.concurrent.Executors;
 public final class ItineraryHistoryActivity extends Activity {
     public static final String LEGACY_ACCOUNT = "legacy_account";
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    // Local read-only history queries run apart from transfers
+    // (#807): a slow external file write must not keep a reopened
+    // list from even starting its local read. Transfers (import,
+    // export write, export preparation) stay serial on IO, so a
+    // second transfer is still blocked; a read during an import
+    // sees the pre-import snapshot, never a half-committed trip.
+    private static final ExecutorService READ = Executors.newSingleThreadExecutor();
     private static final int PICK_IMPORT = 31, PICK_EXPORT = 32;
     private static final String PENDING_EXPORT = "history_pending_export";
     private static final String PREPARING_EXPORT = "history_preparing_export";
@@ -242,7 +249,14 @@ public final class ItineraryHistoryActivity extends Activity {
         super.onPause();
     }
 
+    // Set only by the stale-boundary re-read below (#806): the
+    // next refresh renders its result as-is, so a genuinely
+    // deleted oldest trip still drops out instead of looping.
+    private boolean pendingExpandedRetry;
+
     private void refresh() {
+        boolean expandedRetry = pendingExpandedRetry;
+        pendingExpandedRetry = false;
         // Anchor on the oldest trip already loaded (first page plus any
         // older pages) so returning from a detail page re-reads that whole
         // interval instead of only the newest page (#149). Nothing loaded
@@ -256,7 +270,7 @@ public final class ItineraryHistoryActivity extends Activity {
         long boundaryId = oldestLoaded != null ? oldestLoaded.id : restoredOldestId;
         long boundaryCreatedAt = oldestLoaded != null ? oldestLoaded.createdAt
             : restoredOldestCreatedAt;
-        IO.execute(() -> {
+        READ.execute(() -> {
             List<DeviceItineraryStore.Entry> values = null;
             int older = -1;
             String message = "暂时无法读取本机行程。";
@@ -317,6 +331,21 @@ public final class ItineraryHistoryActivity extends Activity {
                         // over it and falling back to page one.
                         refreshFailed = true;
                         render(shown, empty, shownOlder);
+                        return;
+                    }
+                    // This refresh queued with the boundary from
+                    // before a load-older page landed (#806): its
+                    // result no longer contains the oldest trip
+                    // now shown, so rendering it would take the
+                    // just-appended page back. Keep the shown list
+                    // and re-read once from the expanded boundary;
+                    // the retry reflects real deletions too.
+                    if (!expandedRetry && display != null && !display.isEmpty()
+                            && shown != null && !shown.isEmpty()
+                            && display.stream().noneMatch(entry -> entry.id
+                                == shown.get(shown.size() - 1).id)) {
+                        pendingExpandedRetry = true;
+                        refresh();
                         return;
                     }
                     refreshFailed = false;
@@ -626,7 +655,7 @@ public final class ItineraryHistoryActivity extends Activity {
         loadingOlder = true;
         List<DeviceItineraryStore.Entry> shownAtStart = shown;
         DeviceItineraryStore.Entry cursor = shownAtStart.get(shownAtStart.size() - 1);
-        IO.execute(() -> {
+        READ.execute(() -> {
             List<DeviceItineraryStore.Entry> page = null;
             // Unknown until the recount below actually reads it: if the
             // page appends but counting then fails, the pre-append count

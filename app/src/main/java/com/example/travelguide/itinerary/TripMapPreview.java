@@ -132,6 +132,22 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
         return owner;
     }
 
+    /**
+     * The publication ticket for the draft currently on the map, for
+     * a chat adopting that draft after the original conversation was
+     * exited (#849). Only the matching revision earns the ticket:
+     * without it the adopting chat's first edit would claim with a
+     * mismatched ticket, clear the retained trip and lose its roads.
+     * Null when no current preview carries that revision.
+     */
+    static String ownerTicketFor(String revision) {
+        if (revision == null) return null;
+        TripMapPreview current = pending.get();
+        if (current == null) current = retained.get();
+        return current != null && revision.equals(current.draftRevision())
+            ? owner : null;
+    }
+
     /** A late answer still belongs in its chat, but must not switch tabs. */
     static boolean tryPublish(String ticket, PlanTripClient.Draft draft) {
         if (ticket == null || !ticket.equals(owner) || draft == null
@@ -224,6 +240,46 @@ public record TripMapPreview(ItineraryRoute route, List<Line> lines, List<Leg> l
         claim(null);
         // With no baseline, the existing edit fallback publishes stops only.
         return publishEdited(route, revision);
+    }
+
+    /**
+     * Restores the draft the travel page was showing when the
+     * process was reclaimed (#863) -- e.g. while the user was away
+     * in external navigation and returns to the travel page before
+     * any chat. The route and revision come from that page's saved
+     * state; the road geometry died with the process, so the
+     * restored preview is stops-only ({@link #stopsOnly}) and the
+     * bar says the roads were not restored: no line, mode or
+     * duration is invented, and no new draft request is sent. A
+     * draft with no revision restores the same way, minus editing
+     * rights it never had. Only seed an unclaimed process, exactly
+     * like {@link #restoreConfirmed}: a live owner, pending or
+     * retained preview means this process already has its trip.
+     *
+     * @return the restored preview, or the current retained one
+     */
+    public static TripMapPreview restoreSavedTrip(String routeJson,
+            String revision) {
+        if (owner != null || pending.get() != null
+                || retained.get() != null) return retained.get();
+        ItineraryRoute route = ItineraryRoute.parse(routeJson);
+        if (route == null) return null;
+        claim(null);
+        if (revision != null) {
+            // With no baseline, the edit fallback publishes stops only.
+            publishEdited(route, revision);
+        } else {
+            List<Leg> legs = new ArrayList<>();
+            List<ItineraryRoute.Stop> stops = route.stops();
+            for (int i = 0; i + 1 < stops.size(); i++)
+                legs.add(new Leg(stops.get(i).id, stops.get(i + 1).id,
+                    null, false));
+            TripMapPreview restored = new TripMapPreview(route, List.of(),
+                List.copyOf(legs), null, true);
+            retained.set(restored);
+            publish(restored);
+        }
+        return retained.get();
     }
 
     /**

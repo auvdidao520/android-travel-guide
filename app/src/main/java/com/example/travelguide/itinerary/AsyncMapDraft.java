@@ -89,11 +89,20 @@ final class AsyncMapDraft {
             try {
                 recordStep(client.beginDraftReceipt(selected, goal, receipt, budgetMs()));
             } catch (OvsaClient.Failure failure) {
-                if (!uncertainSubmit(failure)) submitFailure = failure;
-                else if (failure.status == 202 && failure.problem == OvsaClient.Problem.INVALID_REPLY
-                        && failure.retryAfterMs > 0)
-                    nextPollAtNanos = System.nanoTime()
-                        + TimeUnit.MILLISECONDS.toNanos(failure.retryAfterMs);
+                if (!uncertainSubmit(failure)) {
+                    submitFailure = failure;
+                } else if (failure.retryAfterMs > 0) {
+                    // Uncertain outcome, but a wait was advertised:
+                    // the gateway's bare 503 (#841) or an unreadable
+                    // 202 acceptance carrying Retry-After (#826).
+                    // The first receipt GET waits it out instead of
+                    // asking at once. The window only extends, never
+                    // shortens one already promised; no hint keeps
+                    // the direct first poll, POST never resent.
+                    nextPollAtNanos = Math.max(nextPollAtNanos,
+                        System.nanoTime()
+                            + TimeUnit.MILLISECONDS.toNanos(failure.retryAfterMs));
+                }
             }
         }
         if (submitFailure != null) throw submitFailure;
@@ -115,7 +124,7 @@ final class AsyncMapDraft {
         if (completed()) return latestStep;
         latestStep = step;
         if (completed()) notifyAll(); // Wake a recreated page waiting on an older hint.
-        else nextPollAtNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(step.waitMs);
+        else recordNextPollWait(step.waitMs);
         return step;
     }
 
@@ -125,8 +134,20 @@ final class AsyncMapDraft {
         if (!transientNetwork(error) && !rateLimitedPoll(error)) throw error;
         // Preserve the remaining Retry-After or backoff across recreation (#631, #654).
         latestStep = null;
-        nextPollAtNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMs);
+        recordNextPollWait(delayMs);
         return null;
+    }
+
+    // The later advertised deadline wins (#846): a destroyed page's
+    // older query can land after the recreated page already recorded
+    // a longer Retry-After for the same receipt, and its shorter
+    // hint must not shorten the still-valid window -- mirroring the
+    // new entry's recordNextPollWait. An elapsed window is in the
+    // past, so the fresh hint still takes over; callers hold this
+    // monitor (recordStep/recordFailure are synchronized).
+    private void recordNextPollWait(int waitMs) {
+        nextPollAtNanos = Math.max(nextPollAtNanos,
+            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs));
     }
 
     /** Return a draft completed while waiting, or null when a poll is due. */

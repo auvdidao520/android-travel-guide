@@ -146,6 +146,18 @@ public final class ProfileLaunchGateHostTest {
         check("fresh tap launches on resume",
             java.util.List.of("notes"), launched3);
 
+        // Issue #838: recreation may carry only a latest,
+        // undelivered saved-map launch; the gate reports both.
+        ProfileLaunchGate order838 = new ProfileLaunchGate();
+        ProfileLaunchGate mapGate = new ProfileLaunchGate();
+        long pinClaim = mapGate.beginLaunch("pin1", order838);
+        check("issue 838: in-flight pin reported", true, mapGate.inFlight("pin1"));
+        check("issue 838: in-flight claim reported", pinClaim, mapGate.claimOf("pin1"));
+        check("issue 838: pin is latest", true, order838.isLatestLaunch(pinClaim));
+        mapGate.finish("pin1");
+        check("issue 838: delivered pin no longer in flight", false, mapGate.inFlight("pin1"));
+        check("issue 838: delivered pin claim cleared", 0L, mapGate.claimOf("pin1"));
+
         System.out.println("ProfileLaunchGateHostTest: " + cases + " cases passed");
     }
 
