@@ -188,6 +188,9 @@ public final class AccountActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        // A saved page may return in place rather than be recreated.
+        if (attachedNicknameSave != null && attachedNicknameSave.isActive())
+            attachedNicknameSave.attach(nicknameSaveWakeup);
         if (!resumedOnce) {
             resumedOnce = true;
             return;
@@ -242,34 +245,25 @@ public final class AccountActivity extends Activity {
             enqueue(() -> {}, null);
     }
 
+    private boolean savingNickname(long accountId) {
+        return attachedNicknameSave != null && attachedNicknameSave.accountId == accountId
+                && attachedNicknameSave.isActive();
+    }
+
     /** Show the retained nickname-save outcome exactly once (#632). */
     private void deliverNicknameSave() {
         PendingNicknameSave pending = attachedNicknameSave;
         if (pending == null || isDestroyed() || isFinishing()) return;
-        if (!pending.tryConsume()) return;
+        if (!pending.tryConsume(nicknameSaveWakeup)) return;
         if (retainedNicknameSave == pending) retainedNicknameSave = null;
         String message = pending.message();
         if (message != null) showToast(message);
-        // On success the stored (normalised) nickname is the
-        // truth: clear the submitted draft so the re-read below
-        // -- or the submitting page's own re-render -- shows it
-        // instead of the raw input. A newer edit typed after
-        // rotation is not the submitted draft and survives; on
-        // failure the draft stays so the user can fix it.
-        // Clearing moves the draft baseline to the submitted
-        // input and keeps the field attached (#655): if the
-        // re-read fails, the still-visible field stays editable,
-        // and text typed after the failure differs from the new
-        // baseline, so the recovered render keeps it as an
-        // unsaved edit instead of overwriting it. Unchanged text
-        // equals the baseline and gives way to the stored value.
-        String currentDraft = nicknameField == null ? nicknameDraftText
-                : nicknameField.getText().toString();
-        if (pending.succeeded() && nicknameAccountId == pending.accountId
-                && pending.submittedInput.equals(currentDraft)) {
-            nicknameSaved = currentDraft;
-            nicknameDraftText = currentDraft;
-        }
+        // Rebase on this save, even if newer text happens to match
+        // the previous nickname (#800). Keep the live field attached
+        // for edits after a failed re-read (#655); never submit them.
+        nicknameSaved = NicknameDraft.afterSave(nicknameAccountId, nicknameSaved,
+                pending.accountId, pending.submittedInput, pending.succeeded());
+        if (nicknameField != null) nicknameDraftText = nicknameField.getText().toString();
         // The instance that submitted re-renders from its own
         // callback; a recreated page may have read the old record
         // before the write landed, so re-read the real profile
@@ -306,8 +300,14 @@ public final class AccountActivity extends Activity {
         // a second rotation does not lose it either (#345).
         if (nicknameField != null) nicknameDraftText = nicknameField.getText().toString();
         out.putLong(NICKNAME_ACCOUNT, nicknameAccountId);
-        out.putString(NICKNAME_SAVED, nicknameSaved);
+        // The write may land between saving state and handing off its
+        // outcome. Leave a newer edit explicitly dirty in that snapshot.
+        out.putString(NICKNAME_SAVED, savingNickname(nicknameAccountId)
+                && !attachedNicknameSave.submittedInput.equals(nicknameDraftText)
+                ? null : nicknameSaved);
         out.putString(NICKNAME_DRAFT, nicknameDraftText);
+        // Only the restored or resumed page may now settle that snapshot.
+        if (attachedNicknameSave != null) attachedNicknameSave.detach(nicknameSaveWakeup);
         out.putBoolean(PENDING_AVATAR_SAVE,
             retainedAvatarSave != null && retainedAvatarSave.isActive());
         super.onSaveInstanceState(out);
@@ -473,14 +473,16 @@ public final class AccountActivity extends Activity {
         addButton("选择头像", false, v -> pickAvatar(account.id));
         addText("账号：" + account.username, 15);
         EditText nickname = field("昵称", InputType.TYPE_CLASS_TEXT, 48);
-        String shownNickname = NicknameDraft.resolve(account.id, account.nickname,
+        String baseline = NicknameDraft.afterRead(nicknameAccountId, nicknameSaved,
+                account.id, account.nickname, pending > 0 || savingNickname(account.id));
+        String shownNickname = NicknameDraft.resolve(account.id, baseline,
                 nicknameAccountId, nicknameSaved,
                 nicknameField == null ? nicknameDraftText
                         : nicknameField.getText().toString());
         nickname.setText(shownNickname);
         nicknameField = nickname;
         nicknameAccountId = account.id;
-        nicknameSaved = account.nickname;
+        nicknameSaved = baseline;
         nicknameDraftText = shownNickname;
         addButton("保存昵称", true, v -> {
             if (busy) return;
