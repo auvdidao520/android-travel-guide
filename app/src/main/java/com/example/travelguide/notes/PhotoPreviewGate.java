@@ -23,6 +23,15 @@ final class PhotoPreviewGate {
     }
 
     /**
+     * The photo whose preview is loading or showing, or null. Saved
+     * across recreation (#704) as an id only -- never the bitmap --
+     * so the recreated page reopens the same preview; a dismissed
+     * or failed preview has already released the gate and is not
+     * reopened.
+     */
+    String current() { return current; }
+
+    /**
      * Release the preview for {@code photoId} (dismissed or failed).
      * A stale finish for another photo never frees the active one.
      */
