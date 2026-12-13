@@ -144,8 +144,9 @@ final class AsyncPlanTrip {
     // that call finishes; the POST itself is sent exactly once. A
     // submission the server confirmed here records when the first
     // GET may go out (its Retry-After, else the default pause,
-    // #662); an uncertain POST outcome (#124) records no wait so
-    // the receipt is polled at once, and only a definite failure
+    // #662); an uncertain POST outcome (#124) records only the
+    // gateway's own advertised wait when it sent one (#841) and is
+    // otherwise polled at once, and only a definite failure
     // (explicit rejection, spent budget) is cached for a recreated
     // owner.
     private synchronized void startOnce(PlanTripClient client, BooleanSupplier active,
@@ -168,6 +169,13 @@ final class AsyncPlanTrip {
                 int waitMs = submission.retryAfterMs() > 0
                     ? submission.retryAfterMs() : 2_000;
                 recordNextPollWait(waitMs);
+            } else if (submission.retryAfterMs() > 0) {
+                // Uncertain outcome, but the gateway advertised a
+                // wait on its bare 503 (#841): honour it before the
+                // first receipt GET instead of asking at once. With
+                // no usable hint the receipt is still asked directly
+                // (#124), and the POST is never resent either way.
+                recordNextPollWait(submission.retryAfterMs());
             }
         } catch (IOException failure) {
             submitFailure = failure;
