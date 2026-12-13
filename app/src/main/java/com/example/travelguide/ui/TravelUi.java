@@ -674,8 +674,8 @@ public final class TravelUi {
      * the page switch fires, so the morph completes on this page and the
      * REORDER_TO_FRONT state retention in {@link #open} is untouched.
      */
-    public static View tabs(Activity host, Tab active) {
-        FrameLayout dock = new FrameLayout(host);
+    public static TabDock tabs(Activity host, Tab active) {
+        TabDock dock = new TabDock(host);
         dock.setBackground(glass(host, 29));
         dock.setElevation(dp(host, 5));
         dock.setPadding(dp(host, 7), dp(host, 3), dp(host, 7), dp(host, 3));
@@ -692,8 +692,7 @@ public final class TravelUi {
         row.setGravity(Gravity.CENTER_VERTICAL);
         dock.addView(row, new FrameLayout.LayoutParams(-1, -2));
 
-        DockState state = new DockState();
-        state.selected = active.ordinal();
+        dock.selected = active.ordinal();
         List<LinearLayout> items = new ArrayList<>();
         List<Icon> icons = new ArrayList<>();
         for (Tab target : Tab.values()) {
@@ -728,7 +727,7 @@ public final class TravelUi {
             }
             item.addView(icon, new LinearLayout.LayoutParams(dp(host, 30), dp(host, 30)));
             item.setOnClickListener(v -> selectTab(host, target, index, active.ordinal(),
-                state, capsule, items, icons));
+                dock, capsule, items, icons));
             LinearLayout.LayoutParams each = new LinearLayout.LayoutParams(0, -2, 1);
             each.setMargins(dp(host, 4), 0, dp(host, 4), 0);
             row.addView(item, each);
@@ -738,8 +737,8 @@ public final class TravelUi {
         // Keep the capsule glued to the selected tab across first layout,
         // rotation and resize (but never fight a running slide).
         row.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            if (state.slide == null || !state.slide.isRunning()) {
-                positionCapsule(capsule, items, state.selected);
+            if (dock.slide == null || !dock.slide.isRunning()) {
+                positionCapsule(capsule, items, dock.selected);
             }
         });
         return dock;
@@ -761,7 +760,7 @@ public final class TravelUi {
     }
 
     private static void selectTab(Activity host, Tab target, int index, int homeIndex,
-            DockState state, View capsule, List<LinearLayout> items, List<Icon> icons) {
+            TabDock state, View capsule, List<LinearLayout> items, List<Icon> icons) {
         if (index == state.selected) return;
         state.selected = index;
         int generation = ++state.generation;
@@ -769,22 +768,14 @@ public final class TravelUi {
         cancelQuietly(state.slide);
         state.slide = null;
 
-        float liftPx = dp(host, TAB_ICON_LIFT_DP);
         if (!animationsEnabled(host) || capsule.getWidth() == 0) {
-            positionCapsule(capsule, items, index);
-            for (int i = 0; i < icons.size(); i++) {
-                Icon icon = icons.get(i);
-                boolean selected = i == index;
-                icon.setScaleX(selected ? TAB_ICON_SELECTED_SCALE : 1f);
-                icon.setScaleY(selected ? TAB_ICON_SELECTED_SCALE : 1f);
-                icon.setTranslationY(selected ? -liftPx : 0f);
-                icon.setColor(selected ? BLUE : SECONDARY);
-            }
+            settleDock(host, index, state, capsule, items, icons);
             open(host, target);
             scheduleDockReset(host, homeIndex, generation, state, capsule, items, icons);
             return;
         }
 
+        float liftPx = dp(host, TAB_ICON_LIFT_DP);
         float startX = capsule.getTranslationX();
         float targetX = items.get(index).getLeft();
         float startStretch = capsule.getScaleX();
@@ -820,6 +811,13 @@ public final class TravelUi {
             }
         });
         slide.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationCancel(Animator animation) {
+                if (generation != state.generation) return;
+                ++state.generation; // cancel() also sends onAnimationEnd.
+                state.slide = null;
+                settleDock(host, homeIndex, state, capsule, items, icons);
+            }
+
             @Override public void onAnimationEnd(Animator animation) {
                 if (generation != state.generation) return; // superseded tap
                 state.slide = null;
@@ -839,30 +837,41 @@ public final class TravelUi {
      *  this page's own tab; otherwise returning here would show the wrong
      *  tab selected. Skipped if the user already tapped again. */
     private static void scheduleDockReset(Activity host, int homeIndex, int generation,
-            DockState state, View capsule, List<LinearLayout> items, List<Icon> icons) {
+            TabDock state, View capsule, List<LinearLayout> items, List<Icon> icons) {
         capsule.postDelayed(() -> {
             if (state.generation != generation || state.slide != null) return;
-            state.selected = homeIndex;
-            float liftPx = dp(host, TAB_ICON_LIFT_DP);
-            for (int i = 0; i < items.size(); i++) {
-                boolean selected = i == homeIndex;
-                items.get(i).setSelected(selected);
-                Icon icon = icons.get(i);
-                icon.setScaleX(selected ? TAB_ICON_SELECTED_SCALE : 1f);
-                icon.setScaleY(selected ? TAB_ICON_SELECTED_SCALE : 1f);
-                icon.setTranslationY(selected ? -liftPx : 0f);
-                icon.setColor(selected ? BLUE : SECONDARY);
-            }
-            positionCapsule(capsule, items, homeIndex);
+            settleDock(host, homeIndex, state, capsule, items, icons);
         }, TRANSITION_MS + 80);
     }
 
-    private static final class DockState {
-        int selected;
-        int generation;
-        ValueAnimator slide;
+    private static void settleDock(Activity host, int index, TabDock state,
+            View capsule, List<LinearLayout> items, List<Icon> icons) {
+        state.selected = index;
+        float liftPx = dp(host, TAB_ICON_LIFT_DP);
+        for (int i = 0; i < items.size(); i++) {
+            boolean selected = i == index;
+            items.get(i).setSelected(selected);
+            Icon icon = icons.get(i);
+            icon.setScaleX(selected ? TAB_ICON_SELECTED_SCALE : 1f);
+            icon.setScaleY(selected ? TAB_ICON_SELECTED_SCALE : 1f);
+            icon.setTranslationY(selected ? -liftPx : 0f);
+            icon.setColor(selected ? BLUE : SECONDARY);
+        }
+        positionCapsule(capsule, items, index);
     }
 
+    /** The owning page can revoke a tab switch that has not fired yet. */
+    public static final class TabDock extends FrameLayout {
+        private int selected;
+        private int generation;
+        private ValueAnimator slide;
+
+        private TabDock(Activity host) { super(host); }
+
+        public void cancelPendingNavigation() {
+            if (slide != null) slide.cancel();
+        }
+    }
 
     public static void dock(Activity host, LinearLayout root, View tabs) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
