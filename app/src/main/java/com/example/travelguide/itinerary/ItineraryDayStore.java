@@ -183,7 +183,7 @@ final class ItineraryDayStore {
             if (ItineraryDays.parse(payload, current.entry.route) == null) return Result.UNAVAILABLE;
             boolean keeps = restoreSingle
                 ? next.keepsVisitedOnRestore(current.days, current.visited)
-                : next.keepsVisited(current.days, current.visited);
+                : next.keepsEditedVisited(current.days, current.visited);
             if (!keeps) return Result.VISITED;
             if (next.storedJson(current.entry.route) == null) {
                 if (current.stored != null) db.delete(TABLE, "trip_id=?", new String[]{Long.toString(current.entry.id)});

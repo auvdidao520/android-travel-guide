@@ -28,7 +28,7 @@ class RestoreSingleVisitedRecheck(unittest.TestCase):
         self.assertIn('keepsVisitedOnRestore(current.days, current.visited)',
                       save,
                       'strict restore guard against fresh visited marks (#832)')
-        self.assertIn('next.keepsVisited(current.days, current.visited)', save,
+        self.assertIn('next.keepsEditedVisited(current.days, current.visited)', save,
                       'manual drafts keep the generic guard (#712)')
 
     def test_activity_marks_only_the_restore_choice(self):

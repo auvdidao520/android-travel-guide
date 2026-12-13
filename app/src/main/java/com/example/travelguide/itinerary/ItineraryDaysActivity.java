@@ -29,6 +29,7 @@ import java.util.concurrent.Executors;
 public final class ItineraryDaysActivity extends Activity {
     private static final String TRIP = "day_trip";
     private static final String BEFORE = "previous_days", DRAFT = "draft_days", ROUTE = "previous_route";
+    private static final String DRAFT_ORIGINS = "draft_day_origins";
     private static final String EDIT = "day_edit_draft";
     private static final String PICKER_DATE = "day_edit_picker_date";
     private static final String STATE_SELECTED_DAY = "selected_day";
@@ -181,7 +182,7 @@ public final class ItineraryDaysActivity extends Activity {
                 }
                 pendingRestore = null;
                 original = state;
-                draft = state.days;
+                draft = state.days.beginEdit(state.entry.route);
                 boolean identity = restored != null
                     && Objects.equals(state.stored, restored.getString(BEFORE))
                     && state.entry.routeJson.equals(restored.getString(ROUTE));
@@ -189,10 +190,14 @@ public final class ItineraryDaysActivity extends Activity {
                     || restored.getString(DRAFT) == null;
                 if (identity) {
                     ItineraryDays recovered = ItineraryDays.parse(restored.getString(DRAFT), state.entry.route);
-                    if (recovered != null && recovered.keepsVisited(state.days, state.visited)) {
-                        draft = recovered;
-                        draftRecovered = true;
-                        restoreSingle = restored.getBoolean(RESTORE_SINGLE);
+                    if (recovered != null) {
+                        recovered = recovered.withEditOrigins(state.entry.route,
+                            restored.getIntArray(DRAFT_ORIGINS), state.days.days.size());
+                        if (recovered.keepsEditedVisited(state.days, state.visited)) {
+                            draft = recovered;
+                            draftRecovered = true;
+                            restoreSingle = restored.getBoolean(RESTORE_SINGLE);
+                        }
                     }
                 }
                 // Reopen the unconfirmed edit form exactly as left
@@ -338,7 +343,7 @@ public final class ItineraryDaysActivity extends Activity {
             }
             addCard(card);
         }
-        ItineraryDays single = ItineraryDays.initial(original.entry.route);
+        ItineraryDays single = original.days.originalSingleDraft(original.entry.route);
         // Restore is a one-jump merge with no emptying step, so
         // it uses the strict guard (#712), not the draft one.
         if (!draft.json().equals(single.json())
@@ -514,7 +519,7 @@ public final class ItineraryDaysActivity extends Activity {
     private boolean change(ItineraryDays next, boolean restore) {
         boolean keeps = restore
             ? next.keepsVisitedOnRestore(original.days, original.visited)
-            : next.keepsVisited(original.days, original.visited);
+            : next.keepsEditedVisited(original.days, original.visited);
         if (busy || !keeps) {
             status.setText("不能移动已到访的站点，也不能改它所属的日期。");
             return false;
@@ -579,11 +584,10 @@ public final class ItineraryDaysActivity extends Activity {
                 }
                 SAVE_MAILBOX.settle(id);
                 busy = false;
-                if (reloaded != null) { original = reloaded; draft = reloaded.days; }
-                else if (committedUnread) {
-                    original = ItineraryDayStore.committed(before, next);
-                    draft = next;
-                }
+                if (reloaded != null) original = reloaded;
+                else if (committedUnread) original = ItineraryDayStore.committed(before, next);
+                if (reloaded != null || committedUnread)
+                    draft = original.days.beginEdit(original.entry.route);
                 saveNotice = message;
                 render();
             });
@@ -615,6 +619,7 @@ public final class ItineraryDaysActivity extends Activity {
             // since committed, so advance to that layout instead
             // of inviting a stale-token re-save.
             original = ItineraryDayStore.committed(original, draft);
+            draft = original.days.beginEdit(original.entry.route);
         }
         saveNotice = outcome.message;
         render();
@@ -649,6 +654,8 @@ public final class ItineraryDaysActivity extends Activity {
                 String value = pendingRestore.getString(key);
                 if (value != null) out.putString(key, value);
             }
+            if (pendingRestore.containsKey(DRAFT_ORIGINS))
+                out.putIntArray(DRAFT_ORIGINS, pendingRestore.getIntArray(DRAFT_ORIGINS));
             if (pendingRestore.containsKey(PICKER_DATE))
                 out.putLong(PICKER_DATE, pendingRestore.getLong(PICKER_DATE));
             if (pendingRestore.getBoolean(RESTORE_SINGLE))
@@ -656,8 +663,11 @@ public final class ItineraryDaysActivity extends Activity {
         } else if (dirty() || pendingEdit != null) {
             out.putString(BEFORE, original.stored);
             out.putString(ROUTE, original.entry.routeJson);
-            if (dirty()) out.putString(DRAFT, draft.json());
-            if (dirty()) out.putBoolean(RESTORE_SINGLE, restoreSingle);
+            if (dirty()) {
+                out.putString(DRAFT, draft.json());
+                out.putIntArray(DRAFT_ORIGINS, draft.editOrigins());
+                out.putBoolean(RESTORE_SINGLE, restoreSingle);
+            }
             if (pendingEdit != null) out.putString(EDIT, pendingEdit.encode());
             // Calendar still open (#452): save its tentative
             // selection as-is; it is not the form's date yet.
