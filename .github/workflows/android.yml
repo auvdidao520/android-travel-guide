@@ -899,5 +899,7 @@ jobs:
         run: python3 tests/test_avatar_replace_commit_verified.py
       - name: Check legacy text planner accepts newline preference
         run: python3 tests/test_legacy_text_planner_newline_preference.py
+      - name: Check saved pin selection survives missing marker (#794)
+        run: python3 tests/test_travel_pin_selected_before_drawn.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
