@@ -466,6 +466,32 @@ test('a started notice for a different task than the artifact degrades without r
   assert.equal(calls, 0);
 });
 
+test('a created notice for a different task than the artifact degrades and frees the slot (#829)', async (t) => {
+  let calls = 0;
+  const s = await scenario(t, { roadLookup() { calls++; return null; } });
+  const authorization = key(), next = key();
+  await expect(s.start(authorization, roadRequest, undefined, optIn), 202, waiting);
+  const [event] = s.events;
+  const done = await s.complete(event, { proposal: proposedRoute });
+  assert.equal(done.received.ok, true);
+  await expect(s.status(authorization), 202, waiting);
+  // Only the created state arrives, but it already binds this receipt
+  // to t2: the artifact (t1) can never be authorized by a later
+  // started notice, so waiting out the deadline just blocks the slot.
+  const created = await s.bridge.handle(envelope('action', {
+    name: TRIP_PROGRESS_ACTION,
+    input: { message_id: event.message.id, revision: event.data.travel_plan_v1.revision,
+      task_id: 't2', state: 'created' },
+  }));
+  assert.equal(created.ok, true);
+  const degraded = { draft: { ...done.draft,
+    legs: done.draft.legs.map((leg) => ({ ...leg, status: 'unavailable' })) } };
+  await expect(finished(s, authorization), 200, degraded);
+  assert.equal(calls, 0);
+  // The dispatch slot is free for the next order at once.
+  await expect(s.start(next, roadRequest, undefined, optIn), 202, waiting);
+});
+
 test('cancelling while a draft waits for its started notice frees the slot, no roads run (#362)', async (t) => {
   let calls = 0;
   const s = await scenario(t, { roadLookup() { calls++; return null; } });
