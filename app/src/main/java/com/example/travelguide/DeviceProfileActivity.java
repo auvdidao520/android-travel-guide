@@ -79,6 +79,14 @@ public final class DeviceProfileActivity extends Activity {
     // supersedes an earlier async outcome not yet delivered.
     private boolean resumed;
     private final ProfileLaunchGate pendingLaunches = new ProfileLaunchGate();
+    // The saved-map launch still being read/deferred (#838): a
+    // note's 在地图上查看 already closed the note, so rotating
+    // during the read must not lose the jump. Saved only while it
+    // is the latest, undelivered claim; the recreated page
+    // re-reads and opens it once on resume.
+    private String pendingPinId;
+    private long pendingPinClaim;
+    private String restoredPinId;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -86,6 +94,7 @@ public final class DeviceProfileActivity extends Activity {
         String[] expanded = ProfilePreview.restoreExpanded(
             state == null ? null : state.getStringArray("expandedIds"));
         System.arraycopy(expanded, 0, expandedIds, 0, expandedIds.length);
+        restoredPinId = state == null ? null : state.getString("pendingPinId");
         LinearLayout root = TravelUi.column(this);
         TravelUi.inset(this, root);
         LinearLayout body = TravelUi.column(this);
@@ -108,6 +117,12 @@ public final class DeviceProfileActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putStringArray("expandedIds", expandedIds.clone());
+        if (pendingPinId != null
+                && pendingLaunches.isLatestLaunch(pendingPinClaim)
+                && savedMapGate.inFlight(pendingPinId))
+            out.putString("pendingPinId", pendingPinId);
+        else if (restoredPinId != null)
+            out.putString("pendingPinId", restoredPinId);
     }
 
     @Override protected void onResume() {
@@ -117,6 +132,11 @@ public final class DeviceProfileActivity extends Activity {
         refreshProfile();
         Runnable pending = pendingLaunches.takePendingLaunch();
         if (pending != null) pending.run();
+        if (restoredPinId != null) {
+            String restoredPin = restoredPinId;
+            restoredPinId = null;
+            openSavedOnMap(restoredPin);
+        }
     }
 
     @Override protected void onPause() {
@@ -529,6 +549,10 @@ public final class DeviceProfileActivity extends Activity {
 
     private void openSavedOnMap(String id) {
         long claim = savedMapGate.beginLaunch(id, pendingLaunches);
+        // Record the undelivered launch for recreation (#838),
+        // including a re-tap that reselects the in-flight read.
+        pendingPinId = id;
+        pendingPinClaim = claim == 0 ? savedMapGate.claimOf(id) : claim;
         if (claim == 0) return; // Already reading this place (#481, #784).
         try {
             links.execute(() -> {
@@ -543,6 +567,8 @@ public final class DeviceProfileActivity extends Activity {
                     ProfilePreview.savedMapOutcome(readFailed, target != null);
                 runOnUiThread(() -> {
                     Runnable deliver = () -> {
+                        if (id != null && id.equals(pendingPinId))
+                            pendingPinId = null;
                         savedMapGate.finish(id);
                         if (isFinishing() || isDestroyed()) return;
                         if (outcome == ProfilePreview.SavedMapOutcome.OPEN) startActivity(target);
@@ -568,6 +594,7 @@ public final class DeviceProfileActivity extends Activity {
                 });
             });
         } catch (RuntimeException rejected) {
+            if (id != null && id.equals(pendingPinId)) pendingPinId = null;
             savedMapGate.finish(id);
             throw rejected;
         }
