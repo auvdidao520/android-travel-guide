@@ -418,14 +418,14 @@ public final class PlacesActivity extends Activity {
         runSearch(pageState.committedCity, pageState.committedKeyword, category, recordHistory);
     }
 
-    private void runSearch(String wantedCity, String words,
+    private void runSearch(String rawCity, String rawWords,
                            PoiSearch.Category wantedCategory, boolean recordHistory) {
         // A committed query restored from saved state may still
         // carry full-width blank (#717): normalise here too, so an
         // all-blank city is rejected below and a blank keyword
         // searches by category without a history entry.
-        wantedCity = wantedCity.strip();
-        words = words.strip();
+        final String wantedCity = rawCity.strip();
+        final String words = rawWords.strip();
         selectScreen(false);
         int token = newRevision();
         if (suggestions != null) suggestions.setVisibility(View.GONE);
