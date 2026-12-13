@@ -325,6 +325,16 @@ public final class ItineraryActivity extends Activity {
                 saveOperationId = state.getString(SAVE_OPERATION);
             }
             composer.setText(state.getString(DRAFT, ""));
+            // Process death dropped the in-process map preview
+            // while this session's confirmed draft survived in
+            // saved state (#726): republish its stops so the
+            // travel map shows the same draft, stops-only with
+            // the roads honestly marked unrestored. Rotation in
+            // the same process keeps the drawn roads instead
+            // (restoreConfirmed no-ops then). No new draft
+            // request is sent either way.
+            if (plannedRoute != null && draftRevision != null)
+                TripMapPreview.restoreConfirmed(plannedRoute, draftRevision);
         }
         Object retained = getLastNonConfigurationInstance();
         boolean resumingReceipt = retained instanceof AsyncMapDraft && lastRequest != null
