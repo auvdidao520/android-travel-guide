@@ -132,10 +132,47 @@ public final class ProfilePreview {
     public static Row history(long id, String title, String dateLabel, boolean demo,
                               String snapshot, String preferences, boolean routeEdited,
                               List<String> currentStops) {
+        return history(id, title, dateLabel, demo, snapshot, preferences,
+            routeEdited, currentStops, List.of(), List.of(), Boolean.FALSE);
+    }
+
+    /**
+     * With a saved day layout (#805) the expanded preview groups
+     * stops by day -- the current arrangement -- and labels the
+     * snapshot as the original plan, instead of calling the
+     * pre-layout stop order the current route. A scheduled trip
+     * whose layout could not be read keeps the original chain
+     * labelled as the original order. Title and snapshot text are
+     * never rewritten.
+     */
+    public static Row history(long id, String title, String dateLabel, boolean demo,
+                              String snapshot, String preferences, boolean routeEdited,
+                              List<String> currentStops,
+                              List<String> dayLabels,
+                              List<List<String>> dayStopNames,
+                              Boolean scheduled) {
         String summary = dateLabel + (demo ? " · 本地示例" : "");
         String currentTitle = fallback(title, "未命名行程").replace(" · ", " → ");
         String detail = text(snapshot);
-        if (routeEdited) {
+        boolean grouped = dayLabels != null && dayStopNames != null
+            && !dayLabels.isEmpty() && dayLabels.size() == dayStopNames.size();
+        if (grouped) {
+            StringBuilder groups = new StringBuilder("当前分天安排：");
+            for (int i = 0; i < dayLabels.size(); i++) {
+                List<String> day = dayStopNames.get(i);
+                groups.append("\n").append(dayLabels.get(i)).append("：")
+                    .append(day == null || day.isEmpty()
+                        ? "（无站点）" : String.join(" → ", day));
+            }
+            detail = groups + "\n\n原始安排（"
+                + (routeEdited ? "不随手动编辑与分天调整更新" : "分天调整前的计划")
+                + "，以上方分天分组为准）：\n" + detail;
+        } else if (Boolean.TRUE.equals(scheduled)
+                && currentStops != null && !currentStops.isEmpty()) {
+            detail = "原始顺序（分天安排暂时无法读取）："
+                + String.join(" → ", currentStops)
+                + "\n\n原始安排：\n" + detail;
+        } else if (routeEdited) {
             // The route was updated by a history edit but the snapshot
             // is still the original plan (#253): show the current stops
             // first and label the snapshot as the original arrangement,
