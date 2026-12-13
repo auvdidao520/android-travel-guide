@@ -256,9 +256,17 @@ public final class AccountStore extends SQLiteOpenHelper {
         return account;
     }
 
-    public void logout(long expectedAccountId) {
-        getWritableDatabase().delete("active_session", "slot=1 AND account_id=?",
+    public void logout(long expectedAccountId) throws AccountException {
+        int count = getWritableDatabase().delete("active_session",
+                "slot=1 AND account_id=?",
                 new String[]{Long.toString(expectedAccountId)});
+        // A stale page bound to an account that is no longer the
+        // active session deletes nothing (#718): refuse instead of
+        // reporting success while the current account stays signed
+        // in. The other account's session is never touched.
+        if (count != 1) {
+            throw new AccountException("当前登录账号已变化，本次未退出登录。");
+        }
     }
 
     public Account updateNickname(long expectedAccountId, String rawNickname) throws AccountException {
