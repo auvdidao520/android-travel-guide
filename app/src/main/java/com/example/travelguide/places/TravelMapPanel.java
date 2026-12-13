@@ -1028,13 +1028,19 @@ public final class TravelMapPanel extends FrameLayout {
     }
 
     private void focusPin(Place place) {
+        // Record the selection even when this pin's marker has not
+        // drawn yet (#794): the camera and detail already move to
+        // it, so a later redraw must highlight this pin, not the
+        // previously selected one. selectPin resets the old marker
+        // and tolerates the missing new one; renderMarkers applies
+        // the selected icon when the marker finally draws.
+        if (place.hasCoordinates()) selectPin(place.id);
         if (ready && mapView != null && place.hasCoordinates()) {
             try {
                 mapView.getMap().animateCamera(CameraUpdateFactory.newLatLngZoom(coordinates(place), 16f));
                 tripCamera.userMovedCamera();
                 Marker marker = markers.get(place.id);
                 if (marker != null) {
-                    selectPin(place.id);
                     marker.showInfoWindow();
                     return;
                 }
