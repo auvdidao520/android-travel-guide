@@ -389,8 +389,11 @@ public final class PlacesActivity extends Activity {
 
     /** User-triggered search: the box text is confirmed and committed. */
     private void search() {
-        String wantedCity = city.getText().toString().trim();
-        String words = keyword.getText().toString().trim();
+        // strip(), not trim(): a city/keyword of only full-width
+        // spaces (U+3000) is invisible blank and must take the same
+        // path as ASCII blank (#717, as in #683).
+        String wantedCity = city.getText().toString().strip();
+        String words = keyword.getText().toString().strip();
         pageState.commit(wantedCity, words, category.name());
         runSearch(wantedCity, words, category, true);
     }
@@ -417,6 +420,12 @@ public final class PlacesActivity extends Activity {
 
     private void runSearch(String wantedCity, String words,
                            PoiSearch.Category wantedCategory, boolean recordHistory) {
+        // A committed query restored from saved state may still
+        // carry full-width blank (#717): normalise here too, so an
+        // all-blank city is rejected below and a blank keyword
+        // searches by category without a history entry.
+        wantedCity = wantedCity.strip();
+        words = words.strip();
         selectScreen(false);
         int token = newRevision();
         if (suggestions != null) suggestions.setVisibility(View.GONE);
@@ -903,14 +912,14 @@ public final class PlacesActivity extends Activity {
         List<String> history = new ArrayList<>();
         if (raw != null) {
             for (String word : raw.split("\n")) {
-                if (!word.trim().isEmpty() && history.size() < 8) history.add(word);
+                if (!word.strip().isEmpty() && history.size() < 8) history.add(word.strip());
             }
         }
         return history;
     }
 
     private void recordSearch(String word) {
-        String clean = word.replace("\n", " ").trim();
+        String clean = word.replace("\n", " ").strip();
         if (clean.isEmpty()) return;
         List<String> history = readSearchHistory();
         history.remove(clean);
