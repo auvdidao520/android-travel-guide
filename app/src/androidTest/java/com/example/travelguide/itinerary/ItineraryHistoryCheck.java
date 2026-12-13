@@ -287,6 +287,8 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             SystemClock.sleep(300);
             int parkedY = scroll.getScrollY();
             require(parkedY > 0, "history list scrolled before leaving");
+            String visibleBefore = firstVisibleSeededTitle(page, scroll, prefix);
+            require(visibleBefore != null, "a seeded record is visible before leaving");
             cover = startActivitySync(new Intent(context, AccountActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             waitFor(cover, v -> "返回".equals(String.valueOf(v.getContentDescription())),
@@ -308,8 +310,16 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     && ((TextView) v).getText().toString().contains(newest)) != null,
                 "returning keeps the first page too");
             SystemClock.sleep(300);
-            require(Math.abs(scroll.getScrollY() - parkedY) <= 2,
-                "returning keeps the scroll position: parked=" + parkedY
+            // #729: the trip saved while away sits above the visible
+            // record, so keeping that record in view moves the pixel
+            // offset down by the inserted card instead of keeping the
+            // old coordinate (which would show a different record).
+            String visibleAfter = firstVisibleSeededTitle(page, scroll, prefix);
+            require(visibleBefore.equals(visibleAfter),
+                "returning keeps the visible record: before=" + visibleBefore
+                    + " after=" + visibleAfter);
+            require(scroll.getScrollY() > parkedY,
+                "insert above shifts the offset: parked=" + parkedY
                     + " now=" + scroll.getScrollY());
         } finally {
             if (cover != null) {
@@ -688,6 +698,48 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             }
             return id;
         }
+    }
+
+    /**
+     * Title of the first seeded record (partly) visible in the
+     * history list, by content position: the seeded card titles are
+     * exactly {@code prefix} plus two digits.
+     */
+    private String firstVisibleSeededTitle(Activity activity, ScrollView scroll,
+            String prefix) {
+        AtomicReference<String> result = new AtomicReference<>();
+        runOnMainSync(() -> {
+            int[] scrollAt = new int[2];
+            scroll.getLocationOnScreen(scrollAt);
+            String best = null;
+            int bestTop = Integer.MAX_VALUE;
+            java.util.ArrayDeque<View> stack = new java.util.ArrayDeque<>();
+            stack.push(activity.getWindow().getDecorView());
+            while (!stack.isEmpty()) {
+                View view = stack.pop();
+                if (view.getVisibility() != View.VISIBLE) continue;
+                if (view instanceof TextView) {
+                    String text = ((TextView) view).getText().toString();
+                    if (text.startsWith(prefix) && text.length() == prefix.length() + 2) {
+                        int[] at = new int[2];
+                        view.getLocationOnScreen(at);
+                        int top = at[1] - scrollAt[1] + scroll.getScrollY();
+                        if (top + view.getHeight() > scroll.getScrollY()
+                                && top < bestTop) {
+                            bestTop = top;
+                            best = text;
+                        }
+                    }
+                }
+                if (view instanceof ViewGroup) {
+                    ViewGroup group = (ViewGroup) view;
+                    for (int i = 0; i < group.getChildCount(); i++)
+                        stack.push(group.getChildAt(i));
+                }
+            }
+            result.set(best);
+        });
+        return result.get();
     }
 
     private View waitFor(Activity activity, Predicate<View> match, String label) {
