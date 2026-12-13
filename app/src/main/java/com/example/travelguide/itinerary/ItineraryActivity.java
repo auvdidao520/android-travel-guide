@@ -709,7 +709,12 @@ public final class ItineraryActivity extends Activity {
             plannedRoute = route;
             draftRevision = revision;
             error = failure;
-            if (failure != null && composer.length() == 0) composer.setText(text);
+            // A newer draft typed while waiting wins over restoring
+            // the failed preference (#757); blank-only input is not
+            // a draft, so the preference still comes back for retry.
+            if (failure != null
+                    && PlannerInput.normalize(composer.getText().toString()).isEmpty())
+                composer.setText(text);
             showBottom();
             if (completedDraft != null) {
                 TripMapPreview.publish(completedDraft);
@@ -933,9 +938,13 @@ public final class ItineraryActivity extends Activity {
             status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             if (loading) progressLabel = status;
             plan.addView(status);
-            if (error != null && composer.length() > 0) {
-                add(plan, label("你的偏好还在输入框里。", 13, MUTED, false), 5);
-            }
+            // The hint follows what the composer actually holds
+            // (#757): a different draft typed while waiting is not
+            // the failed preference, and must not be presented as
+            // the retry text.
+            String hint = error == null ? null
+                : PlannerInput.failureHint(composer.getText().toString(), lastRequest);
+            if (hint != null) add(plan, label(hint, 13, MUTED, false), 5);
             replies.addView(plan, planSpace);
             String planState = loading ? "loading:" + lastRequest
                 : "error:" + lastRequest + ":" + error;
