@@ -427,6 +427,8 @@ jobs:
         run: python3 tests/test_pin_save_rotation.py
       - name: Check pin import keeps the user panel state
         run: python3 tests/test_pin_import_panel_state.py
+      - name: Check expanded pins do not overlap search in low windows
+        run: python3 tests/test_map_pin_toggle_compact_overlap.py
       - name: Check place detail save outcome reaches the list page
         run: |
           classes="$(mktemp -d)"
@@ -921,7 +923,11 @@ jobs:
         run: python3 tests/test_legacy_text_planner_newline_preference.py
       - name: Check uncertain submit honours gateway Retry-After
         run: python3 tests/test_submit_503_retry_after.py
+      - name: Check legacy wait is never shortened by a stale reply
+        run: python3 tests/test_legacy_wait_not_shortened.py
       - name: Check collapsed sheet keeps its handle on stage
         run: python3 tests/test_sheet_collapse_keeps_handle.py
+      - name: Check saved pin selection survives missing marker (#794)
+        run: python3 tests/test_travel_pin_selected_before_drawn.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
