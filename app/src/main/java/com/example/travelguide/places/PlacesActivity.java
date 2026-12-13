@@ -65,6 +65,8 @@ public final class PlacesActivity extends Activity {
     private static final String STATE_LIST_ANCHOR_ID = "places_list_anchor_id";
     private static final String STATE_LIST_ANCHOR_INDEX = "places_list_anchor_index";
     private static final String STATE_LIST_ANCHOR_OFFSET = "places_list_anchor_offset";
+    private record SearchResults(List<Place> places, String title) {}
+    private SearchResults completedSearch;
     private Future<?> query;
     private Future<?> photoQuery;
     private boolean saved;
@@ -182,7 +184,7 @@ public final class PlacesActivity extends Activity {
         heroContent.addView(titleRow);
         LinearLayout nav = row();
         nav.setPadding(dp(4), dp(4), dp(4), dp(4));
-        searchButton = action("地点搜索", this::search);
+        searchButton = action("地点搜索", this::showSearch);
         savedButton = action("我的地图标记点", () -> {
             // A user switch to the saved list starts at its top;
             // only the recreation reload restores the anchor (#701).
@@ -418,6 +420,19 @@ public final class PlacesActivity extends Activity {
         button.setMinHeight(dp(42));
     }
 
+    /** Tab navigation never submits the draft or changes recent searches. */
+    private void showSearch() {
+        listAnchor = PlacesListAnchor.none();
+        SearchResults previous = completedSearch;
+        if (previous == null || !AmapGate.hasConfiguredKey(this) || !sdkConsent()) {
+            // Cold entry from saved marks, or the confirmed search never settled.
+            searchCommitted(false);
+            return;
+        }
+        selectScreen(false);
+        render(previous.places(), previous.title(), newRevision());
+    }
+
     /** User-triggered search: the box text is confirmed and committed. */
     private void search() {
         // A fresh user search starts at its own top; the browsing
@@ -433,8 +448,8 @@ public final class PlacesActivity extends Activity {
     }
 
     /**
-     * Re-run the committed query only: recreation reload, consent
-     * agreement, and failure retry all resume the last submitted
+     * Run the committed query only: tab return without results, recreation,
+     * consent and failure retry all resume the last submitted
      * search. The draft in the boxes is neither submitted nor written
      * to recent searches. Category selection always searches
      * immediately, so it is never a draft; align the selected tab with
@@ -460,6 +475,7 @@ public final class PlacesActivity extends Activity {
         // searches by category without a history entry.
         final String wantedCity = rawCity.strip();
         final String words = rawWords.strip();
+        completedSearch = null;
         selectScreen(false);
         int token = newRevision();
         if (suggestions != null) suggestions.setVisibility(View.GONE);
@@ -490,7 +506,11 @@ public final class PlacesActivity extends Activity {
         query = work.submitSearch(() -> {
             try {
                 List<Place> places = PoiSearch.live(getApplicationContext(), wantedCategory, wantedCity, words);
-                deliver(token, () -> render(places, "高德搜索：" + wantedCity + " · " + wantedCategory.label, token));
+                deliver(token, () -> {
+                    String title = "高德搜索：" + wantedCity + " · " + wantedCategory.label;
+                    completedSearch = new SearchResults(List.copyOf(places), title);
+                    render(places, title, token);
+                });
             } catch (com.amap.api.services.core.AMapException error) {
                 deliver(token, () -> searchFailed("高德搜索失败（错误码 " + error.getErrorCode() + "）。", token));
             } catch (Exception | LinkageError error) {
@@ -579,7 +599,7 @@ public final class PlacesActivity extends Activity {
             // Glass empty state; original message kept, with one way forward.
             LinearLayout empty = saved
                 ? GlassDetails.emptyCard(this, "西湖",
-                    "还没有标记点，可从地点详情保存。", "去搜索地点", v -> search())
+                    "还没有标记点，可从地点详情保存。", "去搜索地点", v -> showSearch())
                 : GlassDetails.emptyCard(this, pageState.committedKeyword,
                     "没有匹配地点。", "换个关键词", v -> keyword.requestFocus());
             results.addView(empty, cardParams());

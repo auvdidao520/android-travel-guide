@@ -17,6 +17,16 @@ class SearchHistoryValidation(unittest.TestCase):
         self.assertGreater(record, body.index('hasConfiguredKey'))
         self.assertLess(record, body.index('submitSearch'))
 
+    def test_search_navigation_cannot_submit_current_form(self):
+        # #854: both ways out of saved marks are navigation, not submit.
+        self.assertIn('action("地点搜索", this::showSearch)', PLACES)
+        self.assertIn('"去搜索地点", v -> showSearch()', PLACES)
+        self.assertIn('action("搜索当前分类", this::search)', PLACES)
+        body = re.search(r'private void showSearch\(\) \{.*?\n    }', PLACES, re.S).group(0)
+        self.assertIn('searchCommitted(false)', body)
+        self.assertIn('render(previous.places(), previous.title(), newRevision())', body)
+        self.assertNotRegex(body, r'getText\(|recordSearch\(|\bsearch\(')
+
     def test_consent_dispatch_records_but_restore_and_retry_do_not(self):
         # Issue #429: the first search actually sent after the user
         # taps 同意并搜索 was dispatched through the no-record
