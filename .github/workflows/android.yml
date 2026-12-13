@@ -83,6 +83,8 @@ jobs:
         run: python3 tests/test_async_retry_draft.py
       - name: Check failure hint names a newer composer draft as new
         run: python3 tests/test_failure_hint_new_draft.py
+      - name: Check stopped plan gets no retry hint
+        run: python3 tests/test_stopped_plan_no_retry_hint.py
       - name: Check oversized chunked 202 keeps its status
         run: python3 tests/test_legacy_receipt_oversized_202.py
       - name: Check edit-trip returns to existing chat
@@ -681,6 +683,14 @@ jobs:
           java -cp "$classes" com.example.travelguide.notes.NoteListAnchorHostTest
       - name: Check note list anchor wiring
         run: python3 tests/test_note_list_anchor.py
+      - name: Check note editor selection survives rotation
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/notes/EditorSelection.java \
+            tests/EditorSelectionHostTest.java
+          java -cp "$classes" com.example.travelguide.notes.EditorSelectionHostTest
+          python3 tests/test_note_editor_selection_rotation.py
       - name: Check note pin read failure keeps retryable entry
         run: python3 tests/test_note_pin_load_failure.py
       - name: Check pin retry cannot strand a submitted note save
@@ -811,6 +821,7 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PinLabels.java \
             tests/PinLabelsHostTest.java
           java -cp "$classes" com.example.travelguide.places.PinLabelsHostTest
+          python3 tests/test_planner_pin_note_label.py
       - name: Check late notebook launch waits for profile page
         run: python3 tests/test_profile_notes_deferred.py
       - name: Check different note supersedes earlier notebook launch
@@ -865,6 +876,14 @@ jobs:
         run: python3 tests/test_nickname_save_refresh_failure_draft.py
       - name: Check full-width blank nickname follows blank rule
         run: python3 tests/test_nickname_fullwidth_blank.py
+      - name: Check saved opening hours keep weekly table or query date
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/OpeningHours.java \
+            tests/OpeningHoursHostTest.java
+          java -cp "$classes" com.example.travelguide.places.OpeningHoursHostTest
+          python3 tests/test_opening_hours_freshness.py
       - name: Check place photo respects EXIF orientation
         run: python3 tests/test_place_photo_exif_orientation.py
       - name: Check notes browsing position survives rotation
@@ -885,6 +904,7 @@ jobs:
             tests/PlacesListAnchorHostTest.java
           java -cp "$classes" com.example.travelguide.places.PlacesListAnchorHostTest
           python3 tests/test_places_list_browsing_anchor_rotation.py
+          python3 tests/test_places_compact_height_results.py
       - name: Check day date picker reseeds past system year cap
         run: python3 tests/test_day_date_picker_reseed.py
       - name: Check note photo preview survives rotation
@@ -899,6 +919,8 @@ jobs:
         run: python3 tests/test_avatar_replace_commit_verified.py
       - name: Check legacy text planner accepts newline preference
         run: python3 tests/test_legacy_text_planner_newline_preference.py
+      - name: Check collapsed sheet keeps its handle on stage
+        run: python3 tests/test_sheet_collapse_keeps_handle.py
       - name: Check history refresh keeps expanded page (#806)
         run: python3 tests/test_history_refresh_keeps_expanded.py
       - name: Build and lint
