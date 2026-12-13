@@ -242,7 +242,15 @@ public final class ItineraryHistoryActivity extends Activity {
         super.onPause();
     }
 
-    private void refresh() {
+    private void refresh() { refresh(false); }
+
+    /**
+     * @param expandedRetry this refresh already re-read from the
+     * expanded boundary after a stale-boundary result (#806); its
+     * result renders as-is, so a genuinely deleted oldest trip
+     * still drops out instead of looping.
+     */
+    private void refresh(boolean expandedRetry) {
         // Anchor on the oldest trip already loaded (first page plus any
         // older pages) so returning from a detail page re-reads that whole
         // interval instead of only the newest page (#149). Nothing loaded
@@ -317,6 +325,20 @@ public final class ItineraryHistoryActivity extends Activity {
                         // over it and falling back to page one.
                         refreshFailed = true;
                         render(shown, empty, shownOlder);
+                        return;
+                    }
+                    // This refresh queued with the boundary from
+                    // before a load-older page landed (#806): its
+                    // result no longer contains the oldest trip
+                    // now shown, so rendering it would take the
+                    // just-appended page back. Keep the shown list
+                    // and re-read once from the expanded boundary;
+                    // the retry reflects real deletions too.
+                    if (!expandedRetry && display != null && !display.isEmpty()
+                            && shown != null && !shown.isEmpty()
+                            && display.stream().noneMatch(entry -> entry.id
+                                == shown.get(shown.size() - 1).id)) {
+                        refresh(true);
                         return;
                     }
                     refreshFailed = false;
