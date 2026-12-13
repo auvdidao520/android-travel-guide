@@ -82,6 +82,14 @@ public final class TravelNotesActivity extends Activity {
     private ScrollView scroll;
     private EditText titleField;
     private EditText bodyField;
+    // Editor selection/focus/scroll captured at save time (#822),
+    // re-applied once to the rebuilt editor after recreation and
+    // then consumed, so later in-place redraws never jump back.
+    private boolean pendingEditorRestore;
+    private int restoredTitleSelectionStart, restoredTitleSelectionEnd;
+    private int restoredBodySelectionStart, restoredBodySelectionEnd;
+    private String restoredFocusedField;
+    private int restoredEditorScrollY;
     private TextView primaryAction;
     private View newNoteFab;
     private Draft draft;
@@ -240,6 +248,20 @@ public final class TravelNotesActivity extends Activity {
         Bundle savedDraft = savedState == null ? null : savedState.getBundle("editor");
         if (savedDraft != null) {
             draft = Draft.restore(savedDraft);
+            if (savedState.containsKey("editorScrollY")) {
+                pendingEditorRestore = true;
+                restoredTitleSelectionStart =
+                    savedState.getInt("editorTitleSelectionStart");
+                restoredTitleSelectionEnd =
+                    savedState.getInt("editorTitleSelectionEnd");
+                restoredBodySelectionStart =
+                    savedState.getInt("editorBodySelectionStart");
+                restoredBodySelectionEnd =
+                    savedState.getInt("editorBodySelectionEnd");
+                restoredFocusedField =
+                    savedState.getString("editorFocusedField");
+                restoredEditorScrollY = savedState.getInt("editorScrollY");
+            }
             drawEditor();
         } else if (savedState == null && getIntent().getBooleanExtra(EXTRA_OPEN_NEW, false)) {
             startDraft(pinOrNull(getIntent().getStringExtra(EXTRA_PIN_ID),
@@ -418,6 +440,23 @@ public final class TravelNotesActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         syncFields();
         if (draft != null) out.putBundle("editor", draft.snapshot());
+        // The draft text alone rebuilt the editor at the top with
+        // no selection or focus (#822): carry where the user was
+        // editing and reading, for the same draft only.
+        if (draft != null && titleField != null && bodyField != null) {
+            out.putInt("editorTitleSelectionStart",
+                titleField.getSelectionStart());
+            out.putInt("editorTitleSelectionEnd",
+                titleField.getSelectionEnd());
+            out.putInt("editorBodySelectionStart",
+                bodyField.getSelectionStart());
+            out.putInt("editorBodySelectionEnd",
+                bodyField.getSelectionEnd());
+            out.putString("editorFocusedField",
+                bodyField.hasFocus() ? "body"
+                    : titleField.hasFocus() ? "title" : null);
+            out.putInt("editorScrollY", scroll.getScrollY());
+        }
         // A full-photo preview loading or showing survives rotation
         // (#704): persist only its photo id; the recreated page
         // reopens it if the photo is still in the restored draft.
@@ -848,10 +887,34 @@ public final class TravelNotesActivity extends Activity {
         }
         // Do not launch the keyboard until the user chooses a field.
         content.setFocusableInTouchMode(true);
-        if (!titleField.hasFocus() && !bodyField.hasFocus()) content.requestFocus();
+        if (pendingEditorRestore) {
+            // Recreation of the same draft (#822): put the selection
+            // (clamped to the restored text), the editing focus and
+            // the reading position back where the user left them,
+            // once -- later redraws of this instance must not jump.
+            pendingEditorRestore = false;
+            int[] titleSelection = EditorSelection.clamp(
+                restoredTitleSelectionStart, restoredTitleSelectionEnd,
+                titleField.getText().length());
+            titleField.setSelection(titleSelection[0], titleSelection[1]);
+            int[] bodySelection = EditorSelection.clamp(
+                restoredBodySelectionStart, restoredBodySelectionEnd,
+                bodyField.getText().length());
+            bodyField.setSelection(bodySelection[0], bodySelection[1]);
+            if ("body".equals(restoredFocusedField)) bodyField.requestFocus();
+            else if ("title".equals(restoredFocusedField)) titleField.requestFocus();
+            else content.requestFocus();
+            final int scrollY = Math.max(0, restoredEditorScrollY);
+            scroll.post(() -> scroll.scrollTo(0, scrollY));
+        } else if (!titleField.hasFocus() && !bodyField.hasFocus()) {
+            content.requestFocus();
+        }
     }
 
     private void drawReceived(Draft current) {
+        // A received note has no editor to restore selection into;
+        // drop any pending restore so it cannot land on a later draft.
+        pendingEditorRestore = false;
         titleField = null;
         bodyField = null;
         newNoteFab.setVisibility(View.GONE);
