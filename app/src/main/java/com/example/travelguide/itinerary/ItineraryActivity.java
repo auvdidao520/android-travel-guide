@@ -21,6 +21,7 @@ import com.example.travelguide.ui.TravelUi;
 import com.example.travelguide.BuildConfig;
 import com.example.travelguide.R;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -94,10 +95,11 @@ public final class ItineraryActivity extends Activity {
     // Fingerprint of an accepted save whose completion has not been observed by
     // this instance; survives recreation so the new instance can reconcile.
     private String pendingSaveFingerprint;
-    // Fingerprint this instance is writing right now; render() derives the
-    // save/edit controls from it, so a re-render mid-write (road rows
-    // syncing on return) cannot resurrect enabled controls (#251).
-    private String savingFingerprint;
+    // Rotation must wait for the accepted write, not race it with an
+    // early database read (#824). Only the ID/fingerprint go in the Bundle.
+    private record SaveWrite(String operationId, String fingerprint,
+            CompletableFuture<DeviceItineraryStore.SaveResult> result) {}
+    private SaveWrite saving;
     private boolean reconcilingSave;
     // Identity of this plan's save: minted per independent plan, restored
     // across recreation so a retry dedupes against itself only (#115).
@@ -364,6 +366,13 @@ public final class ItineraryActivity extends Activity {
                 TripMapPreview.restoreConfirmed(plannedRoute, draftRevision);
         }
         Object retained = getLastNonConfigurationInstance();
+        if (retained instanceof SaveWrite write && rows != null
+                && write.operationId().equals(saveOperationId)
+                && write.fingerprint().equals(pendingSaveFingerprint)
+                && write.fingerprint().equals(currentFingerprint())) {
+            observeSave(write, requestGeneration);
+            return;
+        }
         boolean resumingReceipt = retained instanceof AsyncMapDraft && lastRequest != null
                 && lastRequest.equals(((AsyncMapDraft) retained).goal)
             || retained instanceof AsyncPlanTrip && lastRequest != null
@@ -392,6 +401,7 @@ public final class ItineraryActivity extends Activity {
     @Override public Object onRetainNonConfigurationInstance() {
         // Receipts live in this process only; do not put them into the saved Bundle.
         // At most one receipt flow is active at a time (PlannerEntry decides).
+        if (saving != null) return saving;
         return asyncPlan != null ? asyncPlan : asyncDraft;
     }
 
@@ -435,7 +445,7 @@ public final class ItineraryActivity extends Activity {
         error = null;
         savedFingerprint = null;
         pendingSaveFingerprint = null;
-        savingFingerprint = null;
+        saving = null;
         saveOperationId = null;
         composer.setText("");
         render();
@@ -522,7 +532,7 @@ public final class ItineraryActivity extends Activity {
         taskStage = null;
         savedFingerprint = null;
         pendingSaveFingerprint = null;
-        savingFingerprint = null;
+        saving = null;
         saveOperationId = java.util.UUID.randomUUID().toString();
         rows = null;
         plannedRoute = null;
@@ -538,8 +548,14 @@ public final class ItineraryActivity extends Activity {
         conversation.post(() -> conversation.fullScroll(View.FOCUS_DOWN));
     }
 
+    private boolean canSubmit() {
+        return ItinerarySaveIdentity.canSubmit(loading, saving != null, reconcilingSave);
+    }
+
     private void requestPlan(String text) {
-        if (loading) return;
+        // Button and IME share this guard. Keep the editable input, the
+        // current draft and its retry action until the write settles (#824).
+        if (!canSubmit()) return;
         PlannerEntry entry = PlannerEntry.decide(
             draftEndpoint, mapDraftEndpoint, BuildConfig.OVSA_ASYNC_MAP_DRAFT);
         boolean async = entry == PlannerEntry.PLAN_TRIP;
@@ -901,7 +917,7 @@ public final class ItineraryActivity extends Activity {
 
     private void render() {
         progressLabel = null;
-        send.setEnabled(!loading);
+        send.setEnabled(canSubmit());
         replies.removeAllViews();
         if (lastRequest == null) {
             View hero = heroGreeting();
@@ -1029,7 +1045,8 @@ public final class ItineraryActivity extends Activity {
             }
         }
         var control = ItinerarySaveIdentity.control(currentFingerprint(),
-            savedFingerprint, savingFingerprint, reconcilingSave, draftRevision != null);
+            savedFingerprint, saving == null ? null : saving.fingerprint(),
+            reconcilingSave, draftRevision != null);
         if (control.editVisible()) {
             Button edit = button("在地图上编辑", true);
             edit.setOnClickListener(v -> startActivityForResult(
@@ -1192,6 +1209,7 @@ public final class ItineraryActivity extends Activity {
     }
 
     private void saveCurrent() {
+        if (!canSubmit()) return;
         long generation = requestGeneration;
         String request = lastRequest;
         String title = currentTitle();
@@ -1205,41 +1223,38 @@ public final class ItineraryActivity extends Activity {
         if (saveOperationId == null) saveOperationId = java.util.UUID.randomUUID().toString();
         String operationId = saveOperationId;
         pendingSaveFingerprint = fingerprint;
-        savingFingerprint = fingerprint;
-        render();
-        historyIo.execute(() -> {
-            boolean done = false;
-            boolean conflict = false;
-            String status = "行程已保存到「我的」。";
-            try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                DeviceItineraryStore.SaveResult result =
-                    store.saveOnce(operationId, title, request, plan, false, route);
-                done = result.isSaved();
-                conflict = result == DeviceItineraryStore.SaveResult.CONFLICT;
-                if (!done) status = "这次内容还没有保存，请再点一次保存。";
-            } catch (RuntimeException error) {
-                status = "暂时无法保存行程，请重试。";
+        var app = getApplicationContext();
+        var result = CompletableFuture.supplyAsync(() -> {
+            try (DeviceItineraryStore store = new DeviceItineraryStore(app)) {
+                return store.saveOnce(operationId, title, request, plan, false, route);
             }
-            boolean saved = done;
-            boolean rotateOperation = conflict;
-            String message = status;
-            runOnUiThread(() -> {
-                if (fingerprint.equals(pendingSaveFingerprint)) pendingSaveFingerprint = null;
-                if (fingerprint.equals(savingFingerprint)) savingFingerprint = null;
-                if (isFinishing() || isDestroyed() || generation != requestGeneration) return;
-                if (saved) {
-                    savedFingerprint = fingerprint;
-                } else if (rotateOperation) {
-                    // A conflict means this ID already saved other content;
-                    // the next explicit tap is a new save operation.
-                    saveOperationId = java.util.UUID.randomUUID().toString();
-                }
-                // Re-render instead of updating the buttons captured at tap
-                // time: they may already have been rebuilt (#251).
-                render();
-                Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
-            });
-        });
+        }, historyIo);
+        observeSave(new SaveWrite(operationId, fingerprint, result), generation);
+    }
+
+    private void observeSave(SaveWrite write, long generation) {
+        saving = write;
+        render();
+        write.result().whenComplete((result, failure) -> runOnUiThread(() -> {
+            if (!current(generation) || saving != write) return;
+            saving = null;
+            pendingSaveFingerprint = null;
+            String message;
+            if (failure != null) {
+                message = "暂时无法保存行程，请重试。";
+            } else if (result.isSaved()) {
+                savedFingerprint = write.fingerprint();
+                message = "行程已保存到「我的」。";
+            } else {
+                // A conflict belongs to other content. Only an explicit
+                // retry gets a fresh operation ID.
+                saveOperationId = java.util.UUID.randomUUID().toString();
+                message = "这次内容还没有保存，请再点一次保存。";
+            }
+            // Render the current controls, not the ones captured at tap (#251).
+            render();
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        }));
     }
 
     private String waitText() {
