@@ -90,6 +90,10 @@ final class AsyncMapDraft {
                 recordStep(client.beginDraftReceipt(selected, goal, receipt, budgetMs()));
             } catch (OvsaClient.Failure failure) {
                 if (!uncertainSubmit(failure)) submitFailure = failure;
+                else if (failure.status == 202 && failure.problem == OvsaClient.Problem.INVALID_REPLY
+                        && failure.retryAfterMs > 0)
+                    nextPollAtNanos = System.nanoTime()
+                        + TimeUnit.MILLISECONDS.toNanos(failure.retryAfterMs);
             }
         }
         if (submitFailure != null) throw submitFailure;

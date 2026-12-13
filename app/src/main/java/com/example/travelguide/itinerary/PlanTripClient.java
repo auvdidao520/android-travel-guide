@@ -430,7 +430,7 @@ final class PlanTripClient {
 
     private static String note(Object input) throws JSONException, OvsaClient.Failure {
         String t=OvsaClient.string(input);
-        if(t.length()>180)throw new JSONException("Long note");
+        if(!MapDraftWire.noteLengthAllowed(t))throw new JSONException("Long note");
         return t;
     }
 

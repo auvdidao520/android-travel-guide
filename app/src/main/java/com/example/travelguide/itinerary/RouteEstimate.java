@@ -16,6 +16,9 @@ final class RouteEstimate {
     // plainly never reaches the requested endpoint (#594), matching
     // the Node Web-service lookup (#562).
     private static final double MAX_ENDPOINT_OFFSET_M = 1_000;
+    // Near-ties may be due to snapping. Only reject the direction when
+    // BOTH endpoints clearly favour the opposite stop, as on the server.
+    private static final double REVERSE_ENDPOINT_ADVANTAGE_M = 25;
     static final Result UNAVAILABLE = new Result(0, Collections.emptyList());
     enum Mode { WALK, DRIVE }
 
@@ -219,6 +222,8 @@ final class RouteEstimate {
      * destination, and that truncated line must not beat a complete
      * later candidate in the same response. A truncated candidate
      * degrades to duration-only like an incomplete one (#471).
+     * A clearly reversed candidate is for the other direction and
+     * must not contribute even a duration (#844).
      */
     static <T> Result providerResult(boolean success, List<T> paths, ToLongFunction<T> duration,
             Function<T, List<List<Point>>> geometry, Point from, Point to) {
@@ -229,7 +234,9 @@ final class RouteEstimate {
                 long seconds = duration.applyAsLong(path);
                 if (seconds <= 0) continue;
                 List<List<Point>> lines = geometry.apply(path);
-                if (lines != null && !lines.isEmpty() && reachesEndpoints(lines, from, to)) {
+                EndpointFit fit = endpointFit(lines, from, to);
+                if (fit == EndpointFit.REVERSED) continue;
+                if (fit == EndpointFit.FORWARD) {
                     // A drawable candidate wins over an earlier
                     // duration-only one in the same response, with its
                     // own duration (#398); never splice one candidate's
@@ -247,22 +254,35 @@ final class RouteEstimate {
         return UNAVAILABLE;
     }
 
-    /** The drawn line must actually connect the requested endpoints. */
-    private static boolean reachesEndpoints(List<List<Point>> lines, Point from, Point to) {
-        if (from == null || to == null || lines.isEmpty()) return false;
+    private enum EndpointFit { INCOMPLETE, FORWARD, REVERSED }
+
+    private static EndpointFit endpointFit(List<List<Point>> lines, Point from, Point to) {
+        if (from == null || to == null || lines == null || lines.isEmpty()) return EndpointFit.INCOMPLETE;
         List<Point> firstLine = lines.get(0);
         List<Point> lastLine = lines.get(lines.size() - 1);
         if (firstLine == null || firstLine.isEmpty()
-                || lastLine == null || lastLine.isEmpty()) return false;
-        return metresBetween(firstLine.get(0), from) <= MAX_ENDPOINT_OFFSET_M
-            && metresBetween(lastLine.get(lastLine.size() - 1), to) <= MAX_ENDPOINT_OFFSET_M;
+                || lastLine == null || lastLine.isEmpty()) return EndpointFit.INCOMPLETE;
+
+        Point first = firstLine.get(0), last = lastLine.get(lastLine.size() - 1);
+        double forwardStart = metresBetween(first, from), forwardEnd = metresBetween(last, to);
+        double reverseStart = metresBetween(first, to), reverseEnd = metresBetween(last, from);
+        if (reverseStart <= MAX_ENDPOINT_OFFSET_M && reverseEnd <= MAX_ENDPOINT_OFFSET_M
+                && reverseStart + REVERSE_ENDPOINT_ADVANTAGE_M <= forwardStart
+                && reverseEnd + REVERSE_ENDPOINT_ADVANTAGE_M <= forwardEnd)
+            return EndpointFit.REVERSED;
+        return forwardStart <= MAX_ENDPOINT_OFFSET_M && forwardEnd <= MAX_ENDPOINT_OFFSET_M
+            ? EndpointFit.FORWARD : EndpointFit.INCOMPLETE;
     }
 
     private static double metresBetween(Point a, Point b) {
-        double lat = Math.toRadians(b.latitude - a.latitude);
-        double lng = Math.toRadians(b.longitude - a.longitude);
+        return metresBetween(a.latitude, a.longitude, b.latitude, b.longitude);
+    }
+
+    private static double metresBetween(double lat1, double lon1, double lat2, double lon2) {
+        double lat = Math.toRadians(lat2 - lat1);
+        double lng = Math.toRadians(lon2 - lon1);
         double h = Math.sin(lat / 2) * Math.sin(lat / 2)
-            + Math.cos(Math.toRadians(a.latitude)) * Math.cos(Math.toRadians(b.latitude))
+            + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
             * Math.sin(lng / 2) * Math.sin(lng / 2);
         return 2 * 6_371_000 * Math.asin(Math.min(1, Math.sqrt(h)));
     }
@@ -341,12 +361,7 @@ final class RouteEstimate {
     }
 
     static double straightMeters(ItineraryRoute.Stop from, ItineraryRoute.Stop to) {
-        double lat = Math.toRadians(to.latitude - from.latitude);
-        double lng = Math.toRadians(to.longitude - from.longitude);
-        double a = Math.sin(lat / 2) * Math.sin(lat / 2)
-            + Math.cos(Math.toRadians(from.latitude)) * Math.cos(Math.toRadians(to.latitude))
-            * Math.sin(lng / 2) * Math.sin(lng / 2);
-        return 2 * 6_371_000 * Math.asin(Math.min(1, Math.sqrt(a)));
+        return metresBetween(from.latitude, from.longitude, to.latitude, to.longitude);
     }
 
     static String formatDistance(double meters) {
