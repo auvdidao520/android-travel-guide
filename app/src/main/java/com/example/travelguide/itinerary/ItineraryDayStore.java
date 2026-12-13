@@ -10,7 +10,7 @@ import java.util.Set;
 
 /** Additive SQLite storage; other schema-v2 branches can open the same SQLite file. */
 final class ItineraryDayStore {
-    private static final String TABLE = "trip_day_layouts";
+    static final String TABLE = "trip_day_layouts";
     private static final String VISITS = "trip_visits"; // Optional visit-progress feature.
     private ItineraryDayStore() {}
 
@@ -123,14 +123,8 @@ final class ItineraryDayStore {
         }
     }
 
-    static Set<Long> savedIds(DeviceItineraryStore store) {
-        SQLiteDatabase db = store.getReadableDatabase();
-        if (!exists(db, TABLE)) return Collections.emptySet();
-        Set<Long> ids = new HashSet<>();
-        try (Cursor cursor = db.query(TABLE, new String[]{"trip_id"}, null, null, null, null, null)) {
-            while (cursor.moveToNext()) ids.add(cursor.getLong(0));
-        }
-        return ids;
+    static boolean historyTableExists(SQLiteDatabase db) {
+        return exists(db, TABLE);
     }
 
     static boolean hasSchedule(DeviceItineraryStore store, long id) {

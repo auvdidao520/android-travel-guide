@@ -27,7 +27,7 @@ class RefreshFailureKeepsExpanded(unittest.TestCase):
     def test_failed_refresh_keeps_shown_list_and_cursor(self):
         refresh = method('refresh')
         # The failure branch runs before the success assignments, so
-        # scheduled/dayLayouts/shown/shownOlder survive untouched and
+        # The schedule now lives on each shown row: shown/shownOlder survive and
         # the retained list is what renders (its oldest entry stays
         # the boundary the retry refresh derives from `shown`).
         self.assertRegex(
@@ -37,7 +37,7 @@ class RefreshFailureKeepsExpanded(unittest.TestCase):
             r'.*?render\(shown, empty, shownOlder\);'
             r'.*?return;\s*\}'
             r'\s*refreshFailed = false;'
-            r'\s*scheduled = knownSchedules;',
+            r'\s*render\(display, empty, displayOlder\);',
             'one read failure must keep the expanded list (#573)')
         self.assertNotIn('shown = null', refresh)
 

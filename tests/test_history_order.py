@@ -149,7 +149,7 @@ class LoadedRangeSurvivesRecreation(unittest.TestCase):
         # No rows loaded yet in the new instance: the restored boundary
         # still selects the whole loaded interval, not list()'s page.
         self.assertIn('restoredOldestId', refresh)
-        self.assertIn('listLoadedFrom(', refresh)
+        self.assertIn('listHistoryFrom(boundaryId, boundaryCreatedAt)', refresh)
         # An import still reloads page one (#200): it clears the restored
         # boundary together with the loaded rows.
         finish = re.search(r'private void deliverTransfer\(.*?\n    }',

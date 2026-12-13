@@ -203,6 +203,47 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         return query(LOADED_FROM_CURSOR, cursorArgs(oldestId, oldestCreatedAt), null);
     }
 
+    List<Entry> listHistory() {
+        return queryHistory(null, null, Integer.toString(PAGE_SIZE));
+    }
+
+    List<Entry> listHistoryBefore(Entry cursor) {
+        return queryHistory(OLDER_THAN_CURSOR, cursorArgs(cursor), Integer.toString(PAGE_SIZE));
+    }
+
+    List<Entry> listHistoryFrom(long oldestId, long oldestCreatedAt) {
+        return queryHistory(LOADED_FROM_CURSOR, cursorArgs(oldestId, oldestCreatedAt), null);
+    }
+
+    /** Read the route and its day layout as a single SQLite snapshot (#864).
+     *  A plain trip read instead preserves the list after a layout-only
+     *  failure, with its per-card schedule state marked unknown. */
+    private List<Entry> queryHistory(String where, String[] args, String limit) {
+        SQLiteDatabase db = getReadableDatabase();
+        try {
+            // The first saved layout creates the table lazily. If it
+            // appeared between checking and selecting, repeat the page
+            // with the join, rather than declaring every row unscheduled.
+            for (int attempt = 0; attempt < 3; attempt++) {
+                boolean hasLayouts = ItineraryDayStore.historyTableExists(db);
+                String sql = "SELECT t." + String.join(", t.", FIELDS) + ", "
+                    + (hasLayouts ? "l.layout_json" : "NULL") + " FROM trips t"
+                    + (hasLayouts ? " LEFT JOIN " + ItineraryDayStore.TABLE + " l ON l.trip_id=t.id" : "")
+                    + (where == null ? "" : " WHERE " + where)
+                    + " ORDER BY " + HISTORY_ORDER
+                    + (limit == null ? "" : " LIMIT " + limit);
+                List<Entry> items = new ArrayList<>();
+                try (Cursor c = db.rawQuery(sql, args)) {
+                    while (c.moveToNext()) items.add(read(c, true));
+                }
+                if (hasLayouts || !ItineraryDayStore.historyTableExists(db)) return items;
+            }
+        } catch (RuntimeException unreadable) {
+            // The layout table is optional; a readable trip row is still useful.
+        }
+        return query(where, args, limit);
+    }
+
     private static String[] cursorArgs(Entry cursor) {
         return cursorArgs(cursor.id, cursor.createdAt);
     }
@@ -371,9 +412,15 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
     /** Row reader shared with the one-statement export snapshot (#349);
      *  the first eight columns must stay in {@link #FIELDS} order. */
     static Entry read(Cursor c) {
+        return read(c, false);
+    }
+
+    private static Entry read(Cursor c, boolean withSchedule) {
         boolean demo = c.getInt(4) == 1;
+        String layout = withSchedule ? c.getString(8) : null;
         return new Entry(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), demo, c.getLong(5),
-            demo ? null : c.getString(6), c.getInt(7) == 1);
+            demo ? null : c.getString(6), c.getInt(7) == 1,
+            withSchedule ? Boolean.valueOf(layout != null) : null, layout);
     }
 
     public static final class Entry {
@@ -383,6 +430,9 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
         final String routeJson;
         final ItineraryRoute route;
         final boolean routeEdited;
+        /** Null when the history read could not establish schedule presence. */
+        final Boolean historyScheduled;
+        final ItineraryDays historyLayout;
 
         /** Whether this trip opens as an editable map itinerary. */
         public boolean hasRoute() { return route != null; }
@@ -434,12 +484,20 @@ public final class DeviceItineraryStore extends SQLiteOpenHelper {
 
         private Entry(long id, String title, String preferences, String snapshot, boolean demo, long createdAt,
                 String routeJson, boolean routeEdited) {
+            this(id, title, preferences, snapshot, demo, createdAt, routeJson, routeEdited, null, null);
+        }
+
+        private Entry(long id, String title, String preferences, String snapshot, boolean demo, long createdAt,
+                String routeJson, boolean routeEdited, Boolean historyScheduled, String historyLayout) {
             this.id = id;
             this.title = title; this.preferences = preferences; this.snapshot = snapshot;
             this.demo = demo; this.createdAt = createdAt;
             this.routeJson = routeJson;
             this.route = ItineraryRoute.parse(routeJson);
             this.routeEdited = routeEdited;
+            this.historyScheduled = historyScheduled;
+            this.historyLayout = historyLayout == null || route == null ? null
+                : ItineraryDays.parse(historyLayout, route);
         }
 
         /** Local view of a route updateRoute() already committed, for when reading it back fails. */

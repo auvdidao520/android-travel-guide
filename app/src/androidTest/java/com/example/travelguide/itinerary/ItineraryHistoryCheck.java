@@ -126,6 +126,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 context.deleteDatabase(GUEST_TEST_DATABASE);
             }
             checkHistoryPaging(context);
+            checkHistoryDaySnapshot(context);
             checkImportedOldTripsKeepDateOrder(context);
             checkHistoryLoadedPagesRetained(context);
             checkSaveOperationDedupe(context);
@@ -139,6 +140,53 @@ public final class ItineraryHistoryCheck extends Instrumentation {
         } finally {
             Arrays.fill(password, '\0');
             context.deleteDatabase(TEST_DATABASE);
+        }
+    }
+
+    private static void checkHistoryDaySnapshot(Context context) {
+        String database = "history-snapshot-" + System.nanoTime() + ".db";
+        try (DeviceItineraryStore store = new DeviceItineraryStore(context, database)) {
+            ItineraryRoute.Stop a = new ItineraryRoute.Stop("A", "断桥", 120.02, 30.22);
+            ItineraryRoute.Stop b = new ItineraryRoute.Stop("B", "苏堤", 120.14, 30.22);
+            ItineraryRoute.Stop c = new ItineraryRoute.Stop("C", "灵隐", 120.20, 30.22);
+            ItineraryRoute.Stop d = new ItineraryRoute.Stop("D", "龙井", 120.10, 30.22);
+            ItineraryRoute oldRoute = ItineraryRoute.ordered(List.of(a, b, c), List.of("A", "B", "C"));
+            store.save(oldRoute.title(), "", "test", false, oldRoute);
+            DeviceItineraryStore.Entry old = store.listHistory().get(0);
+            require(Boolean.FALSE.equals(old.historyScheduled) && old.historyLayout == null,
+                "old snapshot records no schedule before its lazy table exists");
+            ItineraryRoute newRoute = oldRoute.replace(0, d);
+            require(store.updateRoute(old.id, old.routeJson, newRoute), "route edit committed");
+            ItineraryDayStore.State loaded = ItineraryDayStore.load(store, old.id);
+            ItineraryDays days = loaded.days.add("第二天", null, newRoute).move("C", 1, newRoute);
+            require(ItineraryDayStore.save(store, loaded, days) == ItineraryDayStore.Result.SAVED,
+                "day layout committed after route edit");
+            // The card needs no visit marks; a broken visit schema
+            // cannot prevent the matching route/layout from loading.
+            SQLiteDatabase db = store.getWritableDatabase();
+            db.execSQL("CREATE TABLE trip_visits (unused TEXT)");
+            DeviceItineraryStore.Entry fresh = store.listHistoryFrom(old.id, old.createdAt).get(0);
+            require(fresh.stopNames().equals(List.of("龙井", "苏堤", "灵隐"))
+                    && Boolean.TRUE.equals(fresh.historyScheduled)
+                    && fresh.historyLayout.days.get(0).stopIds.equals(List.of("D", "B"))
+                    && old.stopNames().equals(List.of("断桥", "苏堤", "灵隐"))
+                    && Boolean.FALSE.equals(old.historyScheduled),
+                "each read holds its own route and matching schedule");
+            store.save("newer", "", "test", true);
+            DeviceItineraryStore.Entry cursor = store.listHistory().get(0);
+            require(store.listHistoryBefore(cursor).get(0).historyLayout.days.get(0).stopIds.equals(List.of("D", "B")),
+                "older page uses the same coherent read");
+
+            db.execSQL("DROP TRIGGER trip_day_layout_protect");
+            db.execSQL("DROP TRIGGER trip_day_layout_delete");
+            db.execSQL("DROP TABLE trip_day_layouts");
+            db.execSQL("CREATE TABLE trip_day_layouts (trip_id INTEGER PRIMARY KEY)");
+            DeviceItineraryStore.Entry degraded = store.listHistoryFrom(old.id, old.createdAt).get(1);
+            require(degraded.id == old.id && degraded.stopNames().equals(fresh.stopNames())
+                    && degraded.historyScheduled == null && degraded.historyLayout == null,
+                "layout query failure leaves the trip visible, schedule unknown");
+        } finally {
+            context.deleteDatabase(database);
         }
     }
 

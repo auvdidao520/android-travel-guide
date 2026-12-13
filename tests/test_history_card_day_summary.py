@@ -3,7 +3,7 @@ stop summary in the original route order (西湖 → 灵隐寺 → 龙井村)
 while the straight-line total below it already followed the saved
 day layout (#463), so one card described two different routes with
 no label. The card summary/headline must be built from the same
-dayLayouts entry the distance uses, via HistoryDetail's grouped
+coherent row layout the distance uses, via HistoryDetail's grouped
 card decision (behaviour covered by HistoryDetailHostTest).
 Source-contract check for the Activity wiring.
 """
@@ -23,7 +23,8 @@ class HistoryCardDaySummary(unittest.TestCase):
         self.assertIn('HistoryDetail.cardHeadline(', HISTORY,
                       'untitled card headline must follow schedule '
                       'order too (#710)')
-        self.assertIn('dayLayouts.get(item.id)', HISTORY)
+        self.assertIn('ItineraryDays cardLayout = item.historyLayout;', HISTORY)
+        self.assertIn('item.route, cardLayout)', HISTORY)
 
     def test_card_no_longer_summarises_original_order(self):
         self.assertNotIn('HistoryDetail.routeSummary(item.title, stopNames)',
