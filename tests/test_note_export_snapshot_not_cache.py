@@ -18,7 +18,7 @@ TRANSFER = (ROOT / 'app/src/main/java/com/example/travelguide/notes/'
 class NoteExportSnapshotNotCache(unittest.TestCase):
     def test_staging_directory_is_not_cache(self):
         staging = TRANSFER[TRANSFER.index('private File stagingDirectory()'):]
-        staging = staging[:staging.index('\n    }')]
+        staging = staging[:staging.index('\n')]
         self.assertIn('getFilesDir()', staging)
         self.assertNotIn('getCacheDir()', staging,
                          'cache may be reclaimed while the picker '

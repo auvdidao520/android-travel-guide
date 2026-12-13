@@ -136,7 +136,15 @@ final class NoteTransfer {
     }
 
     void transferPrepared(String token, Destination destination) throws IOException {
-        try (InputStream input = new FileInputStream(stage(token))) {
+        // A token prepared by an older build may still sit in the
+        // legacy cache location; read it from there rather than
+        // stranding the document the picker already created (#730).
+        File source = stage(token);
+        if (!source.isFile()) {
+            File legacy = new File(legacyStagingDirectory(), token);
+            if (legacy.isFile()) source = legacy;
+        }
+        try (InputStream input = new FileInputStream(source)) {
             // Keep the private snapshot separate from the external destination.
             // A picker may return an existing document; never delete that URI on write failure.
             try (OutputStream output = destination.open()) {
@@ -151,22 +159,41 @@ final class NoteTransfer {
     }
 
     void discard(String token) {
-        if (validToken(token)) stage(token).delete();
+        if (!validToken(token)) return;
+        stage(token).delete();
+        new File(legacyStagingDirectory(), token).delete();
     }
 
     void prune(String retainedToken) {
-        File[] files = stagingDirectory().listFiles();
-        if (files == null) return;
         long cutoff = System.currentTimeMillis() - STAGE_MAX_AGE;
-        for (File file : files) {
-            String name = file.getName();
-            if (!name.equals(retainedToken) && validToken(name) && file.lastModified() < cutoff) {
-                discard(name);
+        for (File directory : new File[] {stagingDirectory(),
+                legacyStagingDirectory()}) {
+            File[] files = directory.listFiles();
+            if (files == null) continue;
+            for (File file : files) {
+                String name = file.getName();
+                if (!name.equals(retainedToken) && validToken(name)
+                        && file.lastModified() < cutoff) {
+                    discard(name);
+                }
             }
         }
     }
 
-    private File stagingDirectory() { return new File(app.getCacheDir(), "note-exports"); }
+    /**
+     * Where a prepared snapshot waits for the user to confirm a
+     * destination. Not the cache directory (#730): Android may
+     * reclaim cache while the system save picker is open, and the
+     * snapshot is the only copy of what the user confirmed -- losing
+     * it left the picker's new document at 0 bytes. Private files
+     * storage is not reclaimed; discard/prune still bound its life.
+     */
+    private File stagingDirectory() { return new File(app.getFilesDir(), "note-exports"); }
+
+    /** Pre-#730 cache location, read/discarded/pruned for old tokens. */
+    private File legacyStagingDirectory() {
+        return new File(app.getCacheDir(), "note-exports");
+    }
 
     private File stage(String token) {
         if (!validToken(token)) throw new IllegalArgumentException("Invalid note export token");
