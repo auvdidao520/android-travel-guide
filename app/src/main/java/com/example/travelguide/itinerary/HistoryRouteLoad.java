@@ -76,6 +76,16 @@ final class HistoryRouteLoad {
         return DraftRestore.RESTORE;
     }
 
+    /**
+     * A draft still waiting for its version or schedule check (#553,
+     * #614) would also be lost on exit (#801). It is not the displayed
+     * route yet, so it must not enable editing, saving or visit changes.
+     */
+    static boolean confirmDiscard(boolean dirty, String pendingOriginal, String pendingDraft) {
+        return dirty || (pendingOriginal != null && pendingDraft != null
+            && !pendingDraft.equals(pendingOriginal));
+    }
+
     /** Status line for a schedule state; null when editing is open. */
     static String scheduleMessage(Schedule schedule) {
         switch (schedule) {

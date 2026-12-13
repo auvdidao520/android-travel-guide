@@ -102,6 +102,25 @@ public final class HistoryRouteLoadHostTest {
             HistoryRouteLoad.draftRestore(HistoryRouteLoad.Schedule.UNKNOWN,
                 "v1", "v1", "draft", false));
 
+        // #801: dirty() sees only the displayed route. A second
+        // rotation or an unreadable schedule leaves the edit in its
+        // restore pair instead, and Back must protect it there too.
+        check("before read", true, HistoryRouteLoad.confirmDiscard(false, "v1", "edit"));
+        check("restored edit", true, HistoryRouteLoad.confirmDiscard(true, null, null));
+        check("no change", false, HistoryRouteLoad.confirmDiscard(false, "v1", "v1"));
+        check("no draft", false, HistoryRouteLoad.confirmDiscard(false, "v1", null));
+        check("no original", false, HistoryRouteLoad.confirmDiscard(false, null, "edit"));
+        for (HistoryRouteLoad.Schedule schedule : HistoryRouteLoad.Schedule.values()) {
+            for (String stored : new String[]{"v1", "edit", "moved"}) {
+                var decision = HistoryRouteLoad.draftRestore(schedule, stored, "v1", "edit");
+                boolean held = decision == HistoryRouteLoad.DraftRestore.HOLD_UNKNOWN;
+                boolean dirty = decision == HistoryRouteLoad.DraftRestore.RESTORE;
+                boolean unsaved = stored.equals("v1") && schedule != HistoryRouteLoad.Schedule.SCHEDULED;
+                check("back after " + decision + ": " + schedule + "/" + stored, unsaved,
+                    HistoryRouteLoad.confirmDiscard(dirty, held ? "v1" : null, held ? "edit" : null));
+            }
+        }
+
         System.out.println("HistoryRouteLoadHostTest: " + cases + " cases passed");
     }
 
