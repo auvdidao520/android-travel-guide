@@ -248,6 +248,7 @@ final class PlanTripClientHostTest {
         rotationResumesOriginalReceipt();
         recreationDuringSubmitDoesNotResendPost();
         lateCreatedDoesNotRegressStartedStage();
+        stageAdvanceReachesObservingPage();
         validDraftWinsOverlappingPoll(false);
         validDraftWinsOverlappingPoll(true);
 
@@ -911,6 +912,60 @@ final class PlanTripClientHostTest {
             } finally {
                 server.stop(0);
             }
+        }
+    }
+
+
+    /** Issue #835: the destroyed page's in-flight GET brings back
+     *  "t3 started" after the recreated page snapshotted "t3
+     *  created". The advance must reach the page now observing the
+     *  receipt, not only the querying owner's callback, with no
+     *  extra query; a later observer replays the current stage. */
+    private static void stageAdvanceReachesObservingPage() throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicInteger gets = new AtomicInteger();
+        HttpServer server = server(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if ("POST".equals(exchange.getRequestMethod())) {
+                posts.incrementAndGet();
+                exchange.getResponseHeaders()
+                    .set("X-Travel-Native-Task", "t3 created");
+                exchange.getResponseHeaders().set("Retry-After", "1");
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else if (gets.incrementAndGet() == 1) {
+                exchange.getResponseHeaders()
+                    .set("X-Travel-Native-Task", "t3 started");
+                exchange.getResponseHeaders().set("Retry-After", "1");
+                reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
+            } else {
+                reply(exchange, 200, roadDraft());
+            }
+        });
+        try {
+            var trip = new AsyncPlanTrip(twoStops(), "慢慢逛");
+            List<String> observingPage = new CopyOnWriteArrayList<>();
+            List<String> queryingOwner = new CopyOnWriteArrayList<>();
+            java.util.function.Consumer<String> observer = observingPage::add;
+            trip.observeStage(observer);
+            var draft = trip.await(new PlanTripClient(endpoint(server), true),
+                () -> true, queryingOwner::add);
+            check(observingPage.equals(List.of("t3 created", "t3 started")),
+                "issue 835: observing page receives created then started, got "
+                    + observingPage);
+            check(queryingOwner.isEmpty(),
+                "issue 835: advance is not stranded on the querying owner, got "
+                    + queryingOwner);
+            check(posts.get() == 1 && gets.get() == 2
+                    && draft.route().stops().size() == 2,
+                "issue 835: one POST, two GETs, draft delivered");
+            List<String> replayed = new CopyOnWriteArrayList<>();
+            trip.observeStage(replayed::add);
+            check(replayed.equals(List.of("t3 started")),
+                "issue 835: a new observer replays the current stage, got "
+                    + replayed);
+            trip.clearStageListener(observer);
+        } finally {
+            server.stop(0);
         }
     }
 

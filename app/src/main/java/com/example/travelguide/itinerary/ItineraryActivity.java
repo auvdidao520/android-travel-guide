@@ -81,6 +81,9 @@ public final class ItineraryActivity extends Activity {
     private java.util.concurrent.Future<?> planJob;
     private TextView progressLabel;
     private String taskStage;
+    // This page's stage observer on asyncPlan (#835), unregistered
+    // on destroy only if a recreated page has not replaced it.
+    private java.util.function.Consumer<String> stageObserver;
     private LinearLayout replies;
     private ScrollView conversation;
     private EditText composer;
@@ -718,11 +721,16 @@ public final class ItineraryActivity extends Activity {
 
     private void resumePlanReceipt(AsyncPlanTrip request) {
         asyncPlan = request;
-        taskStage = request.stage();
         final long requestId = ++sequence;
         long generation = ++requestGeneration;
         loading = true;
         error = null;
+        // Observe before snapshotting (#835): an advance the old
+        // page's in-flight GET brings back after this snapshot
+        // still reaches this page, with no extra query.
+        stageObserver = stage -> runOnUiThread(() -> showStage(requestId, stage));
+        request.observeStage(stageObserver);
+        taskStage = request.stage();
         showBottom();
         receiptCheck = planIo.submit(() -> {
             if (generation != requestGeneration) return;
@@ -1336,6 +1344,8 @@ public final class ItineraryActivity extends Activity {
         super.onPause();
     }
     @Override protected void onDestroy() {
+        if (asyncPlan != null && stageObserver != null)
+            asyncPlan.clearStageListener(stageObserver);
         requestGeneration++;
         if (receiptCheck != null) receiptCheck.cancel(true);
         cancelPlanWork();
