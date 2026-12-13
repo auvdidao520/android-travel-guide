@@ -152,6 +152,18 @@ final class PlanTripClientHostTest {
             .atZone(java.time.ZoneOffset.UTC));
         check(PlanTripClient.retryAfterMs("7", 0, base) == 7_000,
             "Retry-After delay-seconds still honoured");
+        // #799: both clients use decimal seconds, including leading zeros.
+        check(PlanTripClient.retryAfterMs("005", 0, base) == 5_000
+                && MapDraftWire.step("{\"state\":\"awaiting_reply\"}", 202,
+                    "005", null, selected).waitMs == 5_000,
+            "both map entries honour padded delay-seconds");
+        check(PlanTripClient.retryAfterMs("0".repeat(80) + "5", 0, base) == 5_000
+                && PlanTripClient.retryAfterMs("9".repeat(80), 0, base) == 15_000,
+            "long delay-seconds respect the cap without overflowing");
+        check(PlanTripClient.retryAfterMs("000", 0, base) == 0
+                && PlanTripClient.retryAfterMs("999999x", 0, base) == 0
+                && PlanTripClient.retryAfterMs("+005", 0, base) == 0,
+            "zero and malformed values still advertise no usable delay");
         check(PlanTripClient.retryAfterMs(inSeven, 0, base) == 7_000,
             "Retry-After HTTP-date honoured like delay-seconds");
         check(PlanTripClient.retryAfterMs(inSeven, base, base + 60_000) == 7_000,
@@ -540,7 +552,7 @@ final class PlanTripClientHostTest {
                         exchange.getRequestHeaders().getFirst("Authorization"));
                     acceptedAt.set(System.nanoTime());
                     if (hinted)
-                        exchange.getResponseHeaders().set("Retry-After", "5");
+                        exchange.getResponseHeaders().set("Retry-After", "005"); // #799
                     reply(exchange, 202, "{\"state\":\"awaiting_reply\"}");
                 } else {
                     gets.incrementAndGet();
@@ -566,7 +578,7 @@ final class PlanTripClientHostTest {
                 long gapMs = (firstGetAt.get() - acceptedAt.get()) / 1_000_000L;
                 if (hinted) {
                     check(gapMs >= 4_500,
-                        "issue 662: first 202 Retry-After: 5 honoured before "
+                        "issues 662, 799: first 202 Retry-After: 005 honoured before "
                             + "the first GET, gap was " + gapMs + " ms");
                 } else {
                     check(gapMs >= 1_500 && gapMs < 4_500,
