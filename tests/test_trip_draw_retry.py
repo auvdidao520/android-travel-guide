@@ -84,7 +84,10 @@ class TripOverlayRemovalFailure(unittest.TestCase):
     def test_cleanup_runs_inside_the_protected_draw(self):
         body = draw_trip_body()
         try_at = body.index('try {')
-        cleanup_at = body.index('removeTripOverlays()')
+        # The pre-draw cleanup whose failure aborts the draw; the
+        # no-draft stale-overlay retry (#777) legitimately runs
+        # before the try and is guarded by removeTripOverlays itself.
+        cleanup_at = body.index('if (!removeTripOverlays())')
         self.assertGreater(cleanup_at, try_at,
                            'old-overlay cleanup must be inside the try '
                            'whose catch restores tripPending')
