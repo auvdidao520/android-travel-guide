@@ -106,6 +106,54 @@ test('one counted dispatch, same request retries while busy, private polls, and 
   await expect(s.status(other), 200, { draft: newer.draft });
 });
 
+test('one receipt accepts the same visited membership in either enumeration (#827)', async (t) => {
+  const s = await scenario(t, { asyncTimeoutMs: 30_000 });
+  const authorization = key();
+  const [lake, hill, park] = [
+    request.selectedPlaces[0],
+    { placeId: 'hill', name: '宝石山', longitude: 120.15, latitude: 30.27 },
+    { placeId: 'park', name: '西溪', longitude: 120.05, latitude: 30.31 },
+  ];
+  const original = { ...request, selectedPlaces: [park], existingDraft: { stops: [lake, hill, park] },
+    lockedVisited: ['hill', 'lake'] };
+  const reordered = { ...original, lockedVisited: ['lake', 'hill'] };
+  const actualChanges = [
+    { ...original, lockedVisited: ['hill'] },
+    { ...original, lockedVisited: ['hill', 'lake', 'park'] },
+    { ...original, lockedVisited: ['hill', 'park'] },
+    { ...original, goal: '先去西溪' },
+    { ...original, constraints: '只步行' },
+    { ...original, existingDraft: { stops: [hill, lake, park] } },
+    { ...original, selectedPlaces: [{ ...park, name: '西溪入口' }] },
+  ];
+  async function retryWhile(expectedStatus, expectedBody) {
+    await expect(s.start(authorization, original), expectedStatus, expectedBody);
+    for (const changed of actualChanges)
+      await expect(s.start(authorization, changed), 409, { error: 'trip_request_mismatch' });
+    await expect(s.start(authorization, original, undefined, 'amap-v5'), 409,
+      { error: 'trip_request_mismatch' });
+    await expect(s.start(authorization, { ...original, lockedVisited: ['hill', 'hill'] }), 400,
+      { error: 'invalid_plan_trip_places' });
+    const reply = await s.start(authorization, reordered);
+    return [reply.status, await reply.json()];
+  }
+  await expect(s.start(authorization, original), 202, waiting);
+  const pending = await retryWhile(202, waiting);
+  const [event] = s.events;
+  assert.deepEqual(event.data.travel_plan_v1.request, original);
+  const { received, draft } = await s.complete(event, {
+    proposal: { stops: [{ placeId: 'lake' }, { placeId: 'hill' }, { placeId: 'park' }],
+      modes: ['walk', 'walk'], notes: [] },
+  });
+  assert.equal(received.ok, true, received.error);
+  assert.deepEqual(draft.stops.map(({ placeId, lockedVisited }) => [placeId, lockedVisited]),
+    [['lake', true], ['hill', true], ['park', false]]);
+  await expect(s.status(authorization), 200, { draft });
+  const completed = await retryWhile(200, { draft });
+  assert.equal(s.events.length, 1, 'all retries reuse the original dispatch');
+  assert.deepEqual([pending, completed], [[202, waiting], [200, { draft }]]);
+});
+
 test('native milestones are monotonic and visible only on the pending matching receipt', async (t) => {
   const s = await scenario(t);
   const authorization = key(), other = key();

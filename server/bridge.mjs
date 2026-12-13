@@ -157,12 +157,18 @@ export function createBridge({
       const roadEvidence = roadHeader || null;
       req.setTimeout(8_000, () => req.destroy());
       const body = await bodyJson(req);
-      if (draftRequest) validatePlanTripRequest(body);
+      const draftParams = draftRequest ? validatePlanTripRequest(body) : undefined;
       const itinerary = draftRequest ? body : validateItineraryRequest(body);
       req.setTimeout(0);
       if (res.destroyed) return;
-      // The same receipt cannot change representation on a retry.
-      const receiptInput = key && { itinerary, roadEvidence };
+      // The same receipt cannot change representation. Compare the validated
+      // visited set in saved-draft order, without rewriting the dispatched request.
+      const receiptInput = key && {
+        itinerary: Object.hasOwn(itinerary, 'lockedVisited')
+          ? { ...itinerary, lockedVisited: draftParams.locked.map(({ placeId }) => placeId) }
+          : itinerary,
+        roadEvidence,
+      };
       const known = key && receipts.find(key, receiptInput);
       if (known) return respond(res, known.status, known.body);
       if (!accepting) throw new RequestFault(503, 'connector_not_accepting');
