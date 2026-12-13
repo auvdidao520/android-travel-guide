@@ -59,6 +59,25 @@ public final class ItineraryVisitProgressHostTest {
             "issue 367: committed unmark needs no replay");
         require(new ItineraryVisitProgress(List.of(a, b), Set.of("A")).next == b,
             "issue 367: after the pending mark lands the next stop is B");
+        // #834: a mark may commit even when its snapshot cannot be delivered.
+        var current = pendingMark.outcome(true, false, "route-json");
+        require(current == ItineraryVisitProgress.PendingVisit.Outcome.READY,
+            "same route may adopt the newly saved day order");
+        var reordered = ItineraryVisitProgress.order(true, List.of(a, c, b), route.stops());
+        require(new ItineraryVisitProgress(reordered, Set.of("A")).next == c,
+            "A marked after B moved to tomorrow: go to C now");
+        require(new ItineraryVisitProgress(reordered, Set.of("A", "C")).next == b,
+            "use the snapshot's own marks, not those returned by the write");
+        var unknown = pendingMark.outcome(true, false, null);
+        require(unknown == ItineraryVisitProgress.PendingVisit.Outcome.UNREADABLE
+                && unknown.notice.contains("已保存"), "cannot reread a committed visit");
+        var moved = pendingUnmark.outcome(true, false, "different");
+        require(moved == ItineraryVisitProgress.PendingVisit.Outcome.CHANGED
+                && moved.notice.contains("已保存"), "route changed after commit");
+        require(pendingMark.outcome(false, false, null)
+            == ItineraryVisitProgress.PendingVisit.Outcome.REJECTED, "stale write rejected");
+        require(pendingMark.outcome(false, true, null)
+            == ItineraryVisitProgress.PendingVisit.Outcome.FAILED, "failed write is retryable");
         System.out.println("PASS_ITINERARY_VISIT_PROGRESS (" + checks + " checks)");
     }
 

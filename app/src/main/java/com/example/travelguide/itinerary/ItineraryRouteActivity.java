@@ -88,6 +88,8 @@ public final class ItineraryRouteActivity extends Activity {
     // The day-layout flag itself could not be read (#426): read-only
     // fail-closed, but no saved layout may be claimed.
     private boolean scheduleUnknown;
+    // A visit can prove that even the displayed stop coordinates are stale.
+    private boolean routeReplaced;
     private boolean rowsEntered;
     private boolean sheetCollapsed;
     // Only the latest 替换 request may show its picker (#360): tapping
@@ -397,6 +399,7 @@ public final class ItineraryRouteActivity extends Activity {
                 scheduleDays = days;
                 readOnly = frozen;
                 scheduleUnknown = unknownSchedule;
+                routeReplaced = false;
                 boolean restoredSaved = false;
                 boolean draftDropped = false;
                 boolean draftHeld = false;
@@ -597,7 +600,7 @@ public final class ItineraryRouteActivity extends Activity {
             }
             LinearLayout.LayoutParams controlsSpace = new LinearLayout.LayoutParams(-1, -2);
             controlsSpace.topMargin = dp(8);
-            content.addView(controls, controlsSpace);
+            if (!routeReplaced) content.addView(controls, controlsSpace);
             RouteEstimate.Segment timelineLeg = timelineLegs.get(stop.id);
             if (timelineLeg != null) {
                 // Distance from saved coordinates (straight line, labelled);
@@ -695,27 +698,55 @@ public final class ItineraryRouteActivity extends Activity {
         saving = true;
         render();
         VISIT_IO.execute(() -> {
-            Set<String> persisted = null;
+            ItineraryDayStore.State snapshot = null;
+            boolean committed = false;
             boolean failed = false;
             try (DeviceItineraryStore store = new DeviceItineraryStore(this)) {
-                persisted = store.setVisited(id, pending.expectedRoute,
-                    pending.stopId, pending.mark);
-            } catch (RuntimeException ignored) { failed = true; }
-            Set<String> result = persisted;
+                committed = store.setVisited(id, pending.expectedRoute,
+                    pending.stopId, pending.mark) != null;
+                // A day edit changes the next stop without changing route_json.
+                // Never combine the returned marks with the old order (#834).
+                if (committed) snapshot = ItineraryDayStore.loadSnapshot(store, id);
+            } catch (RuntimeException ignored) { failed = !committed; }
+            ItineraryDayStore.State result = snapshot;
+            boolean saved = committed;
             boolean storageFailed = failed;
             runOnUiThread(() -> {
-                if (!active()) return;
+                if (!active() || pendingVisit != pending) return;
                 saving = false;
-                if (pendingVisit == pending) pendingVisit = null;
-                if (!storageFailed) visited = result; // null also disables controls after a stale-route rejection.
+                pendingVisit = null;
+                if (!pending.expectedRoute.equals(entry.routeJson)) {
+                    // Recreation already loaded a newer version. Leave it intact.
+                    render();
+                    return;
+                }
+                var outcome = pending.outcome(saved, storageFailed,
+                    result == null ? null : result.entry.routeJson);
+                if (outcome == ItineraryVisitProgress.PendingVisit.Outcome.READY) {
+                    // Same route_json: retain the displayed route object.
+                    // A new identity would reset the user's camera (#425).
+                    visited = result.visited;
+                    scheduleUnknown = false;
+                    readOnly = result.stored != null;
+                    scheduleDays = readOnly ? result.days : null;
+                    scheduleOrder = readOnly ? result.days.orderedStops(route) : null;
+                } else if (!storageFailed) {
+                    // No verified order: don't offer a stale visit, edit or next stop.
+                    // Only a route conflict also invalidates per-stop directions.
+                    routeReplaced = outcome != ItineraryVisitProgress.PendingVisit.Outcome.UNREADABLE;
+                    visited = null;
+                    scheduleOrder = null;
+                    scheduleDays = null;
+                    readOnly = scheduleUnknown = true;
+                }
                 render();
-                if (storageFailed) progressStatus.setText("未能保存到访进度，请重试。");
-                else if (result == null) progressStatus.setText("行程已变更，请从历史行程重新打开。");
+                if (outcome.notice != null) progressStatus.setText(outcome.notice);
             });
         });
     }
 
     private void chooseDirections(ItineraryRoute.Stop stop) {
+        if (routeReplaced) return;
         // Opening directions supersedes a replacement pick still
         // reading saved places (or already open), like a route
         // change does (#360): otherwise the late picker stacks
