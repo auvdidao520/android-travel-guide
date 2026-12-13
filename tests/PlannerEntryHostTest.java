@@ -143,6 +143,18 @@ final class PlannerEntryHostTest {
                 "sync map draft accepts a 240-character preference");
             check(PlannerEntry.TEXT.preferenceLimit() == 120,
                 "legacy text entry keeps its 120-character preference limit");
+
+            // Stop count follows the entry too (#728): the new
+            // plan-trip contract is 1-3 stops, so one or two chosen
+            // places may submit; legacy entries still require three.
+            check(PlannerEntry.PLAN_TRIP.minStops() == 1,
+                "automatic drawing accepts a single stop");
+            check(PlannerEntry.ASYNC_MAP_DRAFT.minStops() == 3,
+                "legacy receipt draft still requires three stops");
+            check(PlannerEntry.MAP_DRAFT.minStops() == 3,
+                "sync map draft still requires three stops");
+            check(PlannerEntry.TEXT.minStops() == 3,
+                "legacy text entry still requires three stops");
         } finally {
             legacy.server.stop(0);
             current.server.stop(0);

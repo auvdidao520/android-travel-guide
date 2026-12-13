@@ -27,6 +27,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.itinerary.PlannablePlacesHostTest
       - name: Check picker system-back cancel clears unsubmitted checks
         run: python3 tests/test_picker_system_cancel.py
+      - name: Check plan-trip picker opens at one to three stops
+        run: python3 tests/test_plan_trip_picker_one_to_three.py
       - name: Check notebook map entry keeps place plannable
         run: python3 tests/test_saved_place_links.py
       - name: Check single saved map can supplement planner stops
