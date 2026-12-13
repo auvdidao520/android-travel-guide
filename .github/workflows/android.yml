@@ -895,5 +895,7 @@ jobs:
         run: python3 tests/test_avatar_replace_commit_verified.py
       - name: Check legacy text planner accepts newline preference
         run: python3 tests/test_legacy_text_planner_newline_preference.py
+      - name: Check profile notes preview reads only three bodies
+        run: python3 tests/test_profile_notes_preview_limit.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
