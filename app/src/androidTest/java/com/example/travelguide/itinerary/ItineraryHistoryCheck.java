@@ -163,7 +163,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
             require(store.updateRoute(old.id, old.routeJson, newRoute), "route edit committed");
             ItineraryDayStore.State loaded = ItineraryDayStore.load(store, old.id);
             ItineraryDays days = loaded.days.add("第二天", null, newRoute).move("C", 1, newRoute);
-            require(ItineraryDayStore.save(store, loaded, days) == ItineraryDayStore.Result.SAVED,
+            require(ItineraryDayStore.save(store, loaded, days, false) == ItineraryDayStore.Result.SAVED,
                 "day layout committed after route edit");
             // The card needs no visit marks; a broken visit schema
             // cannot prevent the matching route/layout from loading.
@@ -536,7 +536,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 require(!ItineraryDayStore.hasSchedule(store, id), "no saved layout before day layout");
                 var multi = before.days.add("第二天", java.time.LocalDate.of(2030, 1, 2), route)
                     .move("B", 1, route);
-                require(ItineraryDayStore.save(store, before, multi) == ItineraryDayStore.Result.SAVED, "save");
+                require(ItineraryDayStore.save(store, before, multi, false) == ItineraryDayStore.Result.SAVED, "save");
                 require(ItineraryDayStore.hasSchedule(store, id), "day layout saved");
                 // Issue #35: the whole day-scheduled trip exports and imports
                 // as a copy carrying its layout; the source row is untouched.
@@ -554,7 +554,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     "imported copy keeps day partition and dates");
                 require(ItineraryDayStore.load(store, id).days.json().equals(multi.json()),
                     "source layout unchanged by import");
-                require(ItineraryDayStore.save(store, before, before.days) == ItineraryDayStore.Result.CHANGED,
+                require(ItineraryDayStore.save(store, before, before.days, false) == ItineraryDayStore.Result.CHANGED,
                     "stale editor cannot overwrite");
                 // Issue #196: after a commit whose read-back fails, the
                 // locally rebuilt committed state carries the stored
@@ -563,7 +563,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 require(committed.stored != null
                     && committed.stored.equals(ItineraryDayStore.load(store, id).stored),
                     "issue 196: committed token matches the stored layout");
-                require(ItineraryDayStore.save(store, committed, multi) == ItineraryDayStore.Result.SAVED,
+                require(ItineraryDayStore.save(store, committed, multi, false) == ItineraryDayStore.Result.SAVED,
                     "issue 196: save from committed state does not hit a version conflict");
                 try {
                     store.updateRoute(id, before.entry.routeJson, route.move(1, 0));
@@ -582,7 +582,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                     + "PRIMARY KEY(trip_id, stop_id))");
                 db.execSQL("INSERT INTO trip_visits VALUES (?, 'B')", new Object[]{id});
                 var movedBack = state.days.move("B", 0, state.entry.route);
-                require(ItineraryDayStore.save(store, state, movedBack) == ItineraryDayStore.Result.VISITED,
+                require(ItineraryDayStore.save(store, state, movedBack, false) == ItineraryDayStore.Result.VISITED,
                     "a new visit between load and save protects its day");
                 require(ItineraryDayStore.load(store, id).visited.contains("B"), "visit remains intact");
             }
@@ -772,7 +772,7 @@ public final class ItineraryHistoryCheck extends Instrumentation {
                 var before = ItineraryDayStore.load(store, id);
                 var multi = before.days.add("第二天", java.time.LocalDate.of(2030, 1, 2), route)
                     .move(b.id, 1, route);
-                require(ItineraryDayStore.save(store, before, multi) == ItineraryDayStore.Result.SAVED,
+                require(ItineraryDayStore.save(store, before, multi, false) == ItineraryDayStore.Result.SAVED,
                     "seed day layout");
             }
             return id;
