@@ -86,6 +86,7 @@ public final class ItineraryActivity extends Activity {
     private boolean heroEntered;
     private String lastRequest;
     private ItineraryRoute selectedRoute, plannedRoute;
+    private DraftEditorRoads draftEditorRoads;
     private String savedFingerprint;
     // Fingerprint of an accepted save whose completion has not been observed by
     // this instance; survives recreation so the new instance can reconcile.
@@ -356,6 +357,8 @@ public final class ItineraryActivity extends Activity {
             if (plannedRoute != null && draftRevision != null)
                 TripMapPreview.restoreConfirmed(plannedRoute, draftRevision);
         }
+        if (getLastNonConfigurationInstance() instanceof DraftEditorRoads roads
+                && roads.owns(plannedRoute, draftRevision)) draftEditorRoads = roads;
         Object retained = getLastNonConfigurationInstance();
         boolean resumingReceipt = retained instanceof AsyncMapDraft && lastRequest != null
                 && lastRequest.equals(((AsyncMapDraft) retained).goal)
@@ -383,6 +386,10 @@ public final class ItineraryActivity extends Activity {
     }
 
     @Override public Object onRetainNonConfigurationInstance() {
+        // Preserve trusted evidence only when it does not displace an
+        // in-flight request or a save's own rotation handoff.
+        if (draftEditorRoads != null && pendingSaveFingerprint == null
+                && asyncPlan == null && asyncDraft == null) return draftEditorRoads;
         // Receipts live in this process only; do not put them into the saved Bundle.
         // At most one receipt flow is active at a time (PlannerEntry decides).
         return asyncPlan != null ? asyncPlan : asyncDraft;
@@ -423,6 +430,7 @@ public final class ItineraryActivity extends Activity {
         loading = false;
         lastRequest = null;
         draftRevision = null;
+        clearDraftEditorRoads();
         plannedRoute = null;
         rows = null;
         error = null;
@@ -500,9 +508,15 @@ public final class ItineraryActivity extends Activity {
         requestPlan(text);
     }
 
+    private void clearDraftEditorRoads() {
+        if (draftEditorRoads != null) draftEditorRoads.revokeHandoffs();
+        draftEditorRoads = null;
+    }
+
     private void begin(String text) {
         lastRequest = text;
         draftRevision = null;
+        clearDraftEditorRoads();
         // A new request supersedes any unconsumed preview from the previous draft.
         TripMapPreview.clear();
         taskStage = null;
@@ -708,6 +722,8 @@ public final class ItineraryActivity extends Activity {
             rows = formatted;
             plannedRoute = route;
             draftRevision = revision;
+            clearDraftEditorRoads();
+            draftEditorRoads = DraftEditorRoads.from(completedDraft);
             error = failure;
             // A newer draft typed while waiting wins over restoring
             // the failed preference (#757); blank-only input is not
@@ -812,6 +828,10 @@ public final class ItineraryActivity extends Activity {
         // adjacent in the same direction with unchanged coordinates keeps
         // its confirmed mode/duration, as its road does on the map (#148).
         rows = PlanRow.afterEdit(plannedRoute, rows, edit);
+        if (draftEditorRoads != null) {
+            draftEditorRoads.revokeHandoffs();
+            draftEditorRoads = draftEditorRoads.afterEdit(edit);
+        }
         plannedRoute = edit;
         if (pendingSaveFingerprint != null) {
             // A save of the pre-edit route may still be in flight (its
@@ -1015,7 +1035,7 @@ public final class ItineraryActivity extends Activity {
         if (control.editVisible()) {
             Button edit = button("在地图上编辑", true);
             edit.setOnClickListener(v -> startActivityForResult(
-                ItineraryRouteActivity.editDraft(this, plannedRoute, draftRevision), EDIT_DRAFT));
+                ItineraryRouteActivity.editDraft(this, plannedRoute, draftRevision, draftEditorRoads), EDIT_DRAFT));
             add(plan, edit, 12);
         }
         Button save = button(control.saveLabel(), true);
