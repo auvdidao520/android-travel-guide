@@ -958,5 +958,7 @@ jobs:
         run: python3 tests/test_note_pin_dedup_linear.py
       - name: Check profile preview groups stops by day (#805)
         run: python3 tests/test_profile_history_day_groups.py
+      - name: Check history reads not blocked by file transfer (#807)
+        run: python3 tests/test_history_read_not_blocked_by_transfer.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
