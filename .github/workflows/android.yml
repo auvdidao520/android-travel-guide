@@ -93,6 +93,8 @@ jobs:
         run: python3 tests/test_itinerary_import_close_failure.py
       - name: Check replacement picker never stacks two dialogs
         run: python3 tests/test_replacement_picker_single.py
+      - name: Check directions supersedes pending replacement picker
+        run: python3 tests/test_directions_supersedes_replacement.py
       - name: Check same-coordinate leg keeps other road queries pending
         run: python3 tests/test_same_point_estimate.py
       - name: Check profile direct opens selected route-less trip
