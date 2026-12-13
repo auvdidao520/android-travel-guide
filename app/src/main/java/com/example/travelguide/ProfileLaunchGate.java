@@ -68,6 +68,17 @@ final class ProfileLaunchGate {
         inFlightKeys.remove(key);
     }
 
+    /** Whether {@code key}'s request is still undelivered (#838). */
+    boolean inFlight(String key) {
+        return inFlightKeys.containsKey(key);
+    }
+
+    /** The claim of {@code key}'s in-flight request, or 0 (#838). */
+    long claimOf(String key) {
+        Long claim = inFlightKeys.get(key);
+        return claim == null ? 0 : claim;
+    }
+
     // Reselecting an earlier read can move latestClaim backwards;
     // a new claim must never reuse a still-pending read's id.
     private long nextClaim;

@@ -180,6 +180,17 @@ public final class TripCameraStateHostTest {
         equal(true, changed.movedSinceLocate());
         cases++;
 
+        // Issue #837: a camera lock saved for route A must not be
+        // re-applied to route X swapped in while the panel was gone;
+        // the same route (road completion, rename) keeps it, and a
+        // lock with no recorded route never transfers.
+        equal(true, TripCameraState.restoredUserMoved("A@30,120", "A@30,120", true));
+        equal(false, TripCameraState.restoredUserMoved("A@30,120", "X@31,121", true));
+        equal(false, TripCameraState.restoredUserMoved(null, "A@30,120", true));
+        equal(false, TripCameraState.restoredUserMoved("A@30,120", null, true));
+        equal(false, TripCameraState.restoredUserMoved("A@30,120", "A@30,120", false));
+        cases++;
+
         System.out.println("TripCameraStateHostTest: " + cases + " cases passed");
     }
 

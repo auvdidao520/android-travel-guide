@@ -68,6 +68,7 @@ public final class TravelMapPanel extends FrameLayout {
     private static final String PIN_SAVING = "home_pin_saving";
     private static final String PIN_SAVE_ID = "home_pin_save_id";
     private static final String TRIP_CAMERA_USER_MOVED = "home_trip_camera_user_moved";
+    private static final String TRIP_CAMERA_ROUTE = "home_trip_camera_route";
     private static final String TRIP_BAR_EXPANDED = "home_trip_bar_expanded";
     // The draft this page is showing (#863): route + revision ride
     // in saved state so a process reclaimed during external
@@ -160,8 +161,14 @@ public final class TravelMapPanel extends FrameLayout {
                     savedState.getString(TRIP_REVISION));
         }
         tripPending = trip != null;
+        // The saved camera lock belongs to the route it was set on
+        // (#837): if the session swapped a stop while this panel
+        // was gone, the retained route is a different one and must
+        // frame itself, not inherit the old route's lock.
         tripCamera = new TripCameraState(trip == null ? null : trip.route(),
-            savedState != null && savedState.getBoolean(TRIP_CAMERA_USER_MOVED),
+            savedState != null && TripCameraState.restoredUserMoved(
+                savedState.getString(TRIP_CAMERA_ROUTE), routeKey(trip),
+                savedState.getBoolean(TRIP_CAMERA_USER_MOVED)),
             savedState != null && savedState.getBoolean(MOVED_SINCE_LOCATE));
         // Same retained draft after recreation: keep the trip bar as
         // the user left it instead of folding the stops away (#339).
@@ -514,6 +521,24 @@ public final class TravelMapPanel extends FrameLayout {
         if (mapView != null) mapView.onPause();
     }
 
+    /**
+     * Identity of the route a camera lock belongs to (#837): stop
+     * ids and coordinates in order. Renaming a stop or completing
+     * its roads keeps the key; swapping, moving or reordering a
+     * stop changes it. Null when no trip is shown.
+     */
+    private static String routeKey(
+            com.example.travelguide.itinerary.TripMapPreview trip) {
+        if (trip == null || trip.route() == null) return null;
+        StringBuilder key = new StringBuilder();
+        for (var stop : trip.route().stops()) {
+            if (key.length() > 0) key.append('\u001f');
+            key.append(stop.id).append('@')
+                .append(stop.latitude).append(',').append(stop.longitude);
+        }
+        return key.length() == 0 ? null : key.toString();
+    }
+
     public void saveMap(Bundle state) {
         state.putBoolean(PIN_OPEN, !pinPanelIsClosed());
         if (pinDraftLat != null) {
@@ -525,6 +550,7 @@ public final class TravelMapPanel extends FrameLayout {
             state.putLong(PIN_SAVE_ID, pinSaveId);
         }
         state.putBoolean(TRIP_CAMERA_USER_MOVED, tripCamera.userMoved());
+        state.putString(TRIP_CAMERA_ROUTE, routeKey(trip));
         state.putBoolean(TRIP_BAR_EXPANDED, tripBarExpanded);
         // Save the shown draft for process-death restore (#863),
         // but never a superseded one: a new selection/plan cleared

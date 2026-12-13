@@ -41,6 +41,7 @@ import java.util.Locale;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -175,11 +176,15 @@ public final class TravelNotesActivity extends Activity {
         if (getActionBar() != null) getActionBar().hide();
         setTitle("旅行笔记");
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        unpackPins();
         // A pins retry that already settled in the previous instance
         // outranks the launch intent (#442): rotation must not revive
-        // the original read failure over a successful retry.
-        restorePins(savedState);
+        // the original read failure over a successful retry. With a
+        // saved outcome the intent candidates are never unpacked at
+        // all (#790): processing the same full list only to clear it
+        // doubled the open cost on every rotation.
+        if (savedState != null && savedState.containsKey("pinsLoadFailed"))
+            restorePins(savedState);
+        else unpackPins();
 
         frame = new LinearLayout(this);
         frame.setOrientation(LinearLayout.VERTICAL);
@@ -544,12 +549,23 @@ public final class TravelNotesActivity extends Activity {
 
     private void unpackPins() {
         pinsLoadFailed = getIntent().getBooleanExtra(EXTRA_PINS_LOAD_FAILED, false);
-        ArrayList<String> ids = getIntent().getStringArrayListExtra(EXTRA_PIN_IDS);
-        ArrayList<String> labels = getIntent().getStringArrayListExtra(EXTRA_PIN_LABELS);
+        addKnownPins(getIntent().getStringArrayListExtra(EXTRA_PIN_IDS),
+            getIntent().getStringArrayListExtra(EXTRA_PIN_LABELS));
+    }
+
+    /**
+     * Order-preserving dedup by place id in linear time (#790): a
+     * hash set of kept ids replaces rescanning the kept list for
+     * every candidate, which made opening the notebook quadratic
+     * in the saved-place count.
+     */
+    private void addKnownPins(ArrayList<String> ids, ArrayList<String> labels) {
         if (ids == null || labels == null) return;
+        HashSet<String> seen = new HashSet<>();
+        for (NotesStore.Pin old : knownPins) seen.add(old.id);
         for (int i = 0; i < Math.min(ids.size(), labels.size()); i++) {
             NotesStore.Pin pin = pinOrNull(ids.get(i), labels.get(i));
-            if (pin != null && knownPins.stream().noneMatch(old -> old.id.equals(pin.id))) knownPins.add(pin);
+            if (pin != null && seen.add(pin.id)) knownPins.add(pin);
         }
     }
 
@@ -557,15 +573,9 @@ public final class TravelNotesActivity extends Activity {
     private void restorePins(Bundle savedState) {
         if (savedState == null || !savedState.containsKey("pinsLoadFailed")) return;
         pinsLoadFailed = savedState.getBoolean("pinsLoadFailed");
-        ArrayList<String> ids = savedState.getStringArrayList("knownPinIds");
-        ArrayList<String> labels = savedState.getStringArrayList("knownPinLabels");
         knownPins.clear();
-        if (ids == null || labels == null) return;
-        for (int i = 0; i < Math.min(ids.size(), labels.size()); i++) {
-            NotesStore.Pin pin = pinOrNull(ids.get(i), labels.get(i));
-            if (pin != null && knownPins.stream().noneMatch(old -> old.id.equals(pin.id)))
-                knownPins.add(pin);
-        }
+        addKnownPins(savedState.getStringArrayList("knownPinIds"),
+            savedState.getStringArrayList("knownPinLabels"));
     }
 
     /** An import still running (or undelivered) bars another import (#478). */
