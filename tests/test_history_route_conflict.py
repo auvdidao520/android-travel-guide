@@ -17,5 +17,21 @@ class HistoryRouteConflict(unittest.TestCase):
         self.assertIn('HistoryRouteSave.failureMessage(conflict)', block)
 
 
+    def test_layout_is_not_a_missing_read_that_allows_writing(self):
+        block = ACTIVITY[ACTIVITY.index('private void save()'):ACTIVITY.index('private void showOriginal()')]
+        check = block.index('HistoryRouteSave.decide(frozenNow,')
+        write = block.index('store.updateRoute(')
+        self.assertLess(block.index('frozenNow || readCurrent'), check)
+        self.assertLess(check, write)
+        self.assertIn('ItineraryDayStore.hasSchedule(store, id)', block[write:],
+                      'the trigger can win after the first check')
+        frozen = block[block.index('if (frozen) {'):block.index('else if (saved)')]
+        self.assertIn('pendingOriginal = expected;', frozen)
+        self.assertIn('pendingDraft = proposed.toJson();', frozen)
+        self.assertIn('load(null);', frozen)
+        self.assertIn('case COMPARE_SCHEDULED:', ACTIVITY)
+        self.assertIn('if (dirty() && !comparingDraft())', ACTIVITY)
+
+
 if __name__ == '__main__':
     unittest.main()

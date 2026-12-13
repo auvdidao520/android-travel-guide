@@ -42,7 +42,7 @@ final class HistoryRouteLoad {
     }
 
     /** What to do with an unsaved-edit restore pair on this read. */
-    enum DraftRestore { NONE, RESTORE, ALREADY_SAVED, HOLD_UNKNOWN, DROP_CONFLICT }
+    enum DraftRestore { NONE, RESTORE, ALREADY_SAVED, HOLD_UNKNOWN, COMPARE_SCHEDULED, DROP_CONFLICT }
 
     static DraftRestore draftRestore(Schedule schedule, String stored,
             String pendingOriginal, String pendingDraft) {
@@ -55,11 +55,10 @@ final class HistoryRouteLoad {
      * conflict: when the record version is unchanged the draft is
      * held read-only for a re-read that can confirm the trip is
      * still editable, instead of being dropped with a conflict
-     * notice. A moved version is a real conflict in every state,
-     * a confirmed schedule freezes the edit, and a draft that
-     * already landed stays saved. An unparseable draft only drops
-     * once editing is confirmed open; while unknown it is held
-     * and judged on the re-read like any other draft.
+     * notice. A saved layout freezes editing; a valid draft is
+     * still available for comparison, never as the scheduled route
+     * (#821). A draft that already landed stays saved. An unreadable
+     * draft can only wait while the schedule is unknown.
      */
     static DraftRestore draftRestore(Schedule schedule, String stored,
             String pendingOriginal, String pendingDraft,
@@ -68,10 +67,14 @@ final class HistoryRouteLoad {
         if (pendingDraft.equals(stored)
                 && !pendingDraft.equals(pendingOriginal))
             return DraftRestore.ALREADY_SAVED;
+        if (schedule == Schedule.SCHEDULED)
+            return stored != null && draftParseable && pendingOriginal != null
+                && !pendingDraft.equals(pendingOriginal)
+                ? DraftRestore.COMPARE_SCHEDULED : DraftRestore.DROP_CONFLICT;
         if (stored == null || !stored.equals(pendingOriginal))
             return DraftRestore.DROP_CONFLICT;
         if (schedule == Schedule.UNKNOWN) return DraftRestore.HOLD_UNKNOWN;
-        if (schedule == Schedule.SCHEDULED || !draftParseable)
+        if (!draftParseable)
             return DraftRestore.DROP_CONFLICT;
         return DraftRestore.RESTORE;
     }
