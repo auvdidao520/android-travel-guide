@@ -24,7 +24,7 @@ test('the staged download runs the connector and the plan_trip executor without 
     'plan-trip-native.test.mjs',
     'plan-trip-receipts.mjs', 'plan-trip-receipts.test.mjs', 'plan-trip-reply.mjs',
     'plan-trip-reply.test.mjs', 'plan-trip-stop.test.mjs', 'plan-trip-worker.mjs',
-    'plan-trip-worker.test.mjs',
+    'plan-trip-worker.test.mjs', 'route-direction-fixtures.json',
   ]);
   // #545: the explicit package whitelist must not silently drift
   // behind the source tree. Every server regression test ships in

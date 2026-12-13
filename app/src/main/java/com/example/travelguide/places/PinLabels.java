@@ -95,6 +95,37 @@ final class PinLabels {
         return labels;
     }
 
+    /**
+     * Display-only detail aligned with a planner candidate (#816).
+     * The picker labels same-name rows "name · detail" (#128), but
+     * custom markers keep their distinguishing note in description
+     * with an empty address, so address-only candidates rendered two
+     * identical rows for different IDs/coordinates. A local marker's
+     * note travels here -- with its coordinates, so even same-note
+     * markers differ -- while a network place keeps its address and
+     * its description never becomes a label. This text is only ever
+     * shown locally: name, ID and coordinates handed to planning are
+     * untouched, and the note joins no planning request.
+     */
+    static String plannerDetail(boolean localMarker, String note,
+                                String address, double latitude,
+                                double longitude) {
+        boolean located = Double.isFinite(latitude)
+            && Double.isFinite(longitude)
+            && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180;
+        String coordinates = located ? String.format(java.util.Locale.US,
+            "%.5f, %.5f", latitude, longitude) : "";
+        if (localMarker) {
+            String text = oneLine(note);
+            if (!text.isEmpty())
+                return coordinates.isEmpty() ? text
+                    : text + "（" + coordinates + "）";
+            return coordinates;
+        }
+        String text = oneLine(address);
+        return text.isEmpty() ? coordinates : text;
+    }
+
     private static String shownName(Row row) {
         String name = oneLine(row.name());
         return row.demo() ? name + "（示例）" : name;

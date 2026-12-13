@@ -62,6 +62,44 @@ test('a workspace reached through a symlink still publishes the draft artifact',
   assert.equal(draft.draft.revision, revision);
 });
 
+test('plan_trip note lengths follow the published Unicode code point limits (#813)', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'trip-worker-notes-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const [label, value, accepted] of [
+    ['Han', '字'.repeat(180), true],
+    ['mixed', '字'.repeat(179) + '🌏', true],
+    ['astral', '🌏'.repeat(180), true],
+    ['combining', 'e\u0301'.repeat(90), true],
+    ['Han over limit', '字'.repeat(181), false],
+    ['astral over limit', '🌏'.repeat(181), false],
+    ['combining over limit', 'e\u0301'.repeat(91), false],
+    ['blank', '　', false],
+    ['control', '甲\n乙', false],
+  ]) {
+    const workspace = await mkdtemp(join(root, 'workspace-'));
+    const workdir = join(workspace, 'tasks', 't1');
+    await mkdir(workdir, { recursive: true });
+    const worker = wrapper({ workspace, workdir });
+    const caller = { authority: {} };
+    const { properties } = worker.tools(caller).find(({ name }) => name === 'plan_trip').inputSchema;
+    assert.equal(properties.stops.items.properties.note.maxLength, 180);
+    assert.equal(properties.notes.items.maxLength, 180);
+    const input = { ...proposal, stops: [{ placeId: 'lake', note: value }], notes: [value] };
+    if (accepted) {
+      const result = await worker.call('plan_trip', input, caller);
+      const draft = JSON.parse(await readFile(join(workspace, result.data.artifact), 'utf8')).draft;
+      assert.equal(draft.stops[0].note, value, label);
+      assert.deepEqual(draft.notes, [value], label);
+    } else {
+      // Check each field separately so one cannot mask a missing check on the other.
+      for (const invalid of [{ ...input, notes: [] }, { ...input, stops: proposal.stops }]) {
+        await assert.rejects(worker.call('plan_trip', invalid, caller),
+          { message: 'invalid_plan_trip_proposal' }, label);
+      }
+    }
+  }
+});
+
 test('a task directory redirected elsewhere is still refused', async (t) => {
   const dirs = await linkedWorkspace(t);
   if (!dirs) return t.skip('directory links disabled');

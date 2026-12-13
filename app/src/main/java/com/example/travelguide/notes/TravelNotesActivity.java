@@ -59,7 +59,10 @@ public final class TravelNotesActivity extends Activity {
     private static final String EXTRA_PIN_LABELS = "com.example.travelguide.notes.PIN_LABELS";
     private static final String EXTRA_PINS_LOAD_FAILED = "com.example.travelguide.notes.PINS_LOAD_FAILED";
     private static final int CHOOSE_PHOTOS = 808;
-    private static final int IMPORT_NOTE = 809;
+    // The note picker uses its own request-code range so a result from
+    // an earlier dismissed chooser cannot consume the next selection.
+    private static final int FIRST_NOTE_PICKER = 0x4000;
+    private static final int LAST_NOTE_PICKER = 0x7fff;
     private static final int EXPORT_NOTE = 810;
     // Unified with TravelUi: lake-wash page, white cards, teal accent.
     private static final int INK = TravelUi.INK;
@@ -79,6 +82,14 @@ public final class TravelNotesActivity extends Activity {
     private ScrollView scroll;
     private EditText titleField;
     private EditText bodyField;
+    // Editor selection/focus/scroll captured at save time (#822),
+    // re-applied once to the rebuilt editor after recreation and
+    // then consumed, so later in-place redraws never jump back.
+    private boolean pendingEditorRestore;
+    private int restoredTitleSelectionStart, restoredTitleSelectionEnd;
+    private int restoredBodySelectionStart, restoredBodySelectionEnd;
+    private String restoredFocusedField;
+    private int restoredEditorScrollY;
     private TextView primaryAction;
     private View newNoteFab;
     private Draft draft;
@@ -86,6 +97,9 @@ public final class TravelNotesActivity extends Activity {
     private PendingNoteDelete pendingDelete;
     private PendingNoteSave pendingSave;
     private PendingNoteOpen pendingOpen;
+    // Waiting for Android's chooser, not reading or importing a file yet.
+    private int importPickerRequest;
+    private int nextImportPickerRequest = FIRST_NOTE_PICKER;
     private String pendingExport;
     private PendingExport preparingExport;
     // A prepared export (or its failure notice) that finished
@@ -197,6 +211,10 @@ public final class TravelNotesActivity extends Activity {
         TravelUi.reveal(glassBar);
         TravelUi.reveal(newNoteFab, TravelUi.STAGGER_STEP_MS);
 
+        if (savedState != null) {
+            importPickerRequest = savedState.getInt("importPickerRequest");
+            nextImportPickerRequest = savedState.getInt("nextImportPickerRequest", FIRST_NOTE_PICKER);
+        }
         pendingExport = savedState == null ? null : savedState.getString("pendingExport");
         if (savedState != null) listAnchor = NoteListAnchor.restore(
             savedState.getString("listAnchorId"),
@@ -230,6 +248,20 @@ public final class TravelNotesActivity extends Activity {
         Bundle savedDraft = savedState == null ? null : savedState.getBundle("editor");
         if (savedDraft != null) {
             draft = Draft.restore(savedDraft);
+            if (savedState.containsKey("editorScrollY")) {
+                pendingEditorRestore = true;
+                restoredTitleSelectionStart =
+                    savedState.getInt("editorTitleSelectionStart");
+                restoredTitleSelectionEnd =
+                    savedState.getInt("editorTitleSelectionEnd");
+                restoredBodySelectionStart =
+                    savedState.getInt("editorBodySelectionStart");
+                restoredBodySelectionEnd =
+                    savedState.getInt("editorBodySelectionEnd");
+                restoredFocusedField =
+                    savedState.getString("editorFocusedField");
+                restoredEditorScrollY = savedState.getInt("editorScrollY");
+            }
             drawEditor();
         } else if (savedState == null && getIntent().getBooleanExtra(EXTRA_OPEN_NEW, false)) {
             startDraft(pinOrNull(getIntent().getStringExtra(EXTRA_PIN_ID),
@@ -408,6 +440,23 @@ public final class TravelNotesActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         syncFields();
         if (draft != null) out.putBundle("editor", draft.snapshot());
+        // The draft text alone rebuilt the editor at the top with
+        // no selection or focus (#822): carry where the user was
+        // editing and reading, for the same draft only.
+        if (draft != null && titleField != null && bodyField != null) {
+            out.putInt("editorTitleSelectionStart",
+                titleField.getSelectionStart());
+            out.putInt("editorTitleSelectionEnd",
+                titleField.getSelectionEnd());
+            out.putInt("editorBodySelectionStart",
+                bodyField.getSelectionStart());
+            out.putInt("editorBodySelectionEnd",
+                bodyField.getSelectionEnd());
+            out.putString("editorFocusedField",
+                bodyField.hasFocus() ? "body"
+                    : titleField.hasFocus() ? "title" : null);
+            out.putInt("editorScrollY", scroll.getScrollY());
+        }
         // A full-photo preview loading or showing survives rotation
         // (#704): persist only its photo id; the recreated page
         // reopens it if the photo is still in the restored draft.
@@ -438,6 +487,8 @@ public final class TravelNotesActivity extends Activity {
         }
         if (pendingOpen != null && draft == null)
             out.putString("pendingOpen", pendingOpen.noteId);
+        out.putInt("importPickerRequest", importPickerRequest);
+        out.putInt("nextImportPickerRequest", nextImportPickerRequest);
         out.putString("pendingExport", pendingExport);
         if (preparingExport != null) out.putString("preparingExport", preparingExport.noteId);
         if (heldExportFailed) out.putBoolean("heldExportFailed", true);
@@ -836,10 +887,34 @@ public final class TravelNotesActivity extends Activity {
         }
         // Do not launch the keyboard until the user chooses a field.
         content.setFocusableInTouchMode(true);
-        if (!titleField.hasFocus() && !bodyField.hasFocus()) content.requestFocus();
+        if (pendingEditorRestore) {
+            // Recreation of the same draft (#822): put the selection
+            // (clamped to the restored text), the editing focus and
+            // the reading position back where the user left them,
+            // once -- later redraws of this instance must not jump.
+            pendingEditorRestore = false;
+            int[] titleSelection = EditorSelection.clamp(
+                restoredTitleSelectionStart, restoredTitleSelectionEnd,
+                titleField.getText().length());
+            titleField.setSelection(titleSelection[0], titleSelection[1]);
+            int[] bodySelection = EditorSelection.clamp(
+                restoredBodySelectionStart, restoredBodySelectionEnd,
+                bodyField.getText().length());
+            bodyField.setSelection(bodySelection[0], bodySelection[1]);
+            if ("body".equals(restoredFocusedField)) bodyField.requestFocus();
+            else if ("title".equals(restoredFocusedField)) titleField.requestFocus();
+            else content.requestFocus();
+            final int scrollY = Math.max(0, restoredEditorScrollY);
+            scroll.post(() -> scroll.scrollTo(0, scrollY));
+        } else if (!titleField.hasFocus() && !bodyField.hasFocus()) {
+            content.requestFocus();
+        }
     }
 
     private void drawReceived(Draft current) {
+        // A received note has no editor to restore selection into;
+        // drop any pending restore so it cannot land on a later draft.
+        pendingEditorRestore = false;
         titleField = null;
         bodyField = null;
         newNoteFab.setVisibility(View.GONE);
@@ -1023,14 +1098,20 @@ public final class TravelNotesActivity extends Activity {
     }
 
     private void chooseImport() {
-        if (busy || importGateHeld() || draft != null) return;
+        if (busy || importGateHeld() || draft != null || importPickerRequest != 0) return;
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain",
                         "application/octet-stream"});
+        int request = nextImportPickerRequest;
+        nextImportPickerRequest = request == LAST_NOTE_PICKER ? FIRST_NOTE_PICKER : request + 1;
+        importPickerRequest = request;
+        updatePrimaryAction();
         try {
-            startActivityForResult(picker, IMPORT_NOTE);
-        } catch (ActivityNotFoundException e) {
+            startActivityForResult(picker, request);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            importPickerRequest = 0;
+            updatePrimaryAction();
             toast("找不到系统文件选择器。");
         }
     }
@@ -1112,7 +1193,9 @@ public final class TravelNotesActivity extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
         super.onActivityResult(requestCode, resultCode, result);
         Uri selection = resultCode == RESULT_OK && result != null ? result.getData() : null;
-        if (requestCode == IMPORT_NOTE) {
+        if (importPickerRequest != 0 && requestCode == importPickerRequest) {
+            importPickerRequest = 0;
+            updatePrimaryAction();
             if (selection != null) importNote(selection);
             return;
         }
@@ -1545,9 +1628,17 @@ public final class TravelNotesActivity extends Activity {
         toast(message);
     }
 
+    private void updatePrimaryAction() {
+        // While the file picker is outstanding, disable only the list's
+        // import action. Editor actions and existing transfer rules are
+        // governed by their own normal busy state.
+        if (primaryAction != null)
+            primaryAction.setEnabled(!busy && (draft != null || importPickerRequest == 0));
+    }
+
     private void setBusy(boolean pending) {
         busy = pending;
-        if (primaryAction != null) primaryAction.setEnabled(!pending);
+        updatePrimaryAction();
         if (titleField != null) titleField.setEnabled(!pending);
         if (bodyField != null) bodyField.setEnabled(!pending);
     }

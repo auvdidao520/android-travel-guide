@@ -51,6 +51,11 @@ public final class ItineraryActivity extends Activity {
     // the user actually typed, which may coincidentally be identical
     // to the last request (#466).
     private static final String DRAFT_RETRY_COPY = "draft_is_retry_copy";
+    // The recognised deliberate-stop / cancelled-waiting failures
+    // (#853): one spelling shared by planFailure and the hint check,
+    // so a stopped plan never gains a retry nudge by drift.
+    private static final String STOPPED_ERROR = "此行程已停止。";
+    private static final String CANCELLED_ERROR = "已取消等待此行程。";
     private static final String PICK_COORDINATES = "先从出行页选择带坐标的地图地点";
     private static final String PICK_THREE_PLACES = "先在出行页选择 3 个地点";
     private static final int INK = TravelUi.INK;
@@ -813,9 +818,9 @@ public final class ItineraryActivity extends Activity {
         switch (failure.problem) {
             case BUSY: return "行程服务正忙，稍后再试。";
             case TIMED_OUT: return receipt ? "等待已超时，任务可能仍在执行。未重新发送。" : "这次规划超时了。";
-            case STOPPED: return "此行程已停止。";
+            case STOPPED: return STOPPED_ERROR;
             case PLAN_UNAVAILABLE: return "这次无法规划出合适的行程，请调整地点或需求后再试。";
-            case CANCELLED: return "已取消等待此行程。";
+            case CANCELLED: return CANCELLED_ERROR;
             case UNAVAILABLE: return "行程服务暂时不可用，请稍后再试。";
             case INVALID_REPLY: return "行程返回不完整，请重试。";
             case INVALID_REQUEST: return "地点或偏好不符合要求。";
@@ -1027,8 +1032,12 @@ public final class ItineraryActivity extends Activity {
             // (#757): a different draft typed while waiting is not
             // the failed preference, and must not be presented as
             // the retry text.
+            // A plan the user deliberately stopped (or cancelled
+            // waiting for) keeps its editable text but gets no
+            // retry nudge (#853).
             String hint = error == null ? null
-                : PlannerInput.failureHint(composer.getText().toString(), lastRequest);
+                : PlannerInput.failureHint(composer.getText().toString(), lastRequest,
+                    STOPPED_ERROR.equals(error) || CANCELLED_ERROR.equals(error));
             if (hint != null) add(plan, label(hint, 13, MUTED, false), 5);
             replies.addView(plan, planSpace);
             String planState = loading ? "loading:" + lastRequest
