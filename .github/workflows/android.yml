@@ -895,5 +895,7 @@ jobs:
         run: python3 tests/test_avatar_replace_commit_verified.py
       - name: Check legacy text planner accepts newline preference
         run: python3 tests/test_legacy_text_planner_newline_preference.py
+      - name: Check saving shown history order keeps manual camera
+        run: python3 tests/test_history_save_keeps_camera.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
