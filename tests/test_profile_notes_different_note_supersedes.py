@@ -1,5 +1,5 @@
 """Host regression for issue #715: on 「我的」, tapping 「打开游记」
-for one note and then, while saved pins still load, for a different
+for one note and then, for a different
 note was refused by the unkeyed notesLaunch gate, so only the first
 note opened. Different notes are different requests: the gate must
 be keyed by note id (as the saved-map gate is, #481), letting the
@@ -36,7 +36,10 @@ class ProfileNotesDifferentNoteSupersedes(unittest.TestCase):
 
     def test_later_tap_claims_shared_launch_order(self):
         body = open_notes()
-        self.assertLess(body.index('if (claim == 0) return;'), body.index('links.execute'))
+        # Since #812 no pins load here; the claim still precedes
+        # building/delivering the launch.
+        self.assertLess(body.index('if (claim == 0) return;'),
+                        body.index('withSavedPinsLoad'))
         self.assertIn('pendingLaunches.isLatestLaunch(claim)', body,
                       'the superseded earlier note must not launch')
 
