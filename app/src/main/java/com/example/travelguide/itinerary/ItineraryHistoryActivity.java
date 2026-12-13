@@ -174,14 +174,17 @@ public final class ItineraryHistoryActivity extends Activity {
         // An import was running when recreation hit (#450): receive
         // that one run's outcome here instead of dropping it. Never
         // re-import: the first run may already have saved the trip.
-        // If the process died first, nothing is retained and the
-        // outcome is honestly unconfirmed.
-        if (state != null && !legacy && state.getBoolean(PENDING_HISTORY_IMPORT)) {
-            if (retainedHistoryImport != null && !retainedHistoryImport.isConsumed()) {
-                attachedHistoryImport = retainedHistoryImport;
-                importingOrExporting = true;
-                attachedHistoryImport.attach(historyImportWakeup);
-            } else {
+        // Backing out mid-import and reopening history (#778) leaves
+        // no saved state, so attach the retained outcome either way;
+        // only a saved-state-marked import whose retained outcome is
+        // gone (process death) is honestly unconfirmed.
+        if (!legacy) {
+            boolean owed = state != null
+                && state.getBoolean(PENDING_HISTORY_IMPORT);
+            boolean retained = retainedHistoryImport != null
+                && !retainedHistoryImport.isConsumed();
+            attachRetainedHistoryImport();
+            if (owed && !retained) {
                 retainedHistoryImport = null;
                 notifyUser("导入结果未能确认，请先查看列表，避免重复导入。");
             }
@@ -227,6 +230,11 @@ public final class ItineraryHistoryActivity extends Activity {
         // Collect a transfer outcome that settled while this page
         // was recreated or paused (#424); delivered exactly once.
         if (!legacy) TRANSFER.attach(transferListener);
+        // A retained import outcome nobody claimed yet (#778): the
+        // page that started it was finished mid-import, or this page
+        // sat underneath it. Claim it here so success/failure shows
+        // exactly once instead of being retained forever.
+        attachRetainedHistoryImport();
         // Back on the history page: a picker/notice held while another
         // trip was open may show now, exactly once (#242).
         if (exportGate.consumeHeldOnResume()) {
@@ -925,6 +933,24 @@ public final class ItineraryHistoryActivity extends Activity {
             HistoryPendingImport.Outcome outcome) {
         TRANSFER.settle(transfer);
         pending.complete(outcome);
+    }
+
+    /**
+     * Attach this page to the retained import outcome (#778), if
+     * one is still unclaimed: reopening history after backing out
+     * mid-import, or returning to a page that sat underneath the
+     * importing one, receives that single run's result exactly
+     * once. The file is never re-read and the trip never re-saved;
+     * the shared transfer occupation still blocks concurrent
+     * import/export while the run is in flight.
+     */
+    private void attachRetainedHistoryImport() {
+        if (legacy || attachedHistoryImport != null) return;
+        if (retainedHistoryImport == null
+                || retainedHistoryImport.isConsumed()) return;
+        attachedHistoryImport = retainedHistoryImport;
+        importingOrExporting = true;
+        attachedHistoryImport.attach(historyImportWakeup);
     }
 
     /** Show the retained import outcome once, on whichever instance is alive. */
