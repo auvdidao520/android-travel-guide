@@ -247,6 +247,7 @@ jobs:
             tests/TripMapPreviewHostTest.java
           java -cp "$classes:$json_jar" \
             com.example.travelguide.itinerary.TripMapPreviewHostTest
+          python3 tests/test_trip_map_process_restore.py
       - name: Check async draft revision is kept for map editing
         run: |
           json_jar="$(mktemp -d)/json-20240303.jar"

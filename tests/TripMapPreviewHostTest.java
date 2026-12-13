@@ -329,6 +329,43 @@ final class TripMapPreviewHostTest {
             && TripMapPreview.take() == null && TripMapPreview.retained() == null,
             "issue 238: unconfirmed edit without a preview publishes nothing");
 
+        // Issue #726: the process was reclaimed and the session
+        // restored its confirmed draft from saved state, but the
+        // in-process preview (pending + retained) died with the
+        // process, so the travel map showed no stops at all.
+        // Restoring the session republishes the same confirmed
+        // stops, stops-only: no fake road lines, no invented
+        // mode/duration, and the map can say roads were not
+        // restored. No new draft request is involved.
+        TripMapPreview.clear();
+        check(TripMapPreview.restoreConfirmed(abc, "rev"),
+            "issue 726: restored confirmed draft reaches the map");
+        var processRestored = TripMapPreview.take();
+        check(processRestored != null && ids(processRestored).equals(List.of("a", "b", "c"))
+                && TripMapPreview.retained() == processRestored,
+            "issue 726: map stops match the restored session draft");
+        check(processRestored.stopsOnly() && processRestored.lines().isEmpty()
+                && processRestored.pendingRoads().isEmpty()
+                && processRestored.legs().equals(List.of(
+                    new TripMapPreview.Leg("a", "b", null, false),
+                    new TripMapPreview.Leg("b", "c", null, false))),
+            "issue 726: restored trip is stops-only, no borrowed roads");
+        // Restoring again (rotation in the same process) must not
+        // downgrade a preview that still carries its roads.
+        TripMapPreview.clear();
+        TripMapPreview.publish(draft(abc));
+        var withRoads = TripMapPreview.take();
+        TripMapPreview.retain(withRoads);
+        check(!TripMapPreview.restoreConfirmed(abc, "rev")
+                && TripMapPreview.retained() == withRoads
+                && !withRoads.lines().isEmpty() && !withRoads.stopsOnly(),
+            "issue 726: same-process restore keeps the drawn roads");
+        // Without a revision there is no confirmed draft to restore.
+        TripMapPreview.clear();
+        check(!TripMapPreview.restoreConfirmed(abc, null)
+                && TripMapPreview.take() == null && TripMapPreview.retained() == null,
+            "issue 726: unconfirmed draft restores nothing to the map");
+
         // With the map page foreground, the edit is delivered immediately.
         TripMapPreview.publish(draft(abc));
         List<TripMapPreview> foreground = new ArrayList<>();

@@ -741,11 +741,23 @@ public final class TravelMapPanel extends FrameLayout {
         NextStopBar bar = nextStopBar();
         tripBarWrap.setVisibility(bar.visible ? View.VISIBLE : View.GONE);
         if (!bar.visible) return;
-        tripSummary.setText(bar.summary);
+        // A draft restored after process death brings its stops
+        // back without road geometry (#726): say so on the bar
+        // itself, not only once expanded, and never draw a
+        // substitute line.
+        boolean roadsMissing = trip != null && trip.stopsOnly();
+        tripSummary.setText(bar.summary + (roadsMissing ? " · 道路未恢复" : ""));
         tripChevron.setRotation(tripBarExpanded ? 180f : 0f);
         tripExpanded.removeAllViews();
         tripExpanded.setVisibility(tripBarExpanded ? View.VISIBLE : View.GONE);
         if (!tripBarExpanded) return;
+        if (roadsMissing) {
+            TextView notice = TravelUi.text(host,
+                "道路未恢复：仅显示已确认站点，未重新查询路线。",
+                13, TravelUi.SECONDARY, false);
+            notice.setPadding(dp(2), dp(5), dp(6), dp(5));
+            tripExpanded.addView(notice);
+        }
         for (String row : bar.expandedRows()) {
             TextView stop = TravelUi.text(host, row, 14, TravelUi.INK, false);
             stop.setPadding(dp(2), dp(5), dp(6), dp(5));
