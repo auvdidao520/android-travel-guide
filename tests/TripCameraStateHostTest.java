@@ -25,7 +25,7 @@ public final class TripCameraStateHostTest {
         // First show of a trip frames the route; a same-draft road
         // result arriving before any user camera move may frame again
         // (e.g. the first draw was deferred for size).
-        TripCameraState camera = new TripCameraState(null, false);
+        TripCameraState camera = new TripCameraState(null, false, false);
         camera.tripShown(draft);
         equal(true, camera.frameTripOnDraw());
         camera.tripShown(draft);
@@ -41,7 +41,7 @@ public final class TripCameraStateHostTest {
 
         // Road first, locate second: locating is the last word, and a
         // further same-draft result still does not steal the camera.
-        TripCameraState other = new TripCameraState(null, false);
+        TripCameraState other = new TripCameraState(null, false, false);
         other.tripShown(draft);
         equal(true, other.frameTripOnDraw());
         other.tripShown(draft);
@@ -58,7 +58,7 @@ public final class TripCameraStateHostTest {
 
         // Locating before any trip is shown does not block framing the
         // first trip that arrives afterwards.
-        TripCameraState early = new TripCameraState(null, false);
+        TripCameraState early = new TripCameraState(null, false, false);
         early.userMovedCamera();
         early.tripShown(draft);
         equal(true, early.frameTripOnDraw());
@@ -66,7 +66,7 @@ public final class TripCameraStateHostTest {
 
         // Rotation: the restored state keeps the user's camera for the
         // retained trip, until a different trip is shown.
-        TripCameraState rotated = new TripCameraState(draft, true);
+        TripCameraState rotated = new TripCameraState(draft, true, false);
         rotated.tripShown(draft);
         equal(false, rotated.frameTripOnDraw());
         rotated.tripShown(edited);
@@ -77,7 +77,7 @@ public final class TripCameraStateHostTest {
         // current draft; the late same-draft road result keeps it.
         // MotionEvent action values: DOWN=0, UP=1, MOVE=2, CANCEL=3,
         // POINTER_DOWN=5.
-        TripCameraState dragged = new TripCameraState(null, false);
+        TripCameraState dragged = new TripCameraState(null, false, false);
         dragged.tripShown(draft);
         equal(true, dragged.frameTripOnDraw());
         equal(false, dragged.touchAction(0));
@@ -89,7 +89,7 @@ public final class TripCameraStateHostTest {
 
         // Pinch starts with a second finger down: that claims too,
         // even before any MOVE arrives.
-        TripCameraState pinched = new TripCameraState(null, false);
+        TripCameraState pinched = new TripCameraState(null, false, false);
         pinched.tripShown(draft);
         equal(true, pinched.touchAction(5));
         pinched.tripShown(draft);
@@ -97,7 +97,7 @@ public final class TripCameraStateHostTest {
         cases++;
 
         // Double-tap zooms the map, so it claims the camera as well.
-        TripCameraState doubleTapped = new TripCameraState(null, false);
+        TripCameraState doubleTapped = new TripCameraState(null, false, false);
         doubleTapped.tripShown(draft);
         doubleTapped.doubleTapZoom();
         doubleTapped.tripShown(draft);
@@ -106,7 +106,7 @@ public final class TripCameraStateHostTest {
 
         // A plain tap / long-press (down then up, no move) does not
         // move the camera and must not block framing the trip.
-        TripCameraState tapped = new TripCameraState(null, false);
+        TripCameraState tapped = new TripCameraState(null, false, false);
         tapped.tripShown(draft);
         equal(false, tapped.touchAction(0));
         equal(false, tapped.touchAction(1));
@@ -122,34 +122,62 @@ public final class TripCameraStateHostTest {
 
         // Issue #699: a fix requested before the user re-framed
         // the map must not move the camera when it lands late.
-        // The claim sequence is snapshotted at request time; any
+        // A new request allows a camera move again; any
         // later user claim (drag, pinch, double-tap, pin focus)
         // supersedes the pending camera move, while no claim
         // leaves the move in place.
-        TripCameraState locating = new TripCameraState(null, false);
+        TripCameraState locating = new TripCameraState(null, false, false);
         locating.tripShown(draft);
-        int atRequest = locating.claimSequence();
-        equal(false, locating.claimedSince(atRequest));
+        locating.locateRequested();
+        equal(false, locating.movedSinceLocate());
         locating.touchAction(2);
-        equal(true, locating.claimedSince(atRequest));
+        equal(true, locating.movedSinceLocate());
         cases++;
 
         // A claim made before the request does not block it:
         // tapping the crosshair again re-requests the move.
-        int secondRequest = locating.claimSequence();
-        equal(false, locating.claimedSince(secondRequest));
+        locating.locateRequested();
+        equal(false, locating.movedSinceLocate());
         locating.doubleTapZoom();
-        equal(true, locating.claimedSince(secondRequest));
+        equal(true, locating.movedSinceLocate());
         cases++;
 
         // Plain taps do not claim, so they do not cancel a
         // pending locate move either.
         TripCameraState tappedWhileLocating =
-            new TripCameraState(null, false);
-        int tapRequest = tappedWhileLocating.claimSequence();
+            new TripCameraState(null, false, false);
+        tappedWhileLocating.locateRequested();
         tappedWhileLocating.touchAction(0);
         tappedWhileLocating.touchAction(1);
-        equal(false, tappedWhileLocating.claimedSince(tapRequest));
+        equal(false, tappedWhileLocating.movedSinceLocate());
+        cases++;
+
+        // #785: these histories both leave userMoved=true and a
+        // pending fix. Only the gesture after the tap cancels following.
+        for (boolean dragAfter : new boolean[]{true, false}) {
+            TripCameraState waiting = new TripCameraState(draft, false, false);
+            if (!dragAfter) waiting.touchAction(2);
+            waiting.locateRequested();
+            if (dragAfter) waiting.touchAction(2);
+            for (int turn = 0; turn < 2; turn++) {
+                waiting = new TripCameraState(draft, waiting.userMoved(),
+                    waiting.movedSinceLocate());
+                equal(true, waiting.userMoved());
+                equal(dragAfter, waiting.movedSinceLocate());
+                equal(false, waiting.frameTripOnDraw());
+            }
+            waiting.touchAction(5); // pinch on the recreated map
+            equal(true, waiting.movedSinceLocate());
+            waiting.locateRequested();
+            equal(false, waiting.movedSinceLocate());
+            cases++;
+        }
+
+        // A new trip may frame itself without reviving an old locate.
+        TripCameraState changed = new TripCameraState(draft, true, true);
+        changed.tripShown(edited);
+        equal(true, changed.frameTripOnDraw());
+        equal(true, changed.movedSinceLocate());
         cases++;
 
         System.out.println("TripCameraStateHostTest: " + cases + " cases passed");

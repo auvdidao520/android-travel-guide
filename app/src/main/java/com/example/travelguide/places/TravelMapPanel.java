@@ -69,6 +69,7 @@ public final class TravelMapPanel extends FrameLayout {
     private static final String TRIP_CAMERA_USER_MOVED = "home_trip_camera_user_moved";
     private static final String TRIP_BAR_EXPANDED = "home_trip_bar_expanded";
     private static final String LOCATE_PENDING = "home_locate_pending";
+    private static final String MOVED_SINCE_LOCATE = "home_moved_since_locate";
     private static final String DEVICE_OWNER = "device-local";
     private static final int OPEN_PIN_FILE = 7712;
     private static final int LOCATE_PERMISSION = 7713;
@@ -91,13 +92,8 @@ public final class TravelMapPanel extends FrameLayout {
     private final HomeLocation locator;
     private final LocationMarkerState<Marker> locationMarker =
         new LocationMarkerState<>(Marker::remove);
-    // One requested fix across pause/recreation (#343); saved as a
-    // boolean only, never a coordinate.
+    // Only request and camera flags survive recreation, never a coordinate.
     private final PendingLocate pendingLocate = new PendingLocate();
-    // Camera-claim snapshot from when the current fix was asked
-    // (#699): a drag while it is pending keeps the user's framing
-    // when the fix lands late; the dot still updates.
-    private int locateClaim;
     private final Button importButton;
     private final TextView pinStatus;
     // Pin-load state apart from base-map readiness, so the map
@@ -141,7 +137,8 @@ public final class TravelMapPanel extends FrameLayout {
         trip = com.example.travelguide.itinerary.TripMapPreview.retained();
         tripPending = trip != null;
         tripCamera = new TripCameraState(trip == null ? null : trip.route(),
-            savedState != null && savedState.getBoolean(TRIP_CAMERA_USER_MOVED));
+            savedState != null && savedState.getBoolean(TRIP_CAMERA_USER_MOVED),
+            savedState != null && savedState.getBoolean(MOVED_SINCE_LOCATE));
         // Same retained draft after recreation: keep the trip bar as
         // the user left it instead of folding the stops away (#339).
         tripBarExpanded = trip != null && savedState != null
@@ -501,7 +498,9 @@ public final class TravelMapPanel extends FrameLayout {
         }
         state.putBoolean(TRIP_CAMERA_USER_MOVED, tripCamera.userMoved());
         state.putBoolean(TRIP_BAR_EXPANDED, tripBarExpanded);
-        state.putBoolean(LOCATE_PENDING, pendingLocate.savedPending());
+        boolean locating = pendingLocate.savedPending();
+        state.putBoolean(LOCATE_PENDING, locating);
+        state.putBoolean(MOVED_SINCE_LOCATE, locating && tripCamera.movedSinceLocate());
         if (mapView == null) return;
         Bundle saved = new Bundle();
         mapView.onSaveInstanceState(saved);
@@ -546,7 +545,7 @@ public final class TravelMapPanel extends FrameLayout {
                 Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATE_PERMISSION);
             return;
         }
-        locateClaim = tripCamera.claimSequence();
+        tripCamera.locateRequested();
         pendingLocate.request();
         startLocationIfReady();
     }
@@ -559,7 +558,7 @@ public final class TravelMapPanel extends FrameLayout {
             locationNotice("未开启定位，仍可正常浏览地图。");
             return;
         }
-        locateClaim = tripCamera.claimSequence();
+        tripCamera.locateRequested();
         pendingLocate.request();
         startLocationIfReady();
     }
@@ -590,7 +589,7 @@ public final class TravelMapPanel extends FrameLayout {
                     // asking (#699): a drag while the fix was
                     // pending keeps the place they dragged to.
                     // Tapping the crosshair again re-requests it.
-                    if (!tripCamera.claimedSince(locateClaim)) {
+                    if (!tripCamera.movedSinceLocate()) {
                         map.animateCamera(CameraUpdateFactory.newLatLngZoom(center, precise ? 16f : 13f));
                         // The user's own fix owns the camera now: a
                         // late same-draft road result must not pull
