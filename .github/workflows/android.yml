@@ -807,6 +807,7 @@ jobs:
             app/src/main/java/com/example/travelguide/places/PinLabels.java \
             tests/PinLabelsHostTest.java
           java -cp "$classes" com.example.travelguide.places.PinLabelsHostTest
+          python3 tests/test_planner_pin_note_label.py
       - name: Check late notebook launch waits for profile page
         run: python3 tests/test_profile_notes_deferred.py
       - name: Check different note supersedes earlier notebook launch

@@ -281,7 +281,12 @@ public final class PlacesActivity extends Activity {
             for (Place place : displayed) {
                 names.add(place.name);
                 ids.add(place.id);
-                addresses.add(place.address);
+                // Display-only detail (#816): a custom marker's
+                // note distinguishes same-name rows locally;
+                // name/ID/coordinates sent on are untouched.
+                addresses.add(PinLabels.plannerDetail(MapPinCodec.isLocalMarker(place),
+                    place.description, place.address,
+                    place.latitude, place.longitude));
                 ItineraryRoute.Stop stop = place.routeStop();
                 if (stop != null) stops.add(stop);
             }
