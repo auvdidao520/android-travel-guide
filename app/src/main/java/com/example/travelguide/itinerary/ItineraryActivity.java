@@ -903,9 +903,11 @@ public final class ItineraryActivity extends Activity {
         add(context, label(contextTitle(), 15, INK, true), 4);
         // A draft that reordered or swapped stops is shown as the
         // current draft under its own label (#470), never folded
-        // into the original input above.
+        // into the original input above. Divergence is stop
+        // identity, not the display title (#758): a same-name swap
+        // changes the trip while both titles read alike.
         String planned = plannedTitle();
-        if (planned != null && !planned.equals(contextTitle())) {
+        if (planned != null) {
             add(context, label("当前草案", 13, ACCENT, true), 10);
             add(context, label(planned, 15, INK, true), 4);
         }
@@ -1100,12 +1102,32 @@ public final class ItineraryActivity extends Activity {
         return String.join("  ·  ", places);
     }
 
-    /** Stops of the draft as it currently stands, or null before one exists. */
+    /**
+     * 「当前草案」 title when the draft diverged from the submitted
+     * places by id, coordinates or order (#758), else null. The
+     * original side is the selected route; restored state without
+     * it falls back to the submitted names and ids, coordinates
+     * unknown.
+     */
     private String plannedTitle() {
         if (plannedRoute == null) return null;
-        List<String> names = new ArrayList<>();
-        for (ItineraryRoute.Stop stop : plannedRoute.stops()) names.add(stop.name);
-        return String.join("  ·  ", names);
+        List<DraftContext.Stop> planned = new ArrayList<>();
+        for (ItineraryRoute.Stop stop : plannedRoute.stops())
+            planned.add(new DraftContext.Stop(stop.id, stop.name,
+                stop.longitude, stop.latitude));
+        List<DraftContext.Stop> original = null;
+        if (selectedRoute != null) {
+            original = new ArrayList<>();
+            for (ItineraryRoute.Stop stop : selectedRoute.stops())
+                original.add(new DraftContext.Stop(stop.id, stop.name,
+                    stop.longitude, stop.latitude));
+        } else if (originalIds != null && originalIds.size() == places.size()) {
+            original = new ArrayList<>();
+            for (int i = 0; i < places.size(); i++)
+                original.add(new DraftContext.Stop(originalIds.get(i),
+                    places.get(i), Double.NaN, Double.NaN));
+        }
+        return DraftContext.plannedTitle(original, planned);
     }
 
     private String currentFingerprint() {
