@@ -554,6 +554,8 @@ jobs:
           java -cp "$classes" com.example.travelguide.accounts.PendingGuestAuthHostTest
       - name: Check guest auth wiring across recreation
         run: python3 tests/test_guest_auth_rotation.py
+      - name: Check reopened account page adopts running registration
+        run: python3 tests/test_guest_auth_reopen_after_exit.py
       - name: Check logout outcome survives recreation
         run: |
           classes="$(mktemp -d)"
