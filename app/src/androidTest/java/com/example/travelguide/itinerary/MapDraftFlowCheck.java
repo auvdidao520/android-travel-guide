@@ -39,9 +39,28 @@ final class MapDraftFlowCheck {
         var a = new ItineraryRoute.Stop("A", "甲测试点", 120.12, 30.25);
         var b = new ItineraryRoute.Stop("B", "乙测试点", 120.17, 30.26);
         var c = new ItineraryRoute.Stop("C", "丙测试点", 120.22, 30.27);
-        ItineraryActivity chat = (ItineraryActivity) test.startActivitySync(selection(List.of(a, b))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        ItineraryActivity chat = (ItineraryActivity) test.startActivitySync(
+            new Intent(app, ItineraryActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try {
+            String pending = "下午出发，带老人，少走路。";
+            submit(chat, pending);
+            ItineraryActivity first = chat;
+            EditText composer = (EditText) find(first, v -> v instanceof EditText);
+            test.runOnMainSync(() -> {
+                require(pending.contentEquals(composer.getText()) && composer.getError() != null,
+                    "initial submit needs coordinates but keeps preferences");
+                first.onNewIntent(selection(List.of(a, b, c)));
+                require(pending.contentEquals(composer.getText()) && composer.getError() == null,
+                    "first valid selection retains unsent preferences and clears the place error");
+            });
+            test.waitForIdleSync();
+            require(find(chat, v -> v instanceof TextView && "甲测试点  →  乙测试点  →  丙测试点".contentEquals(
+                ((TextView) v).getText())) != null, "first selection is shown before sending");
+            test.runOnMainSync(() -> {
+                first.onNewIntent(selection(List.of(a, b)));
+                require(composer.length() == 0, "switching an existing trip still clears its input");
+            });
+
             submit(chat, "坐标异常");
             waitFor(chat, "行程返回不完整，请重试。", false);
 
