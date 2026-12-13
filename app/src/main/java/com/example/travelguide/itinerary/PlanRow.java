@@ -13,6 +13,16 @@ import java.util.List;
 record PlanRow(Kind kind, String text, String time) {
     enum Kind { STOP, TRANSPORT, TIP }
 
+    /**
+     * Whether a pending leg's fresh road can actually be queried on
+     * this device (#727): {@code QUEUED} a query is queued or running,
+     * {@code AWAITING_CONSENT} granting AMap consent can still start
+     * one, {@code UNCONFIGURED} this build has no AMap Android key so
+     * no local query can ever be submitted. Only {@code QUEUED} may
+     * promise 路线待查询.
+     */
+    enum RoadQuery { QUEUED, AWAITING_CONSENT, UNCONFIGURED }
+
     static PlanRow stop(String text) { return new PlanRow(Kind.STOP, text, null); }
 
     /**
@@ -66,10 +76,17 @@ record PlanRow(Kind kind, String text, String time) {
      * rewritten -- a stop named like the label keeps its name (#113).
      */
     private static String snapshotText(PlanRow row) {
-        String pending = " · 路线待查询";
-        if (row.kind() == Kind.TRANSPORT && row.text().endsWith(pending))
-            return row.text().substring(0, row.text().length() - pending.length())
-                + " · 保存时未获得用时";
+        // Every live pending label (#727) is a state at save time, not
+        // history: queued, awaiting consent, and unconfigured alike.
+        if (row.kind() == Kind.TRANSPORT) {
+            for (String pending : new String[] {" · 路线待查询",
+                    " · 同意高德地图后可查路线", " · 本机未配置，不能查路"}) {
+                if (row.text().endsWith(pending))
+                    return row.text().substring(0,
+                        row.text().length() - pending.length())
+                        + " · 保存时未获得用时";
+            }
+        }
         return row.text();
     }
 
@@ -127,7 +144,7 @@ record PlanRow(Kind kind, String text, String time) {
      * session revision owns no preview and syncs nothing.
      */
     static ArrayList<PlanRow> withRoadResults(ItineraryRoute route, List<PlanRow> rows,
-            TripMapPreview preview, String revision) {
+            TripMapPreview preview, String revision, RoadQuery query) {
         if (route == null || rows == null || preview == null || preview.route() == null
                 || revision == null || !revision.equals(preview.draftRevision())) {
             return null;
@@ -169,17 +186,29 @@ record PlanRow(Kind kind, String text, String time) {
             result.add(stop(stops.get(i).name));
             result.addAll(tips.get(i));
             if (i >= preview.legs().size()) continue;
-            PlanRow label = roadLabel(preview.legs().get(i), oldLabels[i]);
+            PlanRow label = roadLabel(preview.legs().get(i), oldLabels[i], query);
             if (label != null) result.add(label);
         }
         return result;
     }
 
     /** The label one leg's road result earns, or its previous label when unknown. */
-    private static PlanRow roadLabel(TripMapPreview.Leg leg, PlanRow previous) {
+    private static PlanRow roadLabel(TripMapPreview.Leg leg, PlanRow previous,
+            RoadQuery query) {
         if (leg.walking() == null) return previous;
         String mode = leg.walking() ? "步行" : "打车";
-        if (leg.roadPending()) return transport("建议" + mode + " · 路线待查询");
+        if (leg.roadPending()) {
+            // A pending leg is only 待查询 when a local query can really
+            // be submitted (#727): without a configured key nothing is
+            // ever sent, and without consent nothing is sent until the
+            // user grants it on the map page. The edited stops stay;
+            // no polyline or duration is invented either way.
+            return transport("建议" + mode + switch (query) {
+                case QUEUED -> " · 路线待查询";
+                case AWAITING_CONSENT -> " · 同意高德地图后可查路线";
+                case UNCONFIGURED -> " · 本机未配置，不能查路";
+            });
+        }
         if (leg.roadSeconds() > 0) {
             return transport("建议" + mode + " · 高德约 "
                     + RouteEstimate.duration(new RouteEstimate.Result(leg.roadSeconds(), List.of())));
