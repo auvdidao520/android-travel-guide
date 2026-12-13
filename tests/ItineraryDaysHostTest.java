@@ -51,21 +51,34 @@ public final class ItineraryDaysHostTest {
         var jan1 = LocalDate.of(2030, 1, 1);
         var gap = original.rename(0, "第一天", jan1, route)
             .add("第二天", null, route).add("第三天", jan1.plusDays(2), route);
-        check(jan1.plusDays(1).equals(gap.suggestedDate(1)),
+        check(jan1.plusDays(1).equals(gap.suggestedDate(1, today)),
             "issue 334: middle day suggested inside the neighbour gap");
-        check(gap.rename(1, "第二天", gap.suggestedDate(1), route) != null,
+        check(gap.rename(1, "第二天", gap.suggestedDate(1, today), route) != null,
             "issue 334: suggested middle date is saveable");
         var tight = original.rename(0, "第一天", jan1, route)
             .add("第二天", null, route).add("第三天", jan1.plusDays(1), route);
-        check(tight.suggestedDate(1) == null,
+        check(tight.suggestedDate(1, today) == null,
             "issue 334: no legal gap yields no suggestion");
-        check(jan1.plusDays(3).equals(gap.suggestedDate(3)),
+        check(jan1.plusDays(3).equals(gap.suggestedDate(3, today)),
             "issue 334: appended day still suggests last date plus one");
         var headless = original.add("第二天", jan1.plusDays(2), route);
-        check(jan1.plusDays(1).equals(headless.suggestedDate(0)),
+        check(jan1.plusDays(1).equals(headless.suggestedDate(0, today)),
             "issue 334: undated first day suggested before the next date");
-        check(original.suggestedDate(0) == null,
-            "issue 334: no dated neighbour yields no suggestion");
+        check(original.suggestedDate(0, null) == null,
+            "issue 334: no dated neighbour yields no suggestion without a fallback");
+        // #847: clearing only edits the open form, not the underlying day.
+        var lone = original.rename(0, "第一天", jan1, route);
+        check(tomorrow.equals(lone.suggestedDate(0, tomorrow)),
+            "issue 847: clearing the only date allows reselecting");
+        var middleOnly = original.add("第二天", jan1, route).add("第三天", null, route);
+        check(tomorrow.equals(middleOnly.suggestedDate(1, tomorrow))
+                && jan1.equals(middleOnly.days.get(1).date),
+            "issue 847: ignore only the current day and do not mutate the draft");
+        check(today.equals(original.suggestedDate(0, today)),
+            "issue 847: no dates still opens the picker at its fallback");
+        var last = original.rename(0, "末日", LocalDate.of(2200, 12, 31), route);
+        check(last.suggestedDate(1, today) == null,
+            "issue 847: no fallback past the maximum date");
         var moved = two.move("A", 1, route);
         check(moved.dayOf("A") == 1 && two.dayOf("A") == 0, "immutable move");
         check(moved.days.get(0).stopIds.equals(List.of("B", "C")), "unaffected day keeps its order");

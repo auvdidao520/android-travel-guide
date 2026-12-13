@@ -148,12 +148,12 @@ final class ItineraryDays {
      * A date the picker may suggest for day {@code index} (size means a
      * day being appended) that this layout can actually save: strictly
      * after the previous dated day and strictly before the next dated
-     * day (#334). Null when no such date exists -- no dated neighbour
-     * at all, neighbours with no gap between them, or the only
-     * candidate outside the supported 1900-2200 years -- so the UI
-     * explains instead of pre-filling an impossible default.
+     * day (#334). Use the picker's fallback only when there are no
+     * dated neighbours. The edited day's own date may have just been
+     * cleared in the form, so it never counts as a neighbour (#847).
+     * A real gap or year-range conflict still returns null.
      */
-    LocalDate suggestedDate(int index) {
+    LocalDate suggestedDate(int index, LocalDate fallback) {
         LocalDate previous = null, next = null;
         for (int i = 0; i < days.size(); i++) {
             LocalDate date = days.get(i).date;
@@ -162,7 +162,7 @@ final class ItineraryDays {
             else if (next == null) next = date;
         }
         LocalDate candidate = previous != null ? previous.plusDays(1)
-            : next != null ? next.minusDays(1) : null;
+            : next != null ? next.minusDays(1) : fallback;
         if (candidate == null) return null;
         if (next != null && !candidate.isBefore(next)) return null;
         if (candidate.getYear() < MIN_YEAR || candidate.getYear() > MAX_YEAR) return null;
