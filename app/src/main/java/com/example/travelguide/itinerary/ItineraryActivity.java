@@ -51,6 +51,8 @@ public final class ItineraryActivity extends Activity {
     // the user actually typed, which may coincidentally be identical
     // to the last request (#466).
     private static final String DRAFT_RETRY_COPY = "draft_is_retry_copy";
+    private static final String PICK_COORDINATES = "先从出行页选择带坐标的地图地点";
+    private static final String PICK_THREE_PLACES = "先在出行页选择 3 个地点";
     private static final int INK = TravelUi.INK;
     private static final int MUTED = TravelUi.SECONDARY;
     private static final int ACCENT = TravelUi.BLUE;
@@ -417,10 +419,24 @@ public final class ItineraryActivity extends Activity {
         // re-enters this conversation; it must not discard the draft,
         // messages or unsent input (#250). Only a real change below
         // starts a new draft.
+        String routeJson = intent.getStringExtra(SELECTED_ROUTE);
         if (PlaceSelection.sameSelection(places, originalIds,
                 selectedRoute == null ? null : selectedRoute.toJson(),
-                selection, intent.getStringExtra(SELECTED_ROUTE))) {
+                selection, routeJson)) {
             setIntent(intent);
+            return;
+        }
+        ItineraryRoute incomingRoute = ItineraryRoute.parse(routeJson);
+        // The first picker result completes an unsent plan, rather than
+        // switching away from an older one. Keep the EditText itself intact.
+        boolean keepUnsent = composer.length() > 0 && places.isEmpty() && selectedRoute == null
+            && lastRequest == null && rows == null && plannedRoute == null && !loading
+            && asyncDraft == null && asyncPlan == null;
+        if (keepUnsent && (incomingRoute == null
+                || selection.names().size() < PlannerEntry.decide(
+                    draftEndpoint, mapDraftEndpoint, BuildConfig.OVSA_ASYNC_MAP_DRAFT).minStops()
+                || !incomingRoute.stops().stream().map(stop -> stop.id)
+                    .collect(java.util.stream.Collectors.toList()).equals(selection.ids()))) {
             return;
         }
         cancelPlanWork();
@@ -429,7 +445,7 @@ public final class ItineraryActivity extends Activity {
         setIntent(intent);
         places = selection.names();
         originalIds = selection.ids();
-        selectedRoute = ItineraryRoute.parse(intent.getStringExtra(SELECTED_ROUTE));
+        selectedRoute = incomingRoute;
         plannedRoute = null;
         requestGeneration++;
         if (receiptCheck != null) receiptCheck.cancel(true);
@@ -447,7 +463,12 @@ public final class ItineraryActivity extends Activity {
         pendingSaveFingerprint = null;
         saving = null;
         saveOperationId = null;
-        composer.setText("");
+        if (!keepUnsent) composer.setText("");
+        else {
+            CharSequence validation = composer.getError();
+            if (validation != null && (PICK_COORDINATES.contentEquals(validation)
+                    || PICK_THREE_PLACES.contentEquals(validation))) composer.setError(null);
+        }
         render();
     }
 
@@ -562,7 +583,7 @@ public final class ItineraryActivity extends Activity {
         boolean nativeDraft = entry != PlannerEntry.TEXT;
         ItineraryRoute selected = selectedRoute;
         if (nativeDraft && selected == null) {
-            composer.setError("先从出行页选择带坐标的地图地点");
+            composer.setError(PICK_COORDINATES);
             return;
         }
         if (entry == PlannerEntry.ASYNC_MAP_DRAFT) {
@@ -573,7 +594,7 @@ public final class ItineraryActivity extends Activity {
         List<OvsaClient.Poi> pois = new ArrayList<>();
         if (!nativeDraft) {
             if (places.size() != 3 || originalIds == null || originalIds.size() != 3) {
-                composer.setError("先在出行页选择 3 个地点");
+                composer.setError(PICK_THREE_PLACES);
                 return;
             }
             try {
