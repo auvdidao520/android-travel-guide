@@ -5,6 +5,9 @@ import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -99,6 +102,9 @@ final class AsyncMapDraftHostTest {
         // already waited out, must not re-wait the submit hint and
         // time out without polling a receipt that can now answer.
         resumeDoesNotRewaitConsumedHints();
+        // #787: completion survives overlapping owners, in either order.
+        for (int late : new int[]{202, 503, 404}) overlappingPoll(200, late);
+        for (int early : new int[]{202, 503}) overlappingPoll(early, 200);
         terminalReceiptClassifies("plan_trip_stopped", OvsaClient.Problem.STOPPED);
         terminalReceiptClassifies("plan_trip_failed", OvsaClient.Problem.UNAVAILABLE);
         System.out.println("PASS_ASYNC_MAP_DRAFT " + assertions + " assertions");
@@ -528,6 +534,81 @@ final class AsyncMapDraftHostTest {
                 "issue 654: total deadline not extended, took " + elapsed + "ms");
         } finally {
             server.stop(0);
+        }
+    }
+
+    // First GET held until the second owner has read its own response.
+    // Both pages leave before the late 202 (#787). For errors, keep the
+    // late reader alive. With a late 200, wake the active waiting reader.
+    private static void overlappingPoll(int early, int late) throws Exception {
+        AtomicInteger posts = new AtomicInteger(), gets = new AtomicInteger();
+        AtomicBoolean firstAlive = new AtomicBoolean(true);
+        AtomicBoolean secondAlive = new AtomicBoolean(true);
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(4);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(pool);
+        server.createContext("/api/plan-trip", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            boolean post = "POST".equals(exchange.getRequestMethod());
+            int get = post ? 0 : gets.incrementAndGet();
+            int status;
+            if (post) {
+                posts.incrementAndGet();
+                status = 202;
+            } else if (get == 1) {
+                entered.countDown();
+                try { status = release.await(5, TimeUnit.SECONDS) ? late : 500; }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); status = 500; }
+            } else if (get == 2) {
+                secondAlive.set(late == 200);
+                status = early;
+            } else status = 404; // The receipt is gone; do not ask for it again.
+            String body = switch (status) {
+                case 202 -> "{\"state\":\"awaiting_reply\"}";
+                case 200 -> """
+                    {"draft":{"status":"draft","revision":"saved","coordinateSystem":"GCJ-02",
+                    "stops":[{"placeId":"A","name":"甲测试点","longitude":120.12,"latitude":30.25,"lockedVisited":false},
+                             {"placeId":"B","name":"乙测试点","longitude":120.17,"latitude":30.26,"lockedVisited":false}],
+                    "legs":[{"fromPlaceId":"A","toPlaceId":"B","mode":"walk","status":"pending"}],"notes":[]}}
+                    """;
+                default -> "{\"error\":\"service_unavailable\"}";
+            };
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            // A completed peer must wake a waiting owner, not just
+            // prevent another GET after the entire hint expires.
+            exchange.getResponseHeaders().set("Retry-After", get == 2 ? "15" : "1");
+            exchange.sendResponseHeaders(status, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var a = new ItineraryRoute.Stop("A", "甲测试点", 120.12, 30.25);
+            var b = new ItineraryRoute.Stop("B", "乙测试点", 120.17, 30.26);
+            var selected = ItineraryRoute.ordered(List.of(a, b), List.of("A", "B"));
+            var request = new AsyncMapDraft(selected, "慢慢逛");
+            var client = OvsaClient.forMapDraft("http://127.0.0.1:"
+                + server.getAddress().getPort() + "/api/plan-trip", true);
+            var first = pool.submit(() -> request.await(client, firstAlive::get, p -> { }));
+            check(entered.await(6, TimeUnit.SECONDS), "first GET arrived");
+            firstAlive.set(late == 503 || late == 404);
+            var second = pool.submit(() -> request.await(client, secondAlive::get, p -> {
+                if (gets.get() == 2) release.countDown();
+            }));
+            var secondReply = second.get(5, TimeUnit.SECONDS);
+            release.countDown();
+            var firstReply = first.get(5, TimeUnit.SECONDS);
+            var restored = request.await(client, () -> true, p -> { });
+            check(restored != null && "saved".equals(restored.revision), "draft survives late " + late);
+            check(firstReply == (firstAlive.get() ? restored : null), "first owner: " + late);
+            check(secondReply == (secondAlive.get() ? restored : null), "second owner: " + late);
+            check(posts.get() == 1 && gets.get() == 2, "no extra requests after late " + late);
+        } finally {
+            release.countDown();
+            server.stop(0);
+            pool.shutdownNow();
         }
     }
 
