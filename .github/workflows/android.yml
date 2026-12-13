@@ -49,6 +49,9 @@ jobs:
         run: python3 tests/test_places_map_planner_supplement_failure.py
       - name: Check saved map keeps multi-line-name place plannable
         run: python3 tests/test_saved_map_multiline_name_planner.py
+      - name: Check profile notes preview reads only three bodies
+        run: python3 tests/test_profile_notes_preview_limit.py
+
       - name: Check history pages order by original trip date
         run: python3 tests/test_history_order.py
       - name: Check history refresh keeps visible record after insert above

@@ -512,11 +512,14 @@ public final class DeviceProfileActivity extends Activity {
             ProfilePreview.Section noteSection;
             Map<String, Direct> noteDirect = new HashMap<>();
             try (NotesStore store = new NotesStore(getApplicationContext())) {
-                List<NotesStore.Note> all = store.list();
-                notes = Integer.toString(all.size());
+                // Only the previewed three bodies plus the total
+                // (#840): older notes must not delay this refresh
+                // or the notebook entry queued behind it.
+                NotesStore.Preview preview =
+                    store.preview(ProfilePreview.RECENT_LIMIT);
+                notes = Integer.toString(preview.total);
                 List<ProfilePreview.Row> rows = new ArrayList<>();
-                for (NotesStore.Note note : all) {
-                    if (rows.size() >= ProfilePreview.RECENT_LIMIT) break;
+                for (NotesStore.Note note : preview.recent) {
                     rows.add(ProfilePreview.note(note.id, note.title, note.body,
                         // Received notes keep their place as text only
                         // (receivedPlace), never as a local pin (#262).
