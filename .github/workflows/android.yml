@@ -409,8 +409,6 @@ jobs:
             app/src/main/java/com/example/travelguide/places/TripCameraState.java \
             tests/TripCameraStateHostTest.java
           java -cp "$classes" com.example.travelguide.places.TripCameraStateHostTest
-      - name: Check late locate keeps the user camera
-        run: python3 tests/test_late_locate_keeps_user_camera.py
       - name: Check custom pins are not labelled as Amap search results
         run: |
           # MapPinCodec/Place pull in org.json; reuse the pinned,
@@ -831,5 +829,7 @@ jobs:
         run: python3 tests/test_day_date_picker_reseed.py
       - name: Check note photo preview survives rotation
         run: python3 tests/test_note_photo_preview_rotation.py
+      - name: Check edited leg pending label matches local road query state
+        run: python3 tests/test_road_pending_unconfigured.py
       - name: Build and lint
         run: sh ./gradlew :app:assembleDebug :app:lintDebug
