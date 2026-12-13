@@ -401,18 +401,10 @@ public final class ItineraryDaysActivity extends Activity {
         choose.setOnClickListener(v -> {
             LocalDate current = date[0];
             if (current == null) {
-                // Suggest only a date this layout can save (#334): a
-                // middle day gets its neighbours' gap, an appended day
-                // last-date-plus-one. With dated neighbours but no gap,
-                // say so instead of pre-filling an impossible default.
-                current = draft.suggestedDate(index < 0 ? draft.days.size() : index);
+                current = draft.suggestedDate(index < 0 ? draft.days.size() : index, LocalDate.now());
                 if (current == null) {
-                    boolean dated = draft.days.stream().anyMatch(day -> day.date != null);
-                    if (dated) {
-                        error.setText("前后日期之间没有空档，这一天暂时排不进日期；可先调整相邻日的日期。");
-                        return;
-                    }
-                    current = LocalDate.now();
+                    error.setText("前后日期之间没有空档，这一天暂时排不进日期；可先调整相邻日的日期。");
+                    return;
                 }
             }
             showDatePicker(current, index, name, date, choose);
