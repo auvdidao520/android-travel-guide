@@ -861,6 +861,14 @@ jobs:
         run: python3 tests/test_nickname_save_refresh_failure_draft.py
       - name: Check full-width blank nickname follows blank rule
         run: python3 tests/test_nickname_fullwidth_blank.py
+      - name: Check saved opening hours keep weekly table or query date
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            app/src/main/java/com/example/travelguide/places/OpeningHours.java \
+            tests/OpeningHoursHostTest.java
+          java -cp "$classes" com.example.travelguide.places.OpeningHoursHostTest
+          python3 tests/test_opening_hours_freshness.py
       - name: Check place photo respects EXIF orientation
         run: python3 tests/test_place_photo_exif_orientation.py
       - name: Check notes browsing position survives rotation
