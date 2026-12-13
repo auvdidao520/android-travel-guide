@@ -7,17 +7,20 @@ import android.provider.MediaStore;
 import android.graphics.Bitmap;
 import android.net.Uri;
 
+import com.amap.api.services.poisearch.PoiResultV2;
 import com.example.travelguide.notes.NotesStore;
 import com.example.travelguide.notes.NoteExchangePreviewChecks;
 
 import java.io.ByteArrayInputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
 public final class LocalTravelChecks {
     public static void run(Context app) throws Exception {
+        checkPoiResponse();
         String json = "{\"format\":\"travel-pins-v1\",\"coordinateSystem\":\"GCJ-02\","
             + "\"pins\":[{\"name\":\"西湖测试\",\"note\":\"本机样例\","
             + "\"latitude\":30.2407,\"longitude\":120.1488}]}";
@@ -69,6 +72,19 @@ public final class LocalTravelChecks {
         } finally {
             app.getContentResolver().delete(photo, null, null); // CI test inserted this disposable row.
         }
+    }
+
+    // #782: a missing SDK response is retryable, not a successful empty list.
+    private static void checkPoiResponse() {
+        try {
+            PoiSearch.fromResponse(null, PoiSearch.Category.SIGHT);
+            throw new AssertionError("missing POI response accepted as success");
+        } catch (IllegalStateException expected) {
+            // PlacesActivity handles this as a failed search.
+        }
+        PoiResultV2 empty = PoiResultV2.createPagedResult(null, null, 0, new ArrayList<>());
+        require(PoiSearch.fromResponse(empty, PoiSearch.Category.SIGHT).isEmpty(),
+            "a successful zero-match search stays empty");
     }
 
     private static void require(boolean ok, String condition) {

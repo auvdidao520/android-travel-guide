@@ -28,10 +28,17 @@ final class PoiSearch {
         request.setPageNum(1);
         request.setShowFields(new PoiSearchV2.ShowFields(
                 PoiSearchV2.ShowFields.BUSINESS | PoiSearchV2.ShowFields.PHOTOS));
-        PoiResultV2 response = new PoiSearchV2(context, request).searchPOI();
+        return fromResponse(new PoiSearchV2(context, request).searchPOI(), category);
+    }
+
+    static List<Place> fromResponse(PoiResultV2 response, Category category) {
+        // The SDK can return null when initialization fails (#782).
+        // Let PlacesActivity offer retry; a real zero-match page is still a success.
+        if (response == null) throw new IllegalStateException("Missing AMap POI response");
         List<Place> results = new ArrayList<>();
-        if (response == null || response.getPois() == null) return results;
-        for (PoiItemV2 p : response.getPois()) {
+        List<PoiItemV2> pois = response.getPois();
+        if (pois == null) return results;
+        for (PoiItemV2 p : pois) {
             if (p == null) continue;
             String id = p.getPoiId(), name = clean(p.getTitle());
             if (id == null || id.trim().isEmpty() || name.isEmpty()) continue;
