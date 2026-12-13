@@ -852,9 +852,18 @@ public final class TravelMapPanel extends FrameLayout {
         if (!resumed || !ready || !tripPending || trip == null || mapView == null) return;
         if (getWidth() <= dp(180) || getHeight() <= dp(180)) return;
         tripPending = false;
-        removeTripOverlays();
         var route = trip;
         try {
+            // Clearing the previous draft's overlays is part of the
+            // draw (#719): one remove() throwing here used to escape
+            // the callback with tripPending already cleared, so the
+            // retained draft never redrew. A failed cleanup aborts
+            // before anything new is added and takes the same
+            // bounded-retry path as a failed draw below; saved pins
+            // and the location marker are never touched, and no
+            // planning query is re-sent.
+            if (!removeTripOverlays())
+                throw new IllegalStateException("Old trip overlays not removed");
             var map = mapView.getMap();
             var bounds = com.amap.api.maps.model.LatLngBounds.builder();
             int number = 0;
@@ -887,8 +896,9 @@ public final class TravelMapPanel extends FrameLayout {
             // One failed draw is not a completed draw (#230): the
             // retained draft stays pending so the next resume/size/
             // show trigger retries it once the SDK recovers. Retry is
-            // bounded by those existing triggers, never a loop, and
-            // no partial overlays are left behind.
+            // bounded by those existing triggers, never a loop. Any
+            // overlay whose removal also failed stays tracked above
+            // for that retry instead of being orphaned (#719).
             tripPending = trip != null;
             Toast.makeText(host,"路线暂时未能画在地图上，行程仍可在会话查看。",Toast.LENGTH_SHORT).show();
         }
@@ -899,11 +909,32 @@ public final class TravelMapPanel extends FrameLayout {
         if (tripPending && w > 0 && h > 0) post(this::drawTrip);
     }
 
-    private void removeTripOverlays() {
-        for (var marker : tripMarkers) marker.remove();
-        for (var line : tripLines) line.remove();
-        tripMarkers.clear();
-        tripLines.clear();
+    /**
+     * Remove only this draft's numbered markers and road lines.
+     * One overlay's remove() throwing (#719) neither escapes into
+     * the UI callback nor orphans that overlay: it stays tracked so
+     * the next bounded redraw retries removing it, while the rest
+     * are still cleared. False when anything could not be removed.
+     */
+    private boolean removeTripOverlays() {
+        boolean removed = true;
+        for (var markers = tripMarkers.iterator(); markers.hasNext(); ) {
+            try {
+                markers.next().remove();
+                markers.remove();
+            } catch (RuntimeException | LinkageError error) {
+                removed = false;
+            }
+        }
+        for (var lines = tripLines.iterator(); lines.hasNext(); ) {
+            try {
+                lines.next().remove();
+                lines.remove();
+            } catch (RuntimeException | LinkageError error) {
+                removed = false;
+            }
+        }
+        return removed;
     }
 
     private void renderMarkers() {
