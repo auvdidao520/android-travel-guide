@@ -25,7 +25,7 @@ def method(name, signature):
 
 class ProfileDirectOpenSupersedesPending(unittest.TestCase):
     def test_sync_open_claims_before_launching(self):
-        body = method('open', r'Class<\? extends Activity> screen, View trigger')
+        body = method('open', r'Class<\? extends Activity> screen')
         # Every synchronous launch in open() is preceded by a claim
         # that supersedes any undelivered earlier navigation.
         launches = [m.start() for m in re.finditer(r'startActivity\(', body)]
@@ -33,16 +33,17 @@ class ProfileDirectOpenSupersedesPending(unittest.TestCase):
         for at in launches:
             self.assertIn('pendingLaunches.claimLaunch()', body[:at])
 
-    def test_notes_branch_still_claims_only_after_its_gate(self):
-        # The notebook entry is async and claims inside openNotes
-        # after its own gate accepts; a refused double tap must not
-        # claim (it would supersede the in-flight launch itself).
-        body = method('open', r'Class<\? extends Activity> screen, View trigger')
-        notes = body.index('openNotes(null, trigger)')
+    def test_notes_branch_leaves_claim_to_its_gate(self):
+        # A duplicate tap reuses the in-flight read; an extra
+        # claim would supersede the very read being selected.
+        body = method('open', r'Class<\? extends Activity> screen')
+        notes = body.index('openNotes(null)')
         self.assertNotIn('claimLaunch', body[body.rindex('TravelNotesActivity', 0, notes):notes])
-        notes_body = method('openNotes', r'String noteId, View trigger')
-        self.assertLess(notes_body.index('notesLaunch.tryBegin(noteId)'),
-                        notes_body.index('pendingLaunches.claimLaunch()'))
+        notes_body = method('openNotes', r'String noteId')
+        self.assertIn('notesLaunch.beginLaunch(noteId, pendingLaunches)', notes_body)
+        self.assertNotIn('pendingLaunches.claimLaunch()', notes_body)
+        # The same overview button must remain selectable after choosing B.
+        self.assertNotIn('setEnabled(false)', notes_body)
 
     def test_history_row_direct_open_claims_before_launching(self):
         direct = re.search(

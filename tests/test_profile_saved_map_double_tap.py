@@ -21,16 +21,17 @@ GATE = (ROOT / 'app/src/main/java/com/example/travelguide'
 
 class ProfileSavedMapDoubleTap(unittest.TestCase):
     def test_gate_is_keyed_by_place(self):
-        self.assertIn('boolean tryBegin(String', GATE)
+        self.assertIn('long beginLaunch(String', GATE)
         self.assertIn('void finish(String', GATE)
 
     def test_open_saved_on_map_gates_same_place_until_delivery(self):
         body = re.search(r'private void openSavedOnMap\(String id\) \{.*?\n    \}\n',
                          PROFILE, re.S).group(0)
         # The duplicate tap is refused before queueing a second read.
-        self.assertIn('savedMapGate.tryBegin(id)', body)
-        self.assertLess(body.index('savedMapGate.tryBegin(id)'),
-                        body.index('links.execute'))
+        self.assertIn('savedMapGate.beginLaunch(id, pendingLaunches)', body)
+        self.assertLess(body.index('savedMapGate.beginLaunch(id, pendingLaunches)'),
+                        body.index('if (claim == 0) return;'))
+        self.assertLess(body.index('if (claim == 0) return;'), body.index('links.execute'))
         # The gate is held through deferral and released on delivery
         # or drop, so returning from the map cannot reopen it and a
         # later genuine tap still works.

@@ -1,7 +1,7 @@
 package com.example.travelguide;
 
-import java.util.HashSet;
-import java.util.Set;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * One in-flight notebook launch from 「我的」 at a time (issue #258).
@@ -14,8 +14,8 @@ import java.util.Set;
  * <p>The keyed form gates one in-flight request per record (#481):
  * double-tapping the same saved place's map entry queued a second
  * read whose deferred delivery reopened the map after the user
- * pressed back. The same key is refused until its outcome is
- * delivered or dropped; a different key is a different request.
+ * pressed back. A tap on an in-flight key reuses its read and
+ * selects it again if the user changed their mind (#784).
  *
  * <p>Across entries there is one pending launch (#627): the
  * saved-map and notebook entries each deferred into their own
@@ -23,12 +23,12 @@ import java.util.Set;
  * reads landed, and returning launched both pages from a single
  * resume. Each accepted tap claims the launch order; only the
  * last tap's outcome may launch (at once or deferred), and a
- * superseded outcome runs its release -- freeing its gate and
- * trigger -- instead of launching. UI-thread confined.
+ * superseded outcome releases its gate instead of launching.
+ * UI-thread confined.
  */
 final class ProfileLaunchGate {
     private boolean inFlight;
-    private final Set<String> inFlightKeys = new HashSet<>();
+    private final Map<String, Long> inFlightKeys = new HashMap<>();
 
     /** True for the attempt that may proceed; false while one is pending. */
     boolean tryBegin() {
@@ -42,16 +42,35 @@ final class ProfileLaunchGate {
         inFlight = false;
     }
 
-    /** True when no request for {@code key} is already in flight. */
-    boolean tryBegin(String key) {
-        return inFlightKeys.add(key == null ? "" : key);
+    /**
+     * Select this entry in the shared launch order. Return the new
+     * claim to read, or zero to reuse the one read already running.
+     * The two entry types keep separate keys even for identical ids.
+     */
+    long beginLaunch(String key, ProfileLaunchGate order) {
+        Long existing = inFlightKeys.get(key);
+        if (existing != null) {
+            // A → A keeps any deferred A. A → B → A instead drops
+            // deferred B and lets the in-flight A deliver (#784).
+            if (!order.isLatestLaunch(existing)) {
+                order.dropPendingLaunch();
+                order.latestClaim = existing;
+            }
+            return 0;
+        }
+        long claim = order.claimLaunch();
+        inFlightKeys.put(key, claim);
+        return claim;
     }
 
     /** The request for {@code key} landed or was dropped; re-arm it. */
     void finish(String key) {
-        inFlightKeys.remove(key == null ? "" : key);
+        inFlightKeys.remove(key);
     }
 
+    // Reselecting an earlier read can move latestClaim backwards;
+    // a new claim must never reuse a still-pending read's id.
+    private long nextClaim;
     private long latestClaim;
     private Runnable pendingDeliver;
     private Runnable pendingRelease;
@@ -60,12 +79,11 @@ final class ProfileLaunchGate {
      * An accepted tap claims the launch order (#627), superseding
      * any launch still deferred from an earlier tap: that outcome
      * is released, never launched over the newer tap's target.
-     * Refused double taps must not claim -- call only after the
-     * entry's own gate accepted the tap.
      */
     long claimLaunch() {
         dropPendingLaunch();
-        return ++latestClaim;
+        latestClaim = ++nextClaim;
+        return latestClaim;
     }
 
     /** Whether {@code claim} is still the last tap's claim. */

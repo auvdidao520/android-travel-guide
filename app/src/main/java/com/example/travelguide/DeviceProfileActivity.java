@@ -74,7 +74,7 @@ public final class DeviceProfileActivity extends Activity {
     // both entries there is one pending launch (#627): each
     // accepted tap claims the launch order, only the last tap's
     // outcome is restored on resume, and a superseded outcome
-    // releases its gate/trigger instead of stacking a second page.
+    // releases its gate instead of stacking a second page.
     // Synchronous entries claim too (#668), so a direct launch
     // supersedes an earlier async outcome not yet delivered.
     private boolean resumed;
@@ -184,13 +184,13 @@ public final class DeviceProfileActivity extends Activity {
             // Read-failure card (#235): retry the read in place instead
             // of sending a still-signed-in user to the login entry.
             if (profileUnavailable) refreshProfile();
-            else open(AccountActivity.class, v);
+            else open(AccountActivity.class);
         });
         profile.addView(profileAction, new LinearLayout.LayoutParams(-2, -2));
         profile.setClickable(true);
         profile.setFocusable(true);
         profile.setContentDescription("账户资料");
-        profile.setOnClickListener(v -> open(AccountActivity.class, v));
+        profile.setOnClickListener(v -> open(AccountActivity.class));
 
         View glass = TravelUi.glassWrap(this, hero, profile, 24);
         FrameLayout.LayoutParams glassParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
@@ -234,7 +234,7 @@ public final class DeviceProfileActivity extends Activity {
         caption.setGravity(Gravity.CENTER);
         caption.setPadding(0, dp(2), 0, 0);
         cell.addView(caption);
-        cell.setOnClickListener(v -> open(screen, v));
+        cell.setOnClickListener(v -> open(screen));
         parent.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
         return number;
     }
@@ -284,7 +284,7 @@ public final class DeviceProfileActivity extends Activity {
         all.setClickable(true);
         all.setFocusable(true);
         all.setContentDescription("查看全部" + kind.label);
-        all.setOnClickListener(v -> openAll(kind, v));
+        all.setOnClickListener(v -> openAll(kind));
         header.addView(all);
         return header;
     }
@@ -299,11 +299,11 @@ public final class DeviceProfileActivity extends Activity {
         return icon;
     }
 
-    private void openAll(ProfilePreview.Kind kind, View trigger) {
+    private void openAll(ProfilePreview.Kind kind) {
         switch (kind) {
-            case HISTORY: open(ItineraryHistoryActivity.class, trigger); break;
-            case SAVED: open(PlacesActivity.class, trigger); break;
-            case NOTE: openNotes(null, trigger); break;
+            case HISTORY: open(ItineraryHistoryActivity.class); break;
+            case SAVED: open(PlacesActivity.class); break;
+            case NOTE: openNotes(null); break;
         }
     }
 
@@ -481,7 +481,7 @@ public final class DeviceProfileActivity extends Activity {
                     String id = place.id;
                     savedDirect.put(id, place.hasCoordinates
                         ? new Direct("在地图查看", () -> openSavedOnMap(id))
-                        : new Direct("查看收藏", () -> open(PlacesActivity.class, null)));
+                        : new Direct("查看收藏", () -> open(PlacesActivity.class)));
                 }
                 savedSection = ProfilePreview.Section.of(rows, false);
             } catch (Exception failed) {
@@ -504,7 +504,7 @@ public final class DeviceProfileActivity extends Activity {
                         DateFormat.format("M月d日", note.updatedAt).toString(),
                         note.imported));
                     String id = note.id;
-                    noteDirect.put(id, new Direct("打开游记", () -> openNotes(id, null)));
+                    noteDirect.put(id, new Direct("打开游记", () -> openNotes(id)));
                 }
                 noteSection = ProfilePreview.Section.of(rows, false);
             } catch (RuntimeException failed) {
@@ -528,14 +528,8 @@ public final class DeviceProfileActivity extends Activity {
     }
 
     private void openSavedOnMap(String id) {
-        // Same place already opening (reading, or read and deferred
-        // until resume): this tap is the same request, not a new one
-        // (#481). The gate is released when the outcome is delivered,
-        // dropped, or superseded by a newer deferred outcome.
-        if (!savedMapGate.tryBegin(id)) return;
-        // This accepted tap is the latest launch claim (#627): an
-        // earlier entry's deferred page is released, not stacked.
-        long claim = pendingLaunches.claimLaunch();
+        long claim = savedMapGate.beginLaunch(id, pendingLaunches);
+        if (claim == 0) return; // Already reading this place (#481, #784).
         try {
             links.execute(() -> {
                 Intent map = null;
@@ -579,11 +573,10 @@ public final class DeviceProfileActivity extends Activity {
         }
     }
 
-    private void open(Class<? extends Activity> screen, View trigger) {
+    private void open(Class<? extends Activity> screen) {
         if (screen == TravelNotesActivity.class) {
-            // Async entry: openNotes claims the launch order itself,
-            // only after its gate accepts the tap (#627).
-            openNotes(null, trigger);
+            // The notebook gate selects a new or existing read (#627, #784).
+            openNotes(null);
             return;
         }
         // A synchronous launch is still the latest explicit choice
@@ -604,17 +597,11 @@ public final class DeviceProfileActivity extends Activity {
     }
 
     /** Notebook entry, optionally straight into one note (issue #64). */
-    private void openNotes(String noteId, View trigger) {
-        // The per-record action passes no trigger to disable, so gate
-        // the launch itself: a double tap on the same note while pins
-        // load must not stack two notebook pages (issue #258). The
-        // gate is keyed by note id (#715, as the saved-map gate is):
-        // tapping a different note is a new choice, not a double tap,
-        // and its claim below supersedes the earlier note's launch.
-        if (!notesLaunch.tryBegin(noteId)) return;
-        // Same shared launch order as the saved-map entry (#627).
-        long claim = pendingLaunches.claimLaunch();
-        if (trigger != null) trigger.setEnabled(false);
+    private void openNotes(String noteId) {
+        long claim = notesLaunch.beginLaunch(noteId, pendingLaunches);
+        if (claim == 0) return; // Reuse this note's read (#258, #715, #784).
+        // Keep both overview buttons tappable: after a different choice
+        // a tap can reselect their shared in-flight read (#784).
         links.execute(() -> {
             Intent notes = new Intent(this, TravelNotesActivity.class);
             if (noteId != null) notes.putExtra(TravelNotesActivity.EXTRA_OPEN_NOTE, noteId);
@@ -629,17 +616,13 @@ public final class DeviceProfileActivity extends Activity {
                 // Deliver like the saved-map entry (#354/#443): only a
                 // resumed page launches at once; a paused page (user
                 // already on another tab) defers to onResume, and a
-                // gone page drops it. Gate and trigger are released
+                // gone page drops it. The gate is released
                 // on delivery/drop, never while deferred.
+                Runnable release = () -> notesLaunch.finish(noteId);
                 Runnable deliver = () -> {
-                    notesLaunch.finish(noteId);
-                    if (trigger != null) trigger.setEnabled(true);
+                    release.run();
                     if (!isFinishing() && !isDestroyed())
                         startActivityForResult(notes, NOTE_SCREEN);
-                };
-                Runnable release = () -> {
-                    notesLaunch.finish(noteId);
-                    if (trigger != null) trigger.setEnabled(true);
                 };
                 switch (ProfilePreview.savedMapDelivery(
                         isFinishing() || isDestroyed(), resumed)) {
