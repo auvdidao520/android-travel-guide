@@ -15,6 +15,7 @@ import android.widget.Toast;
 
 import com.example.travelguide.accounts.AccountStore;
 import com.example.travelguide.ui.GlassDetails;
+import com.example.travelguide.R;
 import com.example.travelguide.ui.TravelUi;
 
 import java.io.IOException;
@@ -549,9 +550,10 @@ public final class ItineraryHistoryActivity extends Activity {
                 HistoryDetail.cardHeadline(item.title, stopNames,
                     dayLabels, dayStopNames),
                 17, TravelUi.INK, true), new LinearLayout.LayoutParams(0, -2, 1));
-            android.widget.TextView chevron = TravelUi.text(this, "›", 22, TravelUi.SECONDARY, false);
+            View chevron = new View(this);
+            TravelUi.centerIcon(chevron, R.drawable.ico_chevron_end, TravelUi.SECONDARY);
             chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            headline.addView(chevron);
+            headline.addView(chevron, new LinearLayout.LayoutParams(dp(16), dp(20)));
             content.addView(headline);
             String summary = HistoryDetail.cardSummary(item.title, stopNames,
                 cardScheduled, dayLabels, dayStopNames);

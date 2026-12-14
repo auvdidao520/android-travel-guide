@@ -13,6 +13,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
@@ -91,7 +92,6 @@ public final class TravelUi {
     public static final float PRESS_ALPHA_FACTOR = .92f;       // pressable down alpha (x resting)
     public static final float DOCK_STRETCH_SCALE_X = 1.12f;    // capsule stretch mid-slide
     public static final float TAB_ICON_SELECTED_SCALE = 1.08f; // selected tab icon scale
-    public static final int TAB_ICON_LIFT_DP = 2;              // selected tab icon lift
     public static final int ENTER_RISE_DP = 24;                // reveal rise distance
     public static final float BUBBLE_START_SCALE = .92f;       // bubbleIn start scale
     public static final float SHEET_OVERSCROLL_RESISTANCE = .35f; // drag past end snap
@@ -516,6 +516,14 @@ public final class TravelUi {
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
     }
 
+    /** Place a vector at the centre of its control, independent of its label and padding. */
+    public static void centerIcon(View control, int drawableRes, int tint) {
+        Drawable icon = control.getContext().getDrawable(drawableRes).mutate();
+        icon.setTint(tint);
+        control.setForeground(icon);
+        control.setForegroundGravity(Gravity.CENTER);
+    }
+
     /**
      * Shared top-left back arrow for secondary pages (#137), which carry no
      * main dock: a 44dp glass disc, white on a dark hero, blue on light
@@ -524,13 +532,8 @@ public final class TravelUi {
      */
     public static Button backButton(Activity host, boolean onDark, Runnable action) {
         Button button = new Button(host);
-        button.setText("←");
+        centerIcon(button, R.drawable.ico_back, onDark ? WHITE : BLUE);
         button.setContentDescription("返回");
-        button.setTextSize(20);
-        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        button.setTextColor(onDark ? WHITE : BLUE);
-        button.setAllCaps(false);
-        button.setGravity(Gravity.CENTER);
         button.setPadding(0, 0, 0, 0);
         button.setMinWidth(0);
         button.setMinHeight(0);
@@ -737,7 +740,6 @@ public final class TravelUi {
             if (selected) {
                 icon.setScaleX(TAB_ICON_SELECTED_SCALE);
                 icon.setScaleY(TAB_ICON_SELECTED_SCALE);
-                icon.setTranslationY(-dp(host, TAB_ICON_LIFT_DP));
             }
             item.addView(icon, new LinearLayout.LayoutParams(dp(host, 30), dp(host, 30)));
             item.setOnClickListener(v -> selectTab(host, target, index, active.ordinal(),
@@ -783,23 +785,20 @@ public final class TravelUi {
         state.slide = null;
 
         if (!animationsEnabled(host) || capsule.getWidth() == 0) {
-            settleDock(host, index, state, capsule, items, icons);
+            settleDock(index, state, capsule, items, icons);
             open(host, target);
-            scheduleDockReset(host, homeIndex, generation, state, capsule, items, icons);
+            scheduleDockReset(homeIndex, generation, state, capsule, items, icons);
             return;
         }
 
-        float liftPx = dp(host, TAB_ICON_LIFT_DP);
         float startX = capsule.getTranslationX();
         float targetX = items.get(index).getLeft();
         float startStretch = capsule.getScaleX();
         int count = icons.size();
         float[] fromScale = new float[count];
-        float[] fromLift = new float[count];
         int[] fromColor = new int[count];
         for (int i = 0; i < count; i++) {
             fromScale[i] = icons.get(i).getScaleX();
-            fromLift[i] = icons.get(i).getTranslationY();
             fromColor[i] = icons.get(i).getColor();
         }
         ValueAnimator slide = ValueAnimator.ofFloat(0f, 1f);
@@ -819,7 +818,6 @@ public final class TravelUi {
                 float scale = lerp(fromScale[i], selected ? TAB_ICON_SELECTED_SCALE : 1f, fraction);
                 icon.setScaleX(scale);
                 icon.setScaleY(scale);
-                icon.setTranslationY(lerp(fromLift[i], selected ? -liftPx : 0f, fraction));
                 icon.setColor((Integer) ARGB.evaluate(clamped, fromColor[i],
                     selected ? BLUE : SECONDARY));
             }
@@ -829,7 +827,7 @@ public final class TravelUi {
                 if (generation != state.generation) return;
                 ++state.generation; // cancel() also sends onAnimationEnd.
                 state.slide = null;
-                settleDock(host, homeIndex, state, capsule, items, icons);
+                settleDock(homeIndex, state, capsule, items, icons);
             }
 
             @Override public void onAnimationEnd(Animator animation) {
@@ -838,7 +836,7 @@ public final class TravelUi {
                 positionCapsule(capsule, items, index);
                 if (!host.isFinishing() && !host.isDestroyed()) {
                     open(host, target);
-                    scheduleDockReset(host, homeIndex, generation, state, capsule, items, icons);
+                    scheduleDockReset(homeIndex, generation, state, capsule, items, icons);
                 }
             }
         });
@@ -850,25 +848,23 @@ public final class TravelUi {
      *  so once the exit transition has covered it, put the capsule back on
      *  this page's own tab; otherwise returning here would show the wrong
      *  tab selected. Skipped if the user already tapped again. */
-    private static void scheduleDockReset(Activity host, int homeIndex, int generation,
+    private static void scheduleDockReset(int homeIndex, int generation,
             TabDock state, View capsule, List<LinearLayout> items, List<Icon> icons) {
         capsule.postDelayed(() -> {
             if (state.generation != generation || state.slide != null) return;
-            settleDock(host, homeIndex, state, capsule, items, icons);
+            settleDock(homeIndex, state, capsule, items, icons);
         }, TRANSITION_MS + 80);
     }
 
-    private static void settleDock(Activity host, int index, TabDock state,
+    private static void settleDock(int index, TabDock state,
             View capsule, List<LinearLayout> items, List<Icon> icons) {
         state.selected = index;
-        float liftPx = dp(host, TAB_ICON_LIFT_DP);
         for (int i = 0; i < items.size(); i++) {
             boolean selected = i == index;
             items.get(i).setSelected(selected);
             Icon icon = icons.get(i);
             icon.setScaleX(selected ? TAB_ICON_SELECTED_SCALE : 1f);
             icon.setScaleY(selected ? TAB_ICON_SELECTED_SCALE : 1f);
-            icon.setTranslationY(selected ? -liftPx : 0f);
             icon.setColor(selected ? BLUE : SECONDARY);
         }
         positionCapsule(capsule, items, index);

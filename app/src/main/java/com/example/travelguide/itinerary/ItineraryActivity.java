@@ -330,7 +330,7 @@ public final class ItineraryActivity extends Activity {
         // Icon-only send key (#62); the meaning stays as the accessible
         // name and the long-press tooltip.
         send = button("", true);
-        send.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ico_send, 0, 0, 0);
+        TravelUi.centerIcon(send, R.drawable.ico_send, WHITE);
         send.setContentDescription("发送");
         send.setTooltipText("发送");
         LinearLayout.LayoutParams sendSpace = new LinearLayout.LayoutParams(dp(56), dp(56));
